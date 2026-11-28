@@ -1,3 +1,4 @@
+using CrabSenseBE.Api.Services;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Enums;
@@ -13,8 +14,22 @@ namespace CrabSenseBE.Api.Controllers;
 public sealed class RailsController : ControllerBase
 {
     private readonly RailDesk _desk;
+    private readonly IConfiguration _configuration;
 
-    public RailsController(RailDesk desk) => _desk = desk;
+    public RailsController(RailDesk desk, IConfiguration configuration)
+    {
+        _desk = desk;
+        _configuration = configuration;
+    }
+
+    [HttpGet]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> List(CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailStatus>>.Ok(await _desk.ListAsync(ct)));
+
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> Detail(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<RailStatus>.Ok(await _desk.StatusAsync(id, ct)));
 
     [HttpPost]
     [Authorize(Roles = AppRoles.Platform)]
@@ -68,6 +83,186 @@ public sealed class RailsController : ControllerBase
         return Accepted(ApiResponse.Ok());
     }
 
+    [HttpPut("{id:guid}/layout")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> Layout(Guid id, [FromBody] LayoutBody body, CancellationToken ct)
+    {
+        await _desk.SetLayoutAsync(id, body.Tiers, body.Columns, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPut("{id:guid}/capture-settings")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> CaptureSettings(Guid id, [FromBody] CaptureSettingsBody body, CancellationToken ct)
+    {
+        await _desk.SetCaptureAsync(id, body.SpeedMmPerSec, body.SettleMs, body.UseIrLamp, body.Retries, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPut("{id:guid}/slots/{boxId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> Move(Guid id, Guid boxId, [FromBody] MoveBody body, CancellationToken ct)
+    {
+        await _desk.MoveSlotAsync(id, boxId, body.Tier, body.Column, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPut("{id:guid}/slots/{boxId:guid}/enabled")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> Enabled(Guid id, Guid boxId, [FromBody] EnabledBody body, CancellationToken ct)
+    {
+        await _desk.SetEnabledAsync(id, boxId, body.Enabled, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/stops/interpolate")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Interpolate(Guid id, CancellationToken ct)
+    {
+        await _desk.InterpolateAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/resume")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Resume(Guid id, CancellationToken ct)
+    {
+        await _desk.ResumeAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/jog")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Jog(Guid id, [FromBody] JogBody body, CancellationToken ct)
+    {
+        await _desk.JogAsync(id, body.Axis, body.DistanceMm, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/cancel")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Cancel(Guid id, CancellationToken ct)
+    {
+        await _desk.CancelAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/next")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Next(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<RailStatus>.Ok(await _desk.StartNextAsync(id, ct)));
+
+    [HttpPost("{id:guid}/stopped")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Stopped(Guid id, CancellationToken ct)
+    {
+        await _desk.MarkStoppedAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/image")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Image(Guid id, [FromBody] CaptureBody body, CancellationToken ct)
+    {
+        await _desk.AcceptImageAsync(id, body.BoxId, body.MediaAssetId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/fail")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Fail(Guid id, CancellationToken ct)
+    {
+        await _desk.FailCaptureAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/fault")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Fault(Guid id, CancellationToken ct)
+    {
+        await _desk.MotionFaultAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/lost")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Lost(Guid id, CancellationToken ct)
+    {
+        await _desk.LostServerAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/schedules")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> AddSchedule(Guid id, [FromBody] ScheduleBody body, CancellationToken ct)
+    {
+        var scheduleId = await _desk.AddScheduleAsync(id, body.MinuteOfDay, body.Days, ct);
+        return Ok(ApiResponse<Guid>.Ok(scheduleId));
+    }
+
+    [HttpGet("{id:guid}/schedules")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Schedules(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailScheduleView>>.Ok(await _desk.SchedulesAsync(id, ct)));
+
+    [HttpPut("{id:guid}/schedules/{scheduleId:guid}")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> UpdateSchedule(Guid id, Guid scheduleId, [FromBody] ScheduleEditBody body, CancellationToken ct)
+    {
+        await _desk.UpdateScheduleAsync(id, scheduleId, body.MinuteOfDay, body.Days, body.Enabled, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpDelete("{id:guid}/schedules/{scheduleId:guid}")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> DeleteSchedule(Guid id, Guid scheduleId, CancellationToken ct)
+    {
+        await _desk.DeleteScheduleAsync(id, scheduleId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpGet("{id:guid}/runs")]
+    public async Task<IActionResult> Runs(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailRunView>>.Ok(await _desk.RunsAsync(id, ct)));
+
+    [HttpGet("jobs")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Job([FromQuery] string deviceCode, CancellationToken ct)
+    {
+        var denied = EdgeKeyGuard.Check(Request, _configuration);
+        if (denied is not null)
+            return denied;
+        return Ok(ApiResponse<RailJob?>.Ok(await _desk.JobForDeviceAsync(deviceCode, ct)));
+    }
+
+    [HttpPost("jobs/report")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Report([FromBody] RailReportBody body, CancellationToken ct)
+    {
+        var denied = EdgeKeyGuard.Check(Request, _configuration);
+        if (denied is not null)
+            return denied;
+        await _desk.ReportFromDeviceAsync(body.DeviceCode, body.Event, body.BoxId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpGet("{id:guid}/capture-requests/{requestId:guid}")]
+    public async Task<IActionResult> CaptureStatus(Guid id, Guid requestId, CancellationToken ct)
+    {
+        var view = await _desk.GetCaptureAsync(requestId, ct);
+        if (view.RailId != id)
+            return NotFound(ApiResponse.Fail("RailCaptureRequest"));
+        return Ok(ApiResponse<RailCaptureView>.Ok(view));
+    }
+
+    [HttpDelete("{id:guid}/capture-requests/{requestId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> CancelCapture(Guid id, Guid requestId, CancellationToken ct)
+    {
+        await _desk.CancelCaptureAsync(id, requestId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
     [HttpPut("{id:guid}/boxes/{boxId:guid}/pause")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Pause(Guid id, Guid boxId, [FromBody] PauseBody body, CancellationToken ct)
@@ -81,5 +276,13 @@ public sealed record RegisterRailBody(Guid FarmingAreaId, Guid ControllerDeviceI
 public sealed record CalibrationBody(decimal MaxX, decimal MaxZ);
 public sealed record SlotBody(Guid BoxId, int Tier, int Column);
 public sealed record StopBody(decimal X, decimal Z);
-public sealed record CaptureBody(Guid BoxId);
+public sealed record CaptureBody(Guid BoxId, Guid? MediaAssetId);
 public sealed record PauseBody(bool Paused, string? Reason);
+public sealed record LayoutBody(int Tiers, int Columns);
+public sealed record CaptureSettingsBody(int SpeedMmPerSec, int SettleMs, bool UseIrLamp, int Retries);
+public sealed record MoveBody(int Tier, int Column);
+public sealed record EnabledBody(bool Enabled);
+public sealed record ScheduleBody(int MinuteOfDay, string Days);
+public sealed record ScheduleEditBody(int MinuteOfDay, string Days, bool Enabled);
+public sealed record JogBody(string Axis, decimal DistanceMm);
+public sealed record RailReportBody(string DeviceCode, string Event, Guid? BoxId);

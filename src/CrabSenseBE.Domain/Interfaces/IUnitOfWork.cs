@@ -76,6 +76,8 @@ public interface IUnitOfWork : IDisposable
     IRepository<CameraRail> CameraRails { get; }
     IRepository<RailBoxSlot> RailBoxSlots { get; }
     IRepository<RailCaptureRequest> RailCaptureRequests { get; }
+    IRepository<RailCaptureSchedule> RailCaptureSchedules { get; }
+    IRepository<RailCaptureRun> RailCaptureRuns { get; }
     IRepository<FrozenCrabItem> FrozenCrabItems { get; }
     IRepository<FarmManagerAssignment> FarmManagerAssignments { get; }
     IRepository<FarmStaffAssignment> FarmStaffAssignments { get; }

@@ -58,6 +58,127 @@ public class RailDeskTests
         var act = () => Desk(db, staff.Id).RequestCaptureAsync(railId, box.Id);
         var error = await act.Should().ThrowAsync<AppException>();
         error.Which.Message.Should().Be("BR-83");
+        (await Desk(db, staff.Id).Awaiting(d => d.StatusAsync(railId)).Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(403);
+        (await Desk(db, farmAdmin.Id).Awaiting(d => d.StatusAsync(railId)).Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(403);
+        (await Desk(db, manager.Id).Awaiting(d => d.ListAsync()).Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(403);
+        await Desk(db, farmAdmin.Id).SetLayoutAsync(railId, 3, 2);
+        (await db.OperationLogs.AnyAsync(x => x.EntityId == railId && x.Details!.Contains("=>"))).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Immediate_request_runs_before_the_schedule()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-A02", Name = "Nha 2" };
+        var row = new FarmingRow { FarmingAreaId = area.Id, Code = "DAY-A02", Name = "Day 2" };
+        var box = new Box { FarmingRowId = row.Id, Code = "B-02" };
+        var device = new Device { DeviceCode = "RailCam-02", FarmingAreaId = area.Id, DeviceType = "esp32" };
+        var admin = Person(UserRole.SystemAdministrator, "qtht2");
+        var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt2");
+        area.Administrators.Add(farmAdmin);
+        var manager = Person(UserRole.FarmManager, "qlt2");
+        db.AddRange(area, row, box, device, admin, farmAdmin, manager);
+        db.FarmManagerAssignments.Add(new FarmManagerAssignment
+        {
+            ManagerUserId = manager.Id,
+            FarmingAreaId = area.Id,
+            AssignedByUserId = farmAdmin.Id
+        });
+        await db.SaveChangesAsync();
+
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-02", row.Id, null);
+        await Desk(db, admin.Id).SetLimitsAsync(railId, 800, 600);
+        await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
+        await Desk(db, admin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
+        await Desk(db, admin.Id).HomeAsync(railId);
+        await Desk(db, admin.Id).ResumeAsync(railId);
+        await Desk(db, manager.Id).RequestCaptureAsync(railId, box.Id);
+
+        var moving = await Desk(db, admin.Id).StartNextAsync(railId);
+        moving.CurrentKind.Should().Be("immediate");
+        await Desk(db, admin.Id).MarkStoppedAsync(railId);
+        await Desk(db, admin.Id).AcceptImageAsync(railId, box.Id);
+        var scheduled = await Desk(db, admin.Id).StartNextAsync(railId);
+        scheduled.CurrentKind.Should().Be("scheduled");
+        var run = await db.RailCaptureRuns.SingleAsync(x => x.Phase == "moving");
+        run.FinishedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Schedule_outside_the_window_does_not_start_the_round()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-A03", Name = "Nha 3" };
+        var row = new FarmingRow { FarmingAreaId = area.Id, Code = "DAY-A03", Name = "Day 3" };
+        var box = new Box { FarmingRowId = row.Id, Code = "B-03" };
+        var device = new Device { DeviceCode = "RailCam-03", FarmingAreaId = area.Id, DeviceType = "esp32" };
+        var admin = Person(UserRole.SystemAdministrator, "qtht3");
+        var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt3");
+        area.Administrators.Add(farmAdmin);
+        var manager = Person(UserRole.FarmManager, "qlt3");
+        db.AddRange(area, row, box, device, admin, farmAdmin, manager);
+        db.FarmManagerAssignments.Add(new FarmManagerAssignment
+        {
+            ManagerUserId = manager.Id,
+            FarmingAreaId = area.Id,
+            AssignedByUserId = farmAdmin.Id
+        });
+        await db.SaveChangesAsync();
+
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-03", row.Id, null);
+        await Desk(db, admin.Id).SetLimitsAsync(railId, 800, 600);
+        await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
+        await Desk(db, admin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
+        await Desk(db, admin.Id).HomeAsync(railId);
+        await Desk(db, admin.Id).ResumeAsync(railId);
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, FarmZone());
+        var later = (local.Hour * 60 + local.Minute + 30) % 1440;
+        await Desk(db, admin.Id).AddScheduleAsync(railId, later, "1111111");
+        await Desk(db, manager.Id).RequestCaptureAsync(railId, box.Id);
+
+        var moving = await Desk(db, admin.Id).StartNextAsync(railId);
+        moving.CurrentKind.Should().Be("immediate");
+        await Desk(db, admin.Id).MarkStoppedAsync(railId);
+        await Desk(db, admin.Id).AcceptImageAsync(railId, box.Id, null);
+        var idle = await Desk(db, admin.Id).StartNextAsync(railId);
+        idle.CurrentKind.Should().BeNull();
+        (await db.RailCaptureRuns.SingleAsync()).Phase.Should().Be("done");
+        (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode)).Should().BeNull();
+
+        var scheduleId = (await db.RailCaptureSchedules.SingleAsync()).Id;
+        await Desk(db, admin.Id).UpdateScheduleAsync(railId, scheduleId, later, "0111111", false);
+        await Desk(db, admin.Id).DeleteScheduleAsync(railId, scheduleId);
+        await Desk(db, admin.Id).JogAsync(railId, "x", 20);
+        var jog = await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode);
+        jog!.Axis.Should().Be("x");
+        jog.Distance.Should().Be(20);
+        await Desk(db, admin.Id).CancelAsync(railId);
+        await Desk(db, admin.Id).SetCaptureAsync(railId, 40, 300, false, 0);
+        (await Desk(db, admin.Id).StartNextAsync(railId)).CurrentKind.Should().Be("scheduled");
+        (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("received");
+        var leasedRail = await db.CameraRails.SingleAsync();
+        leasedRail.CurrentLeasedAt = DateTime.UtcNow.AddMinutes(-6);
+        await db.SaveChangesAsync();
+        (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("unknown");
+        await Desk(db, admin.Id).FailCaptureAsync(railId);
+        (await db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(1);
+    }
+
+    private static TimeZoneInfo FarmZone()
+    {
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById("Asia/Ho_Chi_Minh");
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById("SE Asia Standard Time");
+        }
     }
 
     private static RailDesk Desk(AppDbContext db, Guid userId)

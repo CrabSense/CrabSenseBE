@@ -264,6 +264,14 @@ public class UnitOfWork : IUnitOfWork
     public IRepository<RailCaptureRequest> RailCaptureRequests =>
         _railCaptureRequests ??= new GenericRepository<RailCaptureRequest>(_context);
 
+    private IRepository<RailCaptureSchedule>? _railCaptureSchedules;
+    public IRepository<RailCaptureSchedule> RailCaptureSchedules =>
+        _railCaptureSchedules ??= new GenericRepository<RailCaptureSchedule>(_context);
+
+    private IRepository<RailCaptureRun>? _railCaptureRuns;
+    public IRepository<RailCaptureRun> RailCaptureRuns =>
+        _railCaptureRuns ??= new GenericRepository<RailCaptureRun>(_context);
+
     private IRepository<FarmManagerAssignment>? _farmManagerAssignments;
     public IRepository<FarmManagerAssignment> FarmManagerAssignments =>
         _farmManagerAssignments ??= new GenericRepository<FarmManagerAssignment>(_context);

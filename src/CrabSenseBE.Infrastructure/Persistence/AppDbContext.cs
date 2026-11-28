@@ -119,6 +119,8 @@ public class AppDbContext : DbContext
     public DbSet<CameraRail> CameraRails => Set<CameraRail>();
     public DbSet<RailBoxSlot> RailBoxSlots => Set<RailBoxSlot>();
     public DbSet<RailCaptureRequest> RailCaptureRequests => Set<RailCaptureRequest>();
+    public DbSet<RailCaptureSchedule> RailCaptureSchedules => Set<RailCaptureSchedule>();
+    public DbSet<RailCaptureRun> RailCaptureRuns => Set<RailCaptureRun>();
     public DbSet<FarmKiosk> FarmKiosks => Set<FarmKiosk>();
     public DbSet<KioskProvisioningCode> KioskProvisioningCodes => Set<KioskProvisioningCode>();
     public DbSet<KioskCredential> KioskCredentials => Set<KioskCredential>();
@@ -1201,6 +1203,9 @@ public class AppDbContext : DbContext
             entity.HasIndex(x => x.FarmingRowId).IsUnique().HasFilter("\"FarmingRowId\" IS NOT NULL");
             entity.Property(x => x.MaxXmm).HasPrecision(8, 2);
             entity.Property(x => x.MaxZmm).HasPrecision(8, 2);
+            entity.Property(x => x.CaptureRetries).HasDefaultValue(2);
+            entity.Property(x => x.JogAxis).HasMaxLength(1);
+            entity.Property(x => x.JogDistanceMm).HasPrecision(8, 2);
             entity.HasOne<FarmingArea>().WithMany().HasForeignKey(x => x.FarmingAreaId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<FarmingRow>().WithMany().HasForeignKey(x => x.FarmingRowId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<Device>().WithMany().HasForeignKey(x => x.ControllerDeviceId).OnDelete(DeleteBehavior.Restrict);
@@ -1223,6 +1228,21 @@ public class AppDbContext : DbContext
             entity.HasIndex(x => new { x.CameraRailId, x.Status });
             entity.HasOne<CameraRail>().WithMany().HasForeignKey(x => x.CameraRailId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<Box>().WithMany().HasForeignKey(x => x.BoxId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<RailCaptureSchedule>(entity =>
+        {
+            entity.Property(x => x.Days).HasMaxLength(7);
+            entity.HasIndex(x => x.CameraRailId);
+            entity.HasOne<CameraRail>().WithMany().HasForeignKey(x => x.CameraRailId).OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<RailCaptureRun>(entity =>
+        {
+            entity.Property(x => x.Kind).HasMaxLength(20);
+            entity.Property(x => x.Phase).HasMaxLength(20);
+            entity.HasIndex(x => new { x.CameraRailId, x.FinishedAt });
+            entity.HasOne<CameraRail>().WithMany().HasForeignKey(x => x.CameraRailId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<Box>().WithMany().HasForeignKey(x => x.BoxId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<MediaAsset>().WithMany().HasForeignKey(x => x.MediaAssetId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<HarvestVoucher>(entity =>

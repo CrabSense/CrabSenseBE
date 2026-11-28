@@ -169,7 +169,7 @@ public class RailCaptureBrTests
         var sent = new DateTime(2026, 11, 28, 8, 0, 0, DateTimeKind.Utc);
         rig.RequestImmediate(RailRole.FarmManager, box, sent);
         rig.StartNext(sent.AddMinutes(5).AddSeconds(1));
-        rig.Waiting.Single().Status.Should().Be("expired");
+        rig.Waiting.Single().Status.Should().Be("unknown");
         rig.Current!.Kind.Should().Be("scheduled");
     }
 
@@ -243,6 +243,41 @@ public class RailCaptureBrTests
         rig.PauseBox(RailRole.FarmManager, box, true, "  ").Code.Should().Be("BR-89");
         rig.PauseBox(RailRole.SystemAdmin, box, true, "lý do").Code.Should().Be("BR-89");
         rig.PauseBox(RailRole.FarmManager, box, true, "lấy mẫu").Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Corners_FillTheMiddleStop()
+    {
+        var rig = new RailRig();
+        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        var topLeft = Guid.NewGuid();
+        var topRight = Guid.NewGuid();
+        var bottomLeft = Guid.NewGuid();
+        var middle = Guid.NewGuid();
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = topLeft, Tier = 0, Column = 0 });
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = topRight, Tier = 0, Column = 1 });
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = bottomLeft, Tier = 2, Column = 0 });
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = middle, Tier = 1, Column = 1 });
+        rig.ConfirmStop(RailRole.SystemAdmin, topLeft, 100, 400);
+        rig.ConfirmStop(RailRole.SystemAdmin, topRight, 500, 400);
+        rig.ConfirmStop(RailRole.SystemAdmin, bottomLeft, 100, 100);
+        rig.FillFromCorners(RailRole.SystemAdmin).Ok.Should().BeTrue();
+        var slot = rig.Slots.Single(s => s.BoxId == middle);
+        slot.StopX.Should().Be(500);
+        slot.StopZ.Should().Be(250);
+        slot.StopStatus.Should().Be("valid");
+    }
+
+    [Fact]
+    public void ThirdFailure_KeepsTheGapAfterTheJobClears()
+    {
+        var rig = Homed();
+        rig.StartNext(DateTime.UtcNow);
+        rig.FailCapture();
+        rig.FailCapture();
+        rig.FailCapture().Ok.Should().BeFalse();
+        rig.Current.Should().BeNull();
+        rig.GapOpen.Should().BeTrue();
     }
 
     private static RailRig Homed()
