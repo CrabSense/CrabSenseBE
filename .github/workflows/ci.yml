@@ -115,7 +115,7 @@ jobs:
           name: test-results-${{ github.sha }}
           path: TestResults/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 2
 
       - name: End SonarCloud
         if: env.SONAR_TOKEN != ''
@@ -221,7 +221,7 @@ jobs:
           name: nuget-audit-${{ github.sha }}
           path: /tmp/nuget-audit.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 7
 
   build-test:
     name: Build, Test & SonarCloud
