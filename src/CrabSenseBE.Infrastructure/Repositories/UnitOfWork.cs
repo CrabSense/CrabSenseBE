@@ -149,6 +149,9 @@ public class UnitOfWork : IUnitOfWork
     public IRepository<CameraRecordingExecution> CameraRecordingExecutions=>_cameraExecutions??=new GenericRepository<CameraRecordingExecution>(_context);
     private IRepository<CameraRecordingAgent>? _cameraAgents;
     public IRepository<CameraRecordingAgent> CameraRecordingAgents=>_cameraAgents??=new GenericRepository<CameraRecordingAgent>(_context);
+    private IRepository<WaterBenchEvidence>? _waterBenchEvidence;
+    public IRepository<WaterBenchEvidence> WaterBenchEvidence =>
+        _waterBenchEvidence ??= new GenericRepository<WaterBenchEvidence>(_context);
     private IRepository<MediaAsset>? _mediaAssets;
     public IRepository<MediaAsset> MediaAssets =>
         _mediaAssets ??= new GenericRepository<MediaAsset>(_context);

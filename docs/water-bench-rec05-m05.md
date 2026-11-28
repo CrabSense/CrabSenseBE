@@ -1,0 +1,5 @@
+# T11 REC05 acceptance and M05
+
+REC05 accepted in isolated synthetic PostgreSQL/storage-double scope on 2026-11-28. PR Water AI #16, run 46164127318 attempt 2, artifacts 15271471185 and 15270908819; main 1f81640bb3f58059df2e589b14c79bfefb339e6d, run 46165332702, artifacts 15271637183 and 15271316973. All four ZIP digests, archive integrity, TRX counters (1/1 in each mode), metrics JSON checked. Three media, sixteen receipts per mode; restore, ACL, missing data, inference/receipt/provenance digest checks passed. Production and real Drive not verified. Water AI became public; no credentials or real evidence included in this journal.
+
+M05 candidate: authenticated media content read checks area before receipt lookup or storage access; WaterBench marker requires a unique matching receipt, valid receipt payload hash, bound camera/media IDs, private JPEG and bounded exact bytes before returning a seekable snapshot. Missing, duplicate, malformed or mismatched evidence fails closed (409). Ordinary media behavior unchanged. No migration or historical data modification. Acceptance pending Backend CI, deployment and refreshed cross-integration pins.

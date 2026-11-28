@@ -42,6 +42,7 @@ public interface IUnitOfWork : IDisposable
     IRepository<NotificationDelivery> NotificationDeliveries { get; }
     IRepository<UserPushToken> UserPushTokens { get; }
     IRepository<MediaAsset> MediaAssets { get; }
+    IRepository<WaterBenchEvidence> WaterBenchEvidence { get; }
     IRepository<CameraScheduleAssignment> CameraScheduleAssignments { get; }
     IRepository<CameraRecordingExecution> CameraRecordingExecutions { get; }
     IRepository<CameraRecordingAgent> CameraRecordingAgents { get; }
