@@ -1,0 +1,311 @@
+namespace CrabSenseBE.Application.Services;
+
+public enum RailRole
+{
+    SystemAdmin,
+    FarmAdmin,
+    FarmManager,
+    Staff
+}
+
+public readonly record struct RailPoint(decimal X, decimal Z);
+
+public sealed record RailDecision(bool Ok, string Code);
+
+public sealed class RailSlot
+{
+    public Guid BoxId { get; init; }
+    public int Tier { get; init; }
+    public int Column { get; init; }
+    public bool Enabled { get; set; } = true;
+    public bool Paused { get; set; }
+    public string? PauseReason { get; set; }
+    public decimal? StopX { get; set; }
+    public decimal? StopZ { get; set; }
+    public string StopStatus { get; set; } = "missing";
+}
+
+public sealed class CaptureAsk
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public Guid BoxId { get; init; }
+    public DateTime RequestedAt { get; init; }
+    public DateTime ExpiresAt { get; init; }
+    public string Status { get; set; } = "waiting";
+}
+
+public sealed class RailWork
+{
+    public string Kind { get; init; } = "";
+    public Guid? BoxId { get; init; }
+    public string Phase { get; set; } = "moving";
+    public int Attempts { get; set; }
+    public bool GapRecorded { get; set; }
+}
+
+/// <summary>
+/// Luật khung ray chạy trên máy chủ, không gửi lệnh thẳng tới ESP.
+/// RailDesk nạp và ghi lại trạng thái. Restore chỉ dành cho lần nạp đó.
+/// </summary>
+public sealed class RailRig
+{
+    public const decimal SoftMarginMm = 10m;
+    public const int MaxRetries = 2;
+    public static readonly TimeSpan ImmediateTtl = TimeSpan.FromMinutes(5);
+
+    public bool IsHomed { get; private set; }
+    public bool InError { get; private set; }
+    public bool SchedulePaused { get; private set; }
+    public decimal MaxX { get; private set; }
+    public decimal MaxZ { get; private set; }
+    public RailWork? Current { get; private set; }
+    public List<RailSlot> Slots { get; } = new();
+    public List<CaptureAsk> Waiting { get; } = new();
+
+    internal void Restore(
+        bool homed,
+        bool error,
+        bool paused,
+        decimal maxX,
+        decimal maxZ,
+        RailWork? current,
+        IEnumerable<RailSlot> slots,
+        IEnumerable<CaptureAsk> waiting)
+    {
+        IsHomed = homed;
+        InError = error;
+        SchedulePaused = paused;
+        MaxX = maxX;
+        MaxZ = maxZ;
+        Current = current;
+        Slots.Clear();
+        Slots.AddRange(slots);
+        Waiting.Clear();
+        Waiting.AddRange(waiting);
+    }
+
+    public static RailPoint Interpolate(RailPoint topLeft, RailPoint topRight, RailPoint bottomLeft, int column, int tier)
+    {
+        var c = (decimal)column;
+        var r = (decimal)tier;
+        return new RailPoint(
+            topLeft.X + c * (topRight.X - topLeft.X) + r / 2m * (bottomLeft.X - topLeft.X),
+            topLeft.Z + c * (topRight.Z - topLeft.Z) + r / 2m * (bottomLeft.Z - topLeft.Z));
+    }
+
+    public void Home()
+    {
+        IsHomed = true;
+        InError = false;
+        Current = null;
+    }
+
+    public RailDecision SetLimits(RailRole role, decimal maxX, decimal maxZ)
+    {
+        if (role != RailRole.SystemAdmin)
+            return new RailDecision(false, "BR-73");
+        if (maxX <= SoftMarginMm * 2 || maxZ <= SoftMarginMm * 2)
+            return new RailDecision(false, "BR-75");
+
+        MaxX = maxX;
+        MaxZ = maxZ;
+        SchedulePaused = true;
+        foreach (var slot in Slots)
+            slot.StopStatus = "needs_check";
+        return new RailDecision(true, "BR-76");
+    }
+
+    public RailDecision AssignSlot(RailRole role, RailSlot slot)
+    {
+        if (role != RailRole.FarmAdmin)
+            return new RailDecision(false, "BR-87");
+        if (Slots.Any(s => s.BoxId == slot.BoxId || (s.Tier == slot.Tier && s.Column == slot.Column)))
+            return new RailDecision(false, "BR-87");
+        Slots.Add(slot);
+        return new RailDecision(true, "BR-87");
+    }
+
+    public RailDecision MoveSlot(RailRole role, Guid boxId, int tier, int column)
+    {
+        if (role != RailRole.FarmAdmin)
+            return new RailDecision(false, "BR-87");
+        var slot = Slots.FirstOrDefault(s => s.BoxId == boxId);
+        if (slot == null)
+            return new RailDecision(false, "BR-88");
+        if (Slots.Any(s => s != slot && s.Tier == tier && s.Column == column))
+            return new RailDecision(false, "BR-87");
+        var updated = new RailSlot
+        {
+            BoxId = slot.BoxId,
+            Tier = tier,
+            Column = column,
+            Enabled = slot.Enabled,
+            Paused = slot.Paused,
+            PauseReason = slot.PauseReason,
+            StopX = slot.StopX,
+            StopZ = slot.StopZ,
+            StopStatus = "needs_check"
+        };
+        Slots.Remove(slot);
+        Slots.Add(updated);
+        return new RailDecision(true, "BR-88");
+    }
+
+    public RailDecision ConfirmStop(RailRole role, Guid boxId, decimal x, decimal z)
+    {
+        if (role != RailRole.SystemAdmin)
+            return new RailDecision(false, "BR-73");
+        var slot = Slots.FirstOrDefault(s => s.BoxId == boxId);
+        if (slot == null)
+            return new RailDecision(false, "BR-88");
+        if (!InsideSoftLimit(new RailPoint(x, z)))
+            return new RailDecision(false, "BR-75");
+        slot.StopX = x;
+        slot.StopZ = z;
+        slot.StopStatus = "valid";
+        return new RailDecision(true, "BR-75");
+    }
+
+    public RailDecision ResumeSchedule(RailRole role)
+    {
+        if (role != RailRole.SystemAdmin)
+            return new RailDecision(false, "BR-73");
+        SchedulePaused = false;
+        return new RailDecision(true, "BR-76");
+    }
+
+    public RailDecision PauseBox(RailRole role, Guid boxId, bool paused, string? reason)
+    {
+        if (role != RailRole.FarmManager)
+            return new RailDecision(false, "BR-89");
+        if (paused && string.IsNullOrWhiteSpace(reason))
+            return new RailDecision(false, "BR-89");
+        var slot = Slots.FirstOrDefault(s => s.BoxId == boxId);
+        if (slot == null)
+            return new RailDecision(false, "BR-89");
+        slot.Paused = paused;
+        slot.PauseReason = paused ? reason!.Trim() : null;
+        return new RailDecision(true, "BR-89");
+    }
+
+    public RailDecision ManualMove(RailRole role)
+    {
+        if (role != RailRole.SystemAdmin)
+            return new RailDecision(false, "BR-73");
+        if (Current != null)
+            return new RailDecision(false, "BR-78");
+        Current = new RailWork { Kind = "manual" };
+        return new RailDecision(true, "BR-79");
+    }
+
+    public RailDecision RequestImmediate(RailRole role, Guid boxId, DateTime now)
+    {
+        if (role != RailRole.FarmManager)
+            return new RailDecision(false, "BR-83");
+        var slot = Slots.FirstOrDefault(s => s.BoxId == boxId);
+        if (slot == null || !slot.Enabled)
+            return new RailDecision(false, "BR-90");
+        if (slot.StopStatus != "valid")
+            return new RailDecision(false, "BR-88");
+
+        ExpireWaiting(now);
+        var existing = Waiting.FirstOrDefault(w => w.BoxId == boxId && w.Status == "waiting");
+        if (existing != null)
+            return new RailDecision(true, "BR-81");
+
+        Waiting.Add(new CaptureAsk
+        {
+            BoxId = boxId,
+            RequestedAt = now,
+            ExpiresAt = now + ImmediateTtl
+        });
+        return new RailDecision(true, "BR-82");
+    }
+
+    public IReadOnlyList<RailSlot> ScheduledBoxes()
+    {
+        if (SchedulePaused)
+            return Array.Empty<RailSlot>();
+        return Slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid").ToList();
+    }
+
+    public RailDecision StartNext(DateTime now)
+    {
+        if (Current != null)
+            return new RailDecision(false, "BR-78");
+        if (!IsHomed || InError)
+            return new RailDecision(false, "BR-74");
+
+        ExpireWaiting(now);
+        var ask = Waiting.Where(w => w.Status == "waiting").OrderBy(w => w.RequestedAt).FirstOrDefault();
+        if (ask != null)
+        {
+            ask.Status = "moving";
+            Current = new RailWork { Kind = "immediate", BoxId = ask.BoxId };
+            return new RailDecision(true, "BR-79");
+        }
+
+        var box = ScheduledBoxes().FirstOrDefault();
+        if (box == null)
+            return new RailDecision(false, "BR-90");
+        Current = new RailWork { Kind = "scheduled", BoxId = box.BoxId, Phase = "moving" };
+        return new RailDecision(true, "BR-79");
+    }
+
+    public RailDecision MarkStoppedAtBox()
+    {
+        if (Current?.BoxId == null)
+            return new RailDecision(false, "BR-77");
+        Current.Phase = "stopped";
+        return new RailDecision(true, "BR-77");
+    }
+
+    public RailDecision AcceptImage(Guid boxId)
+    {
+        if (Current == null || Current.BoxId != boxId || Current.Phase != "stopped")
+            return new RailDecision(false, "BR-77");
+        Current = null;
+        return new RailDecision(true, "BR-77");
+    }
+
+    public RailDecision FailCapture()
+    {
+        if (Current == null)
+            return new RailDecision(false, "BR-84");
+        Current.Attempts++;
+        if (Current.Attempts <= MaxRetries)
+            return new RailDecision(true, "BR-84");
+        Current.GapRecorded = true;
+        Current = null;
+        return new RailDecision(false, "BR-84");
+    }
+
+    public RailDecision MotionFault()
+    {
+        InError = true;
+        IsHomed = false;
+        Current = null;
+        return new RailDecision(false, "BR-85");
+    }
+
+    public RailDecision KioskLostServer()
+    {
+        if (Current?.Phase == "stopped")
+            Current = null;
+        Waiting.Clear();
+        SchedulePaused = true;
+        return new RailDecision(true, "BR-86");
+    }
+
+    public bool InsideSoftLimit(RailPoint point)
+    {
+        return point.X >= SoftMarginMm && point.Z >= SoftMarginMm
+            && point.X <= MaxX - SoftMarginMm && point.Z <= MaxZ - SoftMarginMm;
+    }
+
+    private void ExpireWaiting(DateTime now)
+    {
+        foreach (var ask in Waiting.Where(w => w.Status == "waiting" && now > w.ExpiresAt))
+            ask.Status = "expired";
+    }
+}

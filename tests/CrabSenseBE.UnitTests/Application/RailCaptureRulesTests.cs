@@ -1,0 +1,259 @@
+using CrabSenseBE.Application.Services;
+using FluentAssertions;
+
+namespace CrabSenseBE.UnitTests.Application;
+
+public class RailCaptureFlowTests
+{
+    private static readonly RailPoint TopLeft = new(100, 400);
+    private static readonly RailPoint TopRight = new(500, 400);
+    private static readonly RailPoint BottomLeft = new(100, 100);
+
+    [Fact]
+    public void Interpolate_ThreeByTwo_UsesCornerFormula()
+    {
+        RailRig.Interpolate(TopLeft, TopRight, BottomLeft, 0, 0).Should().Be(TopLeft);
+        RailRig.Interpolate(TopLeft, TopRight, BottomLeft, 1, 0).Should().Be(TopRight);
+        RailRig.Interpolate(TopLeft, TopRight, BottomLeft, 0, 2).Should().Be(BottomLeft);
+        RailRig.Interpolate(TopLeft, TopRight, BottomLeft, 1, 1)
+            .Should().Be(new RailPoint(500, 250));
+    }
+
+    [Fact]
+    public void CaptureNow_WhileScheduleRuns_WaitsThenRuns()
+    {
+        var rig = ReadyRig();
+        var now = new DateTime(2026, 11, 28, 8, 0, 0, DateTimeKind.Utc);
+        var second = rig.Slots[1].BoxId;
+
+        rig.StartNext(now).Code.Should().Be("BR-79");
+        rig.Current!.Kind.Should().Be("scheduled");
+
+        rig.RequestImmediate(RailRole.FarmManager, second, now).Ok.Should().BeTrue();
+        rig.Current.Kind.Should().Be("scheduled");
+
+        rig.MarkStoppedAtBox();
+        rig.AcceptImage(rig.Current.BoxId!.Value);
+        rig.StartNext(now).Ok.Should().BeTrue();
+        rig.Current!.Kind.Should().Be("immediate");
+        rig.Current.BoxId.Should().Be(second);
+    }
+
+    private static RailRig ReadyRig()
+    {
+        var rig = new RailRig();
+        rig.Home();
+        rig.SetLimits(RailRole.SystemAdmin, 800, 600).Ok.Should().BeTrue();
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = a, Tier = 1, Column = 1 }).Ok.Should().BeTrue();
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = b, Tier = 1, Column = 2 }).Ok.Should().BeTrue();
+        rig.ConfirmStop(RailRole.SystemAdmin, a, 120, 200);
+        rig.ConfirmStop(RailRole.SystemAdmin, b, 400, 200);
+        rig.ResumeSchedule(RailRole.SystemAdmin);
+        return rig;
+    }
+}
+
+public class RailCaptureBusinessTests
+{
+    [Fact]
+    public void Schedule_SkipsPausedBox_ImmediateStillAllowed()
+    {
+        var rig = HomedRig();
+        var box = rig.Slots[0].BoxId;
+        rig.PauseBox(RailRole.FarmManager, box, true, "đang lấy cua");
+        rig.ScheduledBoxes().Should().BeEmpty();
+        rig.RequestImmediate(RailRole.FarmManager, box, DateTime.UtcNow).Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public void DisabledBox_IsNotCaptured()
+    {
+        var rig = HomedRig();
+        rig.Slots[0].Enabled = false;
+        rig.ScheduledBoxes().Should().BeEmpty();
+        rig.RequestImmediate(RailRole.FarmManager, rig.Slots[0].BoxId, DateTime.UtcNow).Code.Should().Be("BR-90");
+    }
+
+    [Fact]
+    public void Recalibration_MarksStopsAndPausesSchedule()
+    {
+        var rig = HomedRig();
+        rig.SetLimits(RailRole.SystemAdmin, 900, 700).Code.Should().Be("BR-76");
+        rig.SchedulePaused.Should().BeTrue();
+        rig.Slots.Should().OnlyContain(s => s.StopStatus == "needs_check");
+        rig.ScheduledBoxes().Should().BeEmpty();
+    }
+
+    private static RailRig HomedRig()
+    {
+        var rig = new RailRig();
+        rig.Home();
+        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        var box = Guid.NewGuid();
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
+        rig.ConfirmStop(RailRole.SystemAdmin, box, 120, 200);
+        rig.ResumeSchedule(RailRole.SystemAdmin);
+        return rig;
+    }
+}
+
+public class RailCaptureBrTests
+{
+    [Fact]
+    public void Br73_OnlySystemAdminCalibratesOrJogs()
+    {
+        var rig = new RailRig();
+        rig.SetLimits(RailRole.FarmManager, 800, 600).Code.Should().Be("BR-73");
+        rig.ManualMove(RailRole.FarmAdmin).Code.Should().Be("BR-73");
+        rig.ManualMove(RailRole.SystemAdmin).Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Br74_MoveRequiresHome()
+    {
+        var rig = new RailRig();
+        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        rig.StartNext(DateTime.UtcNow).Code.Should().Be("BR-74");
+    }
+
+    [Fact]
+    public void Br75_StopMustStayTenMillimetresInsideLimits()
+    {
+        var rig = new RailRig();
+        rig.Home();
+        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        var box = Guid.NewGuid();
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
+        rig.ConfirmStop(RailRole.SystemAdmin, box, 5, 200).Code.Should().Be("BR-75");
+        rig.ConfirmStop(RailRole.SystemAdmin, box, 790, 200).Code.Should().Be("BR-75");
+        rig.ConfirmStop(RailRole.SystemAdmin, box, 20, 200).Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Br77_ImageOnlyAfterStopAtThatBox()
+    {
+        var rig = Homed();
+        rig.StartNext(DateTime.UtcNow);
+        rig.AcceptImage(rig.Current!.BoxId!.Value).Code.Should().Be("BR-77");
+        rig.MarkStoppedAtBox();
+        rig.AcceptImage(Guid.NewGuid()).Code.Should().Be("BR-77");
+        rig.AcceptImage(rig.Current!.BoxId!.Value).Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Br78_OneJobAtATime()
+    {
+        var rig = new RailRig();
+        rig.ManualMove(RailRole.SystemAdmin);
+        rig.ManualMove(RailRole.SystemAdmin).Code.Should().Be("BR-78");
+    }
+
+    [Fact]
+    public void Br81_DuplicateWaitingBoxIsMerged()
+    {
+        var rig = Homed();
+        var now = DateTime.UtcNow;
+        var box = rig.Slots[0].BoxId;
+        rig.RequestImmediate(RailRole.FarmManager, box, now);
+        rig.RequestImmediate(RailRole.FarmManager, box, now).Code.Should().Be("BR-81");
+        rig.Waiting.Count(w => w.Status == "waiting").Should().Be(1);
+    }
+
+    [Fact]
+    public void Br82_RequestExpiresAfterFiveMinutes()
+    {
+        var rig = Homed();
+        var box = rig.Slots[0].BoxId;
+        var sent = new DateTime(2026, 11, 28, 8, 0, 0, DateTimeKind.Utc);
+        rig.RequestImmediate(RailRole.FarmManager, box, sent);
+        rig.StartNext(sent.AddMinutes(5).AddSeconds(1));
+        rig.Waiting.Single().Status.Should().Be("expired");
+        rig.Current!.Kind.Should().Be("scheduled");
+    }
+
+    [Fact]
+    public void Br83_OnlyFarmManagerRequestsImmediateCapture()
+    {
+        var rig = Homed();
+        rig.RequestImmediate(RailRole.SystemAdmin, rig.Slots[0].BoxId, DateTime.UtcNow).Code.Should().Be("BR-83");
+    }
+
+    [Fact]
+    public void Br84_TwoRetriesThenRecordGap()
+    {
+        var rig = Homed();
+        rig.StartNext(DateTime.UtcNow);
+        rig.FailCapture().Ok.Should().BeTrue();
+        rig.FailCapture().Ok.Should().BeTrue();
+        rig.FailCapture().Ok.Should().BeFalse();
+        rig.Current.Should().BeNull();
+    }
+
+    [Fact]
+    public void Br85_MotionFaultRequiresHomeBeforeNextMove()
+    {
+        var rig = Homed();
+        rig.StartNext(DateTime.UtcNow);
+        rig.MotionFault().Code.Should().Be("BR-85");
+        rig.StartNext(DateTime.UtcNow).Code.Should().Be("BR-74");
+        rig.Home();
+        rig.StartNext(DateTime.UtcNow).Ok.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Br86_LostServerFinishesCurrentBoxThenStops()
+    {
+        var rig = Homed();
+        rig.StartNext(DateTime.UtcNow);
+        rig.MarkStoppedAtBox();
+        rig.KioskLostServer().Code.Should().Be("BR-86");
+        rig.Current.Should().BeNull();
+        rig.SchedulePaused.Should().BeTrue();
+        rig.StartNext(DateTime.UtcNow).Code.Should().Be("BR-90");
+    }
+
+    [Fact]
+    public void Br87_OneBoxOneCell()
+    {
+        var rig = new RailRig();
+        var box = Guid.NewGuid();
+        rig.AssignSlot(RailRole.Staff, new RailSlot { BoxId = box, Tier = 1, Column = 1 }).Code.Should().Be("BR-87");
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 2, Column = 1 }).Code.Should().Be("BR-87");
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = Guid.NewGuid(), Tier = 1, Column = 1 }).Code.Should().Be("BR-87");
+    }
+
+    [Fact]
+    public void Br88_MovingABoxNeedsRecheck()
+    {
+        var rig = Homed();
+        var box = rig.Slots[0].BoxId;
+        rig.MoveSlot(RailRole.FarmAdmin, box, 2, 1).Code.Should().Be("BR-88");
+        rig.Slots.Single().StopStatus.Should().Be("needs_check");
+        rig.RequestImmediate(RailRole.FarmManager, box, DateTime.UtcNow).Code.Should().Be("BR-88");
+    }
+
+    [Fact]
+    public void Br89_PauseRequiresReason()
+    {
+        var rig = Homed();
+        var box = rig.Slots[0].BoxId;
+        rig.PauseBox(RailRole.FarmManager, box, true, "  ").Code.Should().Be("BR-89");
+        rig.PauseBox(RailRole.SystemAdmin, box, true, "lý do").Code.Should().Be("BR-89");
+        rig.PauseBox(RailRole.FarmManager, box, true, "lấy mẫu").Ok.Should().BeTrue();
+    }
+
+    private static RailRig Homed()
+    {
+        var rig = new RailRig();
+        rig.Home();
+        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        var box = Guid.NewGuid();
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
+        rig.ConfirmStop(RailRole.SystemAdmin, box, 120, 200);
+        rig.ResumeSchedule(RailRole.SystemAdmin);
+        return rig;
+    }
+}

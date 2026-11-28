@@ -252,6 +252,18 @@ public class UnitOfWork : IUnitOfWork
     public IRepository<EdgeCommand> EdgeCommands =>
         _edgeCommands ??= new GenericRepository<EdgeCommand>(_context);
 
+    private IRepository<CameraRail>? _cameraRails;
+    public IRepository<CameraRail> CameraRails =>
+        _cameraRails ??= new GenericRepository<CameraRail>(_context);
+
+    private IRepository<RailBoxSlot>? _railBoxSlots;
+    public IRepository<RailBoxSlot> RailBoxSlots =>
+        _railBoxSlots ??= new GenericRepository<RailBoxSlot>(_context);
+
+    private IRepository<RailCaptureRequest>? _railCaptureRequests;
+    public IRepository<RailCaptureRequest> RailCaptureRequests =>
+        _railCaptureRequests ??= new GenericRepository<RailCaptureRequest>(_context);
+
     private IRepository<FarmManagerAssignment>? _farmManagerAssignments;
     public IRepository<FarmManagerAssignment> FarmManagerAssignments =>
         _farmManagerAssignments ??= new GenericRepository<FarmManagerAssignment>(_context);

@@ -32,6 +32,7 @@ public static class DependencyInjection
         services.AddScoped<ITraceabilityService, TraceabilityService>();
         services.AddScoped<IIotService, IotService>();
         services.AddScoped<IEdgeCommandService, EdgeCommandService>();
+        services.AddScoped<RailDesk>();
         services.AddScoped<IKioskProvisioningService, KioskProvisioningService>();
         services.AddScoped<IRasFlowService, RasFlowService>();
         services.AddScoped<IWaterAnalysisService, WaterAnalysisService>();

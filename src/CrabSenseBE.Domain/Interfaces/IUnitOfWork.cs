@@ -73,6 +73,9 @@ public interface IUnitOfWork : IDisposable
     IRepository<ObservationEvent> ObservationEvents { get; }
     IRepository<TrainingLabel> TrainingLabels { get; }
     IRepository<EdgeCommand> EdgeCommands { get; }
+    IRepository<CameraRail> CameraRails { get; }
+    IRepository<RailBoxSlot> RailBoxSlots { get; }
+    IRepository<RailCaptureRequest> RailCaptureRequests { get; }
     IRepository<FrozenCrabItem> FrozenCrabItems { get; }
     IRepository<FarmManagerAssignment> FarmManagerAssignments { get; }
     IRepository<FarmStaffAssignment> FarmStaffAssignments { get; }
