@@ -394,7 +394,22 @@ jobs:
                                stdout=subprocess.DEVNULL, check=True)
                 if not os.path.getsize(partial):
                     sys.exit('Database backup is empty.')
-                os.replace(partial, backup)
+                subprocess.run([pg_restore, '--file=/dev/null', partial], check=True)
+                import hashlib
+                with open(partial, 'rb') as source:
+                    digest = hashlib.sha256()
+                    for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                        digest.update(chunk)
+                manifest_partial = backup + '.sha256.partial'
+                try:
+                    with open(manifest_partial, 'x') as manifest:
+                        os.chmod(manifest_partial, 0o600)
+                        manifest.write(digest.hexdigest() + '\n')
+                    os.replace(manifest_partial, backup + '.sha256')
+                    os.replace(partial, backup)
+                finally:
+                    if os.path.exists(manifest_partial):
+                        os.unlink(manifest_partial)
             finally:
                 if os.path.exists(partial):
                     os.unlink(partial)

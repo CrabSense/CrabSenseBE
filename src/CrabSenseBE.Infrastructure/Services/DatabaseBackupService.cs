@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using CrabSenseBE.Domain.Interfaces;
@@ -182,8 +183,22 @@ public class DatabaseBackupService : IDatabaseBackupService
 
         try { await ValidateArchiveAsync(ResolveTool("pg_restore"), path, ct); }
         catch { TryDelete(path); throw; }
-        try { File.Move(path, finalPath); }
-        catch { TryDelete(path); throw; }
+        var manifest = finalPath + ".sha256";
+        var manifestPartial = manifest + ".partial";
+        try
+        {
+            var digest = await ComputeDigestAsync(path, ct);
+            await File.WriteAllTextAsync(manifestPartial, digest + "\n", ct);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(manifestPartial, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.Move(manifestPartial, manifest);
+            File.Move(path, finalPath);
+        }
+        catch
+        {
+            TryDelete(path); TryDelete(manifestPartial); TryDelete(manifest);
+            throw;
+        }
         var info = Describe(finalPath);
         _logger.LogInformation(
             "Đã tạo backup DB {FileName} ({SizeBytes} bytes) trong {Seconds:0.0}s",
@@ -280,11 +295,32 @@ public class DatabaseBackupService : IDatabaseBackupService
             && !toc.Contains(" be ", StringComparison.Ordinal))
             throw new InvalidOperationException(
                 "Backup archive không chứa schema be.");
+        await VerifyDigestIfPresentAsync(path, ct);
+        var (readExit, _, readError) = await RunAsync(pgRestore,
+            ["--file", OperatingSystem.IsWindows() ? "NUL" : "/dev/null", path], ct);
+        if (readExit != 0)
+            throw new InvalidOperationException($"Backup archive payload invalid: {SummarizeError(readError, pgRestore)}");
         if (toc.Contains(" SCHEMA - public", StringComparison.Ordinal)
             || toc.Contains(" TABLE public ", StringComparison.Ordinal)
             || toc.Contains(" TABLE DATA public ", StringComparison.Ordinal))
             throw new InvalidOperationException(
                 "Backup archive chứa object ngoài schema be và bị từ chối.");
+    }
+
+    internal static async Task<string> ComputeDigestAsync(string path, CancellationToken ct)
+    {
+        await using var stream = File.OpenRead(path);
+        return Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)).ToLowerInvariant();
+    }
+
+    internal static async Task VerifyDigestIfPresentAsync(string path, CancellationToken ct)
+    {
+        var manifest = path + ".sha256";
+        if (!File.Exists(manifest)) return; // Legacy archives remain readable; not independently verified.
+        var expected = (await File.ReadAllTextAsync(manifest, ct)).Trim();
+        if (expected.Length != 64 || !expected.All(Uri.IsHexDigit) ||
+            !string.Equals(expected, await ComputeDigestAsync(path, ct), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Backup SHA-256 mismatch.");
     }
 
     // ── Tìm công cụ ────────────────────────────────────────────────────────────
@@ -298,6 +334,7 @@ public class DatabaseBackupService : IDatabaseBackupService
         {
             var configured = Path.Combine(_configuredPgBin, exe);
             if (File.Exists(configured)) return configured;
+            throw new InvalidOperationException($"Configured Backup:PgBin is missing {exe}.");
         }
 
         // 2) Thư mục cài chuẩn, bản major mới nhất trước.
@@ -506,7 +543,7 @@ public class DatabaseBackupService : IDatabaseBackupService
                 continue;
             if (index < _retentionCount && info.LastWriteTimeUtc >= cutoff)
                 continue;
-            TryDelete(info.FullName);
+            // Retention is deferred until independently verified offsite copies exist.
         }
     }
 
