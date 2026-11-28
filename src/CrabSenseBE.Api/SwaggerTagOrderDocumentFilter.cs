@@ -32,6 +32,7 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
         "30. Cameras - Management",
         "31. Cameras - Recording Schedules",
         "32. Cameras - Recordings & Runtime",
+        "33. Cameras - Rail & Capture",
         "40. AI - Services & Runtime",
         "41. AI - Inference & Training",
         "50. Monitoring - Device Health",
@@ -128,6 +129,7 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
         if (Is("api/cameras") && Contains("/recording"))
             return "32. Cameras - Recordings & Runtime";
         if (Is("api/cameras")) return "30. Cameras - Management";
+        if (Is("api/rails")) return "33. Cameras - Rail & Capture";
 
         if (Is("api/ai/services") || Is("api/ai/runtime"))
             return "40. AI - Services & Runtime";

@@ -395,6 +395,71 @@ public class MediaServiceTests
         return repo.Object;
     }
 
+    [Theory]
+    [InlineData("valid", 0)]
+    [InlineData("tampered", 409)]
+    [InlineData("truncated", 409)]
+    [InlineData("oversize", 409)]
+    [InlineData("receipt", 409)]
+    [InlineData("missing", 409)]
+    [InlineData("duplicate", 409)]
+    [InlineData("shared", 409)]
+    public async Task WaterBenchContent_RequiresVerifiedReceiptAndBytes(string mode, int status)
+    {
+        var station = Guid.NewGuid();
+        var camera = Guid.NewGuid();
+        var asset = new MediaAsset
+        {
+            Id = Guid.NewGuid(), DeviceId = camera, RelatedEntityId = camera,
+            RelatedEntityType = "device", Category = "image", ContentType = "image/jpeg",
+            Provider = "GoogleDrive", StorageKey = "water", FileName = "sample.jpg", SizeBytes = 4,
+            Notes = $"water-bench:{station:N}:0123456789abcdef:abcdef0123456789:NO2:1",
+            IsShared = mode == "shared"
+        };
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        string Hash(byte[] data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
+        var payload = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            mediaId = asset.Id, cameraId = camera, sha256 = Hash(bytes),
+            contract = "water-bench-media-v1", configurationVersion = 1
+        });
+        var receipt = new WaterBenchEvidence
+        {
+            Id = Guid.NewGuid(), EventId = Guid.NewGuid(), ConnectionId = Guid.NewGuid(),
+            StationId = station, BootId = "0123456789abcdef", FirmwareBatchId = "abcdef0123456789",
+            Kind = "jpeg", Analyte = "NO2", CaptureId = 1, PayloadJson = payload,
+            PayloadSha256 = mode == "receipt" ? new string('0', 64) : Hash(System.Text.Encoding.UTF8.GetBytes(payload))
+        };
+        _uow.Setup(x => x.MediaAssets).Returns(Repo(asset));
+        _uow.Setup(x => x.WaterBenchEvidence).Returns(Repo(mode == "missing" ? Array.Empty<WaterBenchEvidence>() :
+            mode == "duplicate" ? new[] { receipt, receipt } : new[] { receipt }));
+        _storage.Setup(x => x.EnsurePrivateAccessAsync("water", It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        var stored = mode switch
+        {
+            "tampered" => new byte[] { 1, 2, 3, 5 },
+            "truncated" => new byte[] { 1, 2, 3 },
+            "oversize" => new byte[] { 1, 2, 3, 4, 5 },
+            _ => bytes
+        };
+        _storage.Setup(x => x.DownloadAsync("water", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MemoryStream(stored));
+        if (status == 0)
+        {
+            var result = await Create().OpenContentAsync(asset.Id);
+            await using var content = result.Content;
+            using var output = new MemoryStream();
+            await content.CopyToAsync(output);
+            Assert.Equal(bytes, output.ToArray());
+        }
+        else
+        {
+            var ex = await Assert.ThrowsAsync<AppException>(() => Create().OpenContentAsync(asset.Id));
+            Assert.Equal(status, ex.StatusCode);
+            if (mode is "receipt" or "missing" or "duplicate" or "shared")
+                _storage.Verify(x => x.DownloadAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+    }
+
     private static MemoryStream Jpeg() =>
         new([0xFF, 0xD8, 0xFF, 0xE0]);
 }

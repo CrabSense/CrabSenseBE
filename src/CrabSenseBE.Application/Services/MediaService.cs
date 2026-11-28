@@ -207,9 +207,15 @@ public class MediaService : IMediaService
         var asset = await _uow.MediaAssets.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("MediaAsset");
         await _areaGuard.EnsureAsync(asset, ct);
+        var expected = await WaterBenchReadGuard.ExpectedDigestAsync(_uow, asset, ct);
         if (!asset.IsShared)
             await _storage.EnsurePrivateAccessAsync(asset.StorageKey, ct);
         var content = await _storage.DownloadAsync(asset.StorageKey, ct);
+        if (expected is not null)
+        {
+            await using var source = content;
+            content = await WaterBenchReadGuard.VerifyAsync(source, asset.SizeBytes, expected, ct);
+        }
         return new MediaContentResult(
             content,
             string.IsNullOrWhiteSpace(asset.ContentType)
