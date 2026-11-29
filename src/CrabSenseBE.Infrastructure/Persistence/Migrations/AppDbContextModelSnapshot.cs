@@ -805,6 +805,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("CurrentPhase")
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("CurrentStoppedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid>("FarmingAreaId")
                         .HasColumnType("uuid");
 
@@ -827,6 +830,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<Guid?>("KioskId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("LastHomedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<decimal>("MaxXmm")
                         .HasPrecision(8, 2)

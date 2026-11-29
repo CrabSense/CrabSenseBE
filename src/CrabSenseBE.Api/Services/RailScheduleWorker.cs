@@ -13,10 +13,26 @@ public sealed class RailScheduleWorker(IServiceScopeFactory scopes, ILogger<Rail
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(30), ct);
-                using var scope = scopes.CreateScope();
-                if (scope.ServiceProvider.GetRequiredService<IDatabaseBackupService>().IsMaintenanceMode)
-                    continue;
-                await scope.ServiceProvider.GetRequiredService<RailDesk>().RunDueAsync(ct);
+                // ponytail: tắt máy hoặc bảo trì suốt cửa sổ thì không ghi bù. Bù đòi một lần quét lúc mở máy.
+                List<Guid> ids;
+                using (var scope = scopes.CreateScope())
+                {
+                    if (scope.ServiceProvider.GetRequiredService<IDatabaseBackupService>().IsMaintenanceMode)
+                        continue;
+                    ids = (await scope.ServiceProvider.GetRequiredService<RailDesk>().DueRailIdsAsync(ct)).ToList();
+                }
+                foreach (var id in ids)
+                {
+                    try
+                    {
+                        using var scope = scopes.CreateScope();
+                        await scope.ServiceProvider.GetRequiredService<RailDesk>().RunRailAsync(id, ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.LogWarning(ex, "Rail {RailId} schedule failed", id);
+                    }
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

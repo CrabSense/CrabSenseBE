@@ -306,6 +306,8 @@ public class UnitOfWork : IUnitOfWork
     public Task<int> SaveChangesAsync(CancellationToken ct = default)
         => _context.SaveChangesAsync(ct);
 
+    public void AbandonChanges() => _context.ChangeTracker.Clear();
+
     /// <summary>Đọc các liên kết Admin–khu trong một truy vấn rồi nhóm theo tài khoản.</summary>
     public async Task<IReadOnlyDictionary<Guid, IReadOnlyCollection<Guid>>> GetFarmAdministratorAreaAssignmentsAsync(
         IReadOnlyCollection<Guid> userIds,

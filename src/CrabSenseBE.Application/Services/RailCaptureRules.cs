@@ -65,6 +65,7 @@ public sealed class RailRig
     public List<CaptureAsk> Waiting { get; } = new();
     public string RoundKey { get; private set; } = "";
     public Guid? RoundLast { get; private set; }
+    public HashSet<Guid> LoadedAskIds { get; } = new();
 
     internal void Restore(
         bool homed,
@@ -86,8 +87,12 @@ public sealed class RailRig
         Current = current;
         Slots.Clear();
         Slots.AddRange(slots);
+        var asks = waiting.ToList();
         Waiting.Clear();
-        Waiting.AddRange(waiting);
+        Waiting.AddRange(asks);
+        LoadedAskIds.Clear();
+        foreach (var ask in asks)
+            LoadedAskIds.Add(ask.Id);
     }
 
     public static RailPoint Interpolate(RailPoint topLeft, RailPoint topRight, RailPoint bottomLeft, int column, int tier)
@@ -101,13 +106,15 @@ public sealed class RailRig
 
     public void Home()
     {
+        MarkAsk(Current?.BoxId, "cancelled");
         IsHomed = true;
         InError = false;
         GapOpen = false;
         Current = null;
-        RoundKey = "";
         RoundLast = null;
     }
+
+    public void RememberWindow(string key) => RoundKey = key;
 
     public void LoadRound(string? stored)
     {
@@ -116,18 +123,10 @@ public sealed class RailRig
         if (string.IsNullOrEmpty(stored))
             return;
         var bar = stored.IndexOf('|');
-        if (bar < 0)
-        {
-            RoundKey = stored;
-            return;
-        }
-        RoundKey = stored[..bar];
-        if (Guid.TryParse(stored[(bar + 1)..], out var box))
-            RoundLast = box;
+        RoundKey = bar < 0 ? stored : stored[..bar];
     }
 
-    public string ExportRound()
-        => RoundLast is Guid box ? RoundKey + "|" + box.ToString("N") : RoundKey;
+    public string ExportRound() => RoundKey;
 
     public RailDecision SetLimits(RailRole role, decimal maxX, decimal maxZ)
     {
@@ -201,6 +200,7 @@ public sealed class RailRig
             return new RailDecision(false, "BR-73");
         if (Current == null)
             return new RailDecision(false, "BR-78");
+        MarkAsk(Current.BoxId, "cancelled");
         Current = null;
         return new RailDecision(true, "BR-79");
     }
@@ -331,7 +331,7 @@ public sealed class RailRig
             .OrderBy(s => s.Tier).ThenBy(s => s.Column).ToList();
     }
 
-    public RailDecision StartNext(DateTime now, bool scheduleOpen = true, string? roundKey = null)
+    public RailDecision StartNext(DateTime now, bool scheduleOpen = true, IReadOnlyCollection<Guid>? visited = null)
     {
         if (Current != null)
             return new RailDecision(false, "BR-78");
@@ -349,26 +349,27 @@ public sealed class RailRig
 
         if (!scheduleOpen)
             return new RailDecision(false, "BR-90");
-        var key = roundKey ?? "";
-        if (key != RoundKey)
-        {
-            RoundKey = key;
-            RoundLast = null;
-        }
-        var ordered = ScheduledBoxes().ToList();
-        RailSlot? box;
-        if (RoundLast is Guid last)
-        {
-            var at = ordered.FindIndex(s => s.BoxId == last);
-            box = at >= 0 && at + 1 < ordered.Count ? ordered[at + 1] : null;
-        }
-        else
-            box = ordered.FirstOrDefault();
+        var seen = visited as IReadOnlySet<Guid> ?? (visited == null ? null : new HashSet<Guid>(visited));
+        var box = ScheduledBoxes().FirstOrDefault(s => seen?.Contains(s.BoxId) != true);
         if (box == null)
             return new RailDecision(false, "BR-90");
         RoundLast = box.BoxId;
         Current = new RailWork { Kind = "scheduled", BoxId = box.BoxId, Phase = "moving" };
         return new RailDecision(true, "BR-79");
+    }
+
+    public void DropUnfinishedJob()
+    {
+        MarkAsk(Current?.BoxId, "unknown");
+        Current = null;
+        IsHomed = false;
+    }
+
+    public void DropStoppedWithoutImage()
+    {
+        MarkAsk(Current?.BoxId, "failed");
+        GapOpen = true;
+        Current = null;
     }
 
     public RailDecision MarkStoppedAtBox()
@@ -413,9 +414,8 @@ public sealed class RailRig
     public RailDecision KioskLostServer()
     {
         MarkAsk(Current?.BoxId, "failed");
-        if (Current?.Phase == "stopped")
-            Current = null;
-        Waiting.Clear();
+        Current = null;
+        IsHomed = false;
         SchedulePaused = true;
         return new RailDecision(true, "BR-86");
     }

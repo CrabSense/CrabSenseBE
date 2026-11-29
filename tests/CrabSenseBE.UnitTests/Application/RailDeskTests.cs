@@ -169,10 +169,16 @@ public class RailDeskTests
         (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("received");
         var leasedRail = await db.CameraRails.SingleAsync();
         leasedRail.CurrentLeasedAt = DateTime.UtcNow.AddMinutes(-6);
+        var openRun = await db.RailCaptureRuns.SingleAsync(x => x.FinishedAt == null);
+        openRun.StartedAt = DateTime.UtcNow.AddMinutes(-6);
         await db.SaveChangesAsync();
-        (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("unknown");
-        await Desk(db, admin.Id).FailCaptureAsync(railId);
-        (await db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(1);
+        (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("received");
+        await Desk(db, admin.Id).RunDueAsync();
+        var expired = await db.CameraRails.SingleAsync();
+        expired.CurrentKind.Should().BeNull();
+        expired.IsHomed.Should().BeFalse();
+        (await db.RailCaptureRuns.SingleAsync(x => x.Kind == "scheduled")).Phase.Should().Be("unknown");
+        (await db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
     }
 
     private static TimeZoneInfo FarmZone()

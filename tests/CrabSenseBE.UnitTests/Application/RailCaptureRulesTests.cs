@@ -44,17 +44,17 @@ public class RailCaptureFlowTests
     {
         var rig = ReadyRig();
         var boxes = rig.Slots.OrderBy(s => s.Tier).ThenBy(s => s.Column).Select(s => s.BoxId).ToList();
-        rig.StartNext(DateTime.UtcNow, true, "win").Ok.Should().BeTrue();
+        rig.StartNext(DateTime.UtcNow, true).Ok.Should().BeTrue();
         rig.Current!.BoxId.Should().Be(boxes[0]);
         rig.MarkStoppedAtBox();
         rig.AcceptImage(boxes[0]);
-        rig.StartNext(DateTime.UtcNow, true, "win").Ok.Should().BeTrue();
+        rig.StartNext(DateTime.UtcNow, true, new[] { boxes[0] }).Ok.Should().BeTrue();
         rig.Current!.BoxId.Should().Be(boxes[1]);
         rig.MarkStoppedAtBox();
         rig.AcceptImage(boxes[1]);
-        rig.StartNext(DateTime.UtcNow, true, "win").Code.Should().Be("BR-90");
-        rig.StartNext(DateTime.UtcNow, false, null).Code.Should().Be("BR-90");
-        rig.StartNext(DateTime.UtcNow, true, "next").Ok.Should().BeTrue();
+        rig.StartNext(DateTime.UtcNow, true, boxes).Code.Should().Be("BR-90");
+        rig.StartNext(DateTime.UtcNow, false).Code.Should().Be("BR-90");
+        rig.StartNext(DateTime.UtcNow, true).Ok.Should().BeTrue();
         rig.Current!.BoxId.Should().Be(boxes[0]);
     }
 
@@ -248,8 +248,22 @@ public class RailCaptureBrTests
         rig.MarkStoppedAtBox();
         rig.KioskLostServer().Code.Should().Be("BR-86");
         rig.Current.Should().BeNull();
+        rig.IsHomed.Should().BeFalse();
         rig.SchedulePaused.Should().BeTrue();
-        rig.StartNext(DateTime.UtcNow).Code.Should().Be("BR-90");
+        rig.StartNext(DateTime.UtcNow).Code.Should().Be("BR-74");
+    }
+
+    [Fact]
+    public void LostWhileMoving_KeepsTheFailedRequestAndReleasesTheJob()
+    {
+        var rig = Homed();
+        var box = rig.Slots[0].BoxId;
+        rig.RequestImmediate(RailRole.FarmManager, box, DateTime.UtcNow);
+        rig.StartNext(DateTime.UtcNow);
+        rig.KioskLostServer();
+        rig.Current.Should().BeNull();
+        rig.IsHomed.Should().BeFalse();
+        rig.Waiting.Should().ContainSingle(x => x.Status == "failed" && x.BoxId == box);
     }
 
     [Fact]

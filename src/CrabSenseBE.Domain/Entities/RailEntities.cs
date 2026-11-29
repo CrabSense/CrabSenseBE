@@ -24,8 +24,12 @@ public class CameraRail : BaseEntity
     public bool IsHomed { get; set; }
     public bool InError { get; set; }
     public bool SchedulePaused { get; set; }
-    /// <summary>Cửa sổ lịch đang chạy và hộp vừa lấy. Đổi cửa sổ thì đi lại từ đầu.</summary>
+    /// <summary>Khóa cụm lịch đang theo. Tiền tố gap: nghĩa là cụm đó đã được ghi hụt.</summary>
     public string? ScheduleRound { get; set; }
+    /// <summary>Lần về gốc gần nhất. Lượt chạy trước mốc này không tính cho vòng lịch.</summary>
+    public DateTime? LastHomedAt { get; set; }
+    /// <summary>Lúc việc hiện tại chuyển sang stopped. Hết hạn ảnh tính từ đây.</summary>
+    public DateTime? CurrentStoppedAt { get; set; }
     public decimal MaxXmm { get; set; }
     public decimal MaxZmm { get; set; }
     public string? CurrentKind { get; set; }
@@ -61,7 +65,7 @@ public class RailCaptureRequest : BaseEntity
     public string Status { get; set; } = "waiting";
 }
 
-/// <summary>Một mốc giờ trong ngày. Cửa sổ 15 phút, không bọc qua nửa đêm.</summary>
+/// <summary>Một mốc mở cửa sổ. Cửa sổ dài 15 phút và có thể qua nửa đêm.</summary>
 public class RailCaptureSchedule : BaseEntity
 {
     public Guid CameraRailId { get; set; }

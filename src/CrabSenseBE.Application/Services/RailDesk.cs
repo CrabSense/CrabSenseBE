@@ -68,6 +68,8 @@ public sealed class RailDesk
 {
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
+    /// <summary>Chỉ dùng trong kiểm thử, chèn việc giữa lúc nạp và lúc ghi.</summary>
+    internal Func<CancellationToken, Task>? BeforePersistAsync { get; set; }
 
     public RailDesk(IUnitOfWork uow, ICurrentUserService? currentUser = null)
     {
@@ -165,7 +167,7 @@ public sealed class RailDesk
                 return new RailDecision(false, "BR-73");
             rig.Home();
             return new RailDecision(true, "BR-73");
-        }, ct);
+        }, ct, rail => rail.LastHomedAt = DateTime.UtcNow);
 
     public Task RequestCaptureAsync(Guid railId, Guid boxId, CancellationToken ct = default)
         => ChangeAsync(railId, platform: false, manage: false,
@@ -270,15 +272,15 @@ public sealed class RailDesk
         var rail = await LoadRailAsync(railId, ct);
         var rig = await LoadRigAsync(rail, ct);
         var before = Describe(rig);
-        var schedules = await _uow.RailCaptureSchedules.FindAsync(x => x.CameraRailId == rail.Id, ct);
-        var window = ScheduleWindow(schedules, DateTime.UtcNow);
-        var decision = rig.StartNext(DateTime.UtcNow, window != null, window);
-        if (!decision.Ok && decision.Code != "BR-90")
+        var (decision, _) = await AdvanceAsync(rail, rig, DateTime.UtcNow, ct);
+        if (!decision.Ok && decision.Code is not ("BR-90" or "BR-74" or "BR-78"))
             throw AppException.BadRequest(decision.Code);
         await SaveRigAsync(rail, rig, ct);
         await SyncRunAsync(rail, rig, decision.Code, null, ct);
         await AuditAsync(actor.Id, rail.Id, decision.Code, before + " => " + Describe(rig), ct);
         await _uow.SaveChangesAsync(ct);
+        if (!decision.Ok && decision.Code != "BR-90")
+            throw AppException.BadRequest(decision.Code);
         var waiting = rig.Waiting.Count(x => x.Status == "waiting");
         return MapStatus(rail, waiting);
     }
@@ -414,27 +416,10 @@ public sealed class RailDesk
         var rail = await _uow.CameraRails.FirstOrDefaultAsync(x => x.ControllerDeviceId == device.Id, ct);
         if (rail?.CurrentKind is null)
             return null;
-        var now = DateTime.UtcNow;
         if (rail.CurrentPhase is null or "moving")
         {
             rail.CurrentPhase = "received";
-            rail.CurrentLeasedAt = now;
             _uow.CameraRails.Update(rail);
-            await _uow.SaveChangesAsync(ct);
-        }
-        else if (rail.CurrentPhase == "received"
-            && rail.CurrentLeasedAt is DateTime leased
-            && now > leased.AddMinutes(5))
-        {
-            rail.CurrentPhase = "unknown";
-            _uow.CameraRails.Update(rail);
-            var moving = await _uow.RailCaptureRequests.FindAsync(
-                x => x.CameraRailId == rail.Id && x.Status == "moving", ct);
-            foreach (var ask in moving)
-            {
-                ask.Status = "unknown";
-                _uow.RailCaptureRequests.Update(ask);
-            }
             await _uow.SaveChangesAsync(ct);
         }
         decimal? x = null;
@@ -561,9 +546,16 @@ public sealed class RailDesk
         rail.SchedulePaused = rig.SchedulePaused;
         rail.MaxXmm = rig.MaxX;
         rail.MaxZmm = rig.MaxZ;
+        var sameStop = rail.CurrentPhase == "stopped"
+            && rail.CurrentBoxId == rig.Current?.BoxId
+            && rig.Current?.Phase == "stopped";
         rail.CurrentKind = rig.Current?.Kind;
         rail.CurrentBoxId = rig.Current?.BoxId;
         rail.CurrentPhase = rig.Current?.Phase;
+        if (rig.Current?.Phase == "stopped")
+            rail.CurrentStoppedAt = sameStop ? rail.CurrentStoppedAt ?? DateTime.UtcNow : DateTime.UtcNow;
+        else
+            rail.CurrentStoppedAt = null;
         rail.CurrentAttempts = rig.Current?.Attempts ?? 0;
         rail.CurrentGap = rig.GapOpen;
         rail.ScheduleRound = rig.ExportRound();
@@ -632,7 +624,9 @@ public sealed class RailDesk
             row.Status = ask.Status;
             _uow.RailCaptureRequests.Update(row);
         }
-        foreach (var row in asks.Where(x => !askIds.Contains(x.Id)))
+        // ponytail: chỉ xóa yêu cầu đã nạp rồi bị gỡ. Yêu cầu tạo sau lúc nạp được giữ.
+        // Hai lần ghi cùng một yêu cầu đã nạp vẫn đè trạng thái. Chưa khóa đồng thời.
+        foreach (var row in asks.Where(x => rig.LoadedAskIds.Contains(x.Id) && !askIds.Contains(x.Id)))
             _uow.RailCaptureRequests.Remove(row);
     }
 
@@ -663,10 +657,13 @@ public sealed class RailDesk
         }, ct);
     }
 
-    private async Task SyncRunAsync(CameraRail rail, RailRig rig, string code, Guid? mediaId, CancellationToken ct)
+    private async Task SyncRunAsync(
+        CameraRail rail, RailRig rig, string code, Guid? mediaId, CancellationToken ct, DateTime? clock = null)
     {
+        var stamp = clock ?? DateTime.UtcNow;
         var open = (await _uow.RailCaptureRuns.FindAsync(
-            x => x.CameraRailId == rail.Id && x.FinishedAt == null, ct)).FirstOrDefault();
+            x => x.CameraRailId == rail.Id && x.FinishedAt == null, ct))
+            .FirstOrDefault(x => x.FinishedAt == null);
         if (rig.Current != null)
         {
             if (open is null)
@@ -678,7 +675,7 @@ public sealed class RailDesk
                     Kind = rig.Current.Kind,
                     Phase = rig.Current.Phase,
                     Attempts = rig.Current.Attempts,
-                    StartedAt = DateTime.UtcNow
+                    StartedAt = stamp
                 }, ct);
                 return;
             }
@@ -691,7 +688,7 @@ public sealed class RailDesk
         }
         if (open is null)
             return;
-        open.FinishedAt = DateTime.UtcNow;
+        open.FinishedAt = stamp;
         open.Gap = rig.GapOpen;
         open.Phase = code switch
         {
@@ -699,6 +696,7 @@ public sealed class RailDesk
             "BR-84" => "gap",
             "BR-85" => "fault",
             "BR-86" => "lost",
+            "unknown" => "unknown",
             _ => "cleared"
         };
         open.MediaAssetId = mediaId;
@@ -729,39 +727,234 @@ public sealed class RailDesk
         await _areas.EnsureAsync(areaId, manage: false, ct);
     }
 
+    private async Task<IReadOnlyList<Guid>> ListRailIdsAsync(CancellationToken ct)
+        => (await _uow.CameraRails.GetAllAsync(ct)).Select(x => x.Id).ToList();
+
+    private async Task<(RailDecision Decision, bool Dirty)> AdvanceAsync(
+        CameraRail rail, RailRig rig, DateTime now, CancellationToken ct)
+    {
+        var schedules = await _uow.RailCaptureSchedules.FindAsync(x => x.CameraRailId == rail.Id, ct);
+        var runs = (await _uow.RailCaptureRuns.FindAsync(x => x.CameraRailId == rail.Id, ct)).ToList();
+        var dirty = await ExpireStaleAsync(rail, rig, runs, now, ct);
+        var cluster = OpenCluster(schedules, now);
+        if (TrackedKey(rig.RoundKey) is string oldKey && !rig.RoundKey.StartsWith("gap:") && oldKey != cluster?.Key)
+        {
+            // Lịch đang tạm dừng thì không ghi hụt. Khóa rỗng nghĩa là máy không thấy cửa sổ này, cũng không ghi bù.
+            if (!rig.SchedulePaused)
+                dirty |= await WriteMissesAsync(rail, runs, oldKey, rail.LastHomedAt, ct);
+            rig.RememberWindow("gap:" + oldKey);
+            dirty = true;
+        }
+        if (cluster != null && rig.RoundKey != cluster.Key)
+        {
+            rig.RememberWindow(cluster.Key);
+            dirty = true;
+        }
+        var visited = cluster == null ? null : Visited(runs, cluster, rail.LastHomedAt);
+        var decision = rig.StartNext(now, cluster != null && !rig.SchedulePaused, visited);
+        return (decision, dirty || decision.Ok);
+    }
+
+    private async Task<bool> ExpireStaleAsync(
+        CameraRail rail, RailRig rig, List<RailCaptureRun> runs, DateTime now, CancellationToken ct)
+    {
+        if (rig.Current == null)
+            return false;
+        var open = runs.FirstOrDefault(x => x.FinishedAt == null);
+        if (rig.Current.Phase == "stopped")
+        {
+            if (rail.CurrentStoppedAt is not DateTime stopped)
+            {
+                rail.CurrentStoppedAt = now;
+                return true;
+            }
+            if (now <= stopped.AddMinutes(5))
+                return false;
+            rig.DropStoppedWithoutImage();
+            await FinishRunAsync(rail, open, "gap", true, "Khung ray " + rail.Code + " không nhận được ảnh sau khi dừng.", now, ct);
+            return true;
+        }
+        if (open == null || now <= open.StartedAt.AddMinutes(5))
+            return false;
+        rig.DropUnfinishedJob();
+        await FinishRunAsync(rail, open, "unknown", false, null, now, ct);
+        return true;
+    }
+
+    private async Task FinishRunAsync(
+        CameraRail rail, RailCaptureRun? open, string phase, bool gap, string? alert, DateTime now, CancellationToken ct)
+    {
+        if (open != null)
+        {
+            open.FinishedAt = now;
+            open.Phase = phase;
+            open.Gap = gap;
+            _uow.RailCaptureRuns.Update(open);
+        }
+        if (alert == null)
+            return;
+        await _uow.Alerts.AddAsync(new Alert
+        {
+            FarmingAreaId = rail.FarmingAreaId,
+            IncidentType = "capture_gap",
+            SourceType = "CameraRail",
+            SourceId = rail.Id.ToString("N"),
+            Message = alert,
+            Severity = AlertSeverity.Warning,
+            Status = AlertStatus.Active,
+            OccurrenceCount = 1,
+            LastOccurredAt = DateTime.UtcNow
+        }, ct);
+    }
+
+    private async Task<bool> WriteMissesAsync(
+        CameraRail rail, List<RailCaptureRun> runs, string key, DateTime? homed, CancellationToken ct)
+    {
+        if (!TryParseKey(key, out var openLocal))
+            return false;
+        var openUtc = ToUtc(openLocal);
+        var seen = runs.Where(x => Counts(x, openUtc, null, homed)).Select(x => x.BoxId!.Value).ToHashSet();
+        var slots = await _uow.RailBoxSlots.FindAsync(x => x.CameraRailId == rail.Id, ct);
+        var missed = slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid" && !seen.Contains(s.BoxId))
+            .OrderBy(s => s.Tier).ThenBy(s => s.Column).ToList();
+        if (missed.Count == 0)
+            return false;
+        foreach (var slot in missed)
+        {
+            await _uow.RailCaptureRuns.AddAsync(new RailCaptureRun
+            {
+                CameraRailId = rail.Id,
+                BoxId = slot.BoxId,
+                Kind = "scheduled",
+                Phase = "gap",
+                Gap = true,
+                StartedAt = openUtc,
+                FinishedAt = DateTime.UtcNow
+            }, ct);
+        }
+        await _uow.Alerts.AddAsync(new Alert
+        {
+            FarmingAreaId = rail.FarmingAreaId,
+            IncidentType = "capture_gap",
+            SourceType = "CameraRail",
+            SourceId = rail.Id.ToString("N"),
+            Message = "Khung ray " + rail.Code + " còn " + missed.Count + " hộp chưa chụp khi hết cửa sổ.",
+            Severity = AlertSeverity.Warning,
+            Status = AlertStatus.Active,
+            OccurrenceCount = 1,
+            LastOccurredAt = DateTime.UtcNow
+        }, ct);
+        return true;
+    }
+
+    private static HashSet<Guid> Visited(IEnumerable<RailCaptureRun> runs, ScheduleCluster cluster, DateTime? homed)
+    {
+        var openUtc = ToUtc(cluster.OpenLocal);
+        var endUtc = ToUtc(cluster.EndLocal);
+        return runs.Where(x => Counts(x, openUtc, endUtc, homed)).Select(x => x.BoxId!.Value).ToHashSet();
+    }
+
+    private static bool Counts(RailCaptureRun run, DateTime openUtc, DateTime? endUtc, DateTime? homed)
+        => run.Kind == "scheduled" && run.BoxId != null && run.StartedAt >= openUtc
+            && (endUtc == null || run.StartedAt < endUtc)
+            && (homed == null || run.StartedAt > homed);
+
+    private static string? TrackedKey(string roundKey)
+        => string.IsNullOrEmpty(roundKey) ? null : roundKey.StartsWith("gap:") ? roundKey[4..] : roundKey;
+
+    private static bool TryParseKey(string key, out DateTime openLocal)
+    {
+        openLocal = default;
+        var bar = key.IndexOf(':');
+        if (bar < 0 || !int.TryParse(key[(bar + 1)..], out var minute))
+            return false;
+        if (!DateTime.TryParseExact(key[..bar], "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var date))
+            return false;
+        openLocal = date.AddMinutes(minute);
+        return true;
+    }
+
+    private static DateTime ToUtc(DateTime local)
+        => TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), FarmZone());
+
+    public Task<IReadOnlyList<Guid>> DueRailIdsAsync(CancellationToken ct = default)
+        => ListRailIdsAsync(ct);
+
+    public Task RunRailAsync(Guid railId, CancellationToken ct = default)
+        => RunRailAsync(railId, DateTime.UtcNow, ct);
+
+    public async Task RunRailAsync(Guid railId, DateTime now, CancellationToken ct = default)
+    {
+        var rail = await LoadRailAsync(railId, ct);
+        var rig = await LoadRigAsync(rail, ct);
+        var (decision, dirty) = await AdvanceAsync(rail, rig, now, ct);
+        if (!dirty && !decision.Ok)
+            return;
+        if (BeforePersistAsync != null)
+            await BeforePersistAsync(ct);
+        await SaveRigAsync(rail, rig, ct);
+        await SyncRunAsync(rail, rig, decision.Code, null, ct, now);
+        await _uow.SaveChangesAsync(ct);
+    }
+
     public async Task RunDueAsync(CancellationToken ct = default)
     {
-        var rails = await _uow.CameraRails.GetAllAsync(ct);
-        var now = DateTime.UtcNow;
-        foreach (var id in rails.Select(x => x.Id))
+        foreach (var id in await ListRailIdsAsync(ct))
         {
-            var rail = await LoadRailAsync(id, ct);
-            var rig = await LoadRigAsync(rail, ct);
-            var schedules = await _uow.RailCaptureSchedules.FindAsync(x => x.CameraRailId == rail.Id, ct);
-            var window = ScheduleWindow(schedules, now);
-            var decision = rig.StartNext(now, window != null, window);
-            if (!decision.Ok)
-                continue;
-            await SaveRigAsync(rail, rig, ct);
-            await SyncRunAsync(rail, rig, decision.Code, null, ct);
-            await _uow.SaveChangesAsync(ct);
+            try
+            {
+                await RunRailAsync(id, ct);
+            }
+            catch (Exception)
+            {
+                _uow.AbandonChanges();
+            }
         }
     }
 
     internal static bool ScheduleAllows(IEnumerable<RailCaptureSchedule> rows, DateTime utc)
-        => ScheduleWindow(rows, utc) != null;
+        => OpenCluster(rows, utc) != null;
 
     internal static string? ScheduleWindow(IEnumerable<RailCaptureSchedule> rows, DateTime utc)
+        => OpenCluster(rows, utc)?.Key;
+
+    internal sealed record ScheduleCluster(DateTime OpenLocal, DateTime EndLocal, string Key);
+
+    internal static ScheduleCluster? OpenCluster(IEnumerable<RailCaptureSchedule> rows, DateTime utc)
     {
-        var enabled = rows.Where(x => x.Enabled).ToList();
-        if (enabled.Count == 0)
-            return null;
         var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), FarmZone());
-        var day = ((int)local.DayOfWeek + 6) % 7;
-        var minute = local.Hour * 60 + local.Minute;
-        var hit = enabled.FirstOrDefault(row => row.Days.Length == 7 && row.Days[day] == '1'
-            && minute >= row.MinuteOfDay && minute < row.MinuteOfDay + 15);
-        return hit == null ? null : local.ToString("yyyy-MM-dd") + ":" + hit.MinuteOfDay;
+        var intervals = new List<(DateTime Start, DateTime End)>();
+        foreach (var day in new[] { local.Date.AddDays(-1), local.Date })
+        {
+            var bit = ((int)day.DayOfWeek + 6) % 7;
+            foreach (var row in rows)
+            {
+                if (!row.Enabled || row.Days is not { Length: 7 } || row.Days[bit] != '1')
+                    continue;
+                if (row.MinuteOfDay is < 0 or >= 1440)
+                    continue;
+                var start = day.AddMinutes(row.MinuteOfDay);
+                intervals.Add((start, start.AddMinutes(15)));
+            }
+        }
+        intervals.Sort((a, b) => a.Start.CompareTo(b.Start));
+        var merged = new List<(DateTime Start, DateTime End)>();
+        foreach (var interval in intervals)
+        {
+            if (merged.Count == 0 || interval.Start >= merged[^1].End)
+                merged.Add(interval);
+            else if (interval.End > merged[^1].End)
+                merged[^1] = (merged[^1].Start, interval.End);
+        }
+        foreach (var cluster in merged)
+        {
+            if (local < cluster.Start || local >= cluster.End)
+                continue;
+            var minute = cluster.Start.Hour * 60 + cluster.Start.Minute;
+            return new ScheduleCluster(cluster.Start, cluster.End, cluster.Start.ToString("yyyy-MM-dd") + ":" + minute);
+        }
+        return null;
     }
 
     private static TimeZoneInfo FarmZone()

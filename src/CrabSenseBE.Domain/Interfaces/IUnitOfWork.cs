@@ -89,6 +89,7 @@ public interface IUnitOfWork : IDisposable
     IRepository<HarvestAssignment> HarvestAssignments { get; }
     IRepository<HarvestAssignmentLine> HarvestAssignmentLines { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);
+    void AbandonChanges();
 
     /// <summary>Lấy các ID khu được gán cho từng Farm Administrator trong danh sách đầu vào.</summary>
     Task<IReadOnlyDictionary<Guid, IReadOnlyCollection<Guid>>> GetFarmAdministratorAreaAssignmentsAsync(
