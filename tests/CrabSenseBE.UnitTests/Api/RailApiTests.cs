@@ -173,15 +173,229 @@ public sealed class RailApiTests
         Assert.Equal(media.DeviceId, job.DeviceId);
     }
 
-    private sealed class MemoryStorage : IMediaStorageService
+    // 2026-11-29 23:06 (+07): kho ảnh trục trặc không được làm kiosk bỏ ảnh; gửi lại không tải trùng.
+    [Fact]
+    public async Task Storage_trouble_answers_retry_later_and_a_saved_picture_is_attached_not_uploaded_again()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        var storage = new MemoryStorage { Broken = true };
+        await using var api = Api(options, storage);
+        var runId = await OpenStoppedRunAsync(api, options, seed);
+
+        var broken = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/image", Picture(seed, runId));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, broken.StatusCode);
+        await using (var db = new AppDbContext(options))
+        {
+            Assert.Null((await db.RailCaptureRuns.SingleAsync(x => x.Id == runId)).FinishedAt);
+            // Lần trước đã lưu ảnh nhưng chưa kịp gắn vào lượt.
+            db.MediaAssets.Add(new MediaAsset
+            {
+                Category = "image", BoxId = seed.BoxId, FileName = "a.jpg", StorageKey = "a.jpg",
+                Notes = RailDesk.RunMark(runId)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var again = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/image", Picture(seed, runId));
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        var mediaId = (await DataAsync(again)).GetGuid();
+        Assert.Empty(storage.Files);
+        await using var check = new AppDbContext(options);
+        Assert.Equal(mediaId, (await check.RailCaptureRuns.SingleAsync(x => x.Id == runId)).MediaAssetId);
+        Assert.Equal(1, await check.MediaAssets.CountAsync(x => x.Notes == RailDesk.RunMark(runId)));
+    }
+
+    // 2026-11-29 23:06 (+07): đối soát ảnh có trong kho nhưng chưa có bản ghi.
+    [Fact]
+    public async Task Reconcile_lists_files_without_a_record_and_attaches_only_the_missing_picture()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        var storage = new MemoryStorage();
+        await using var api = Api(options, storage);
+        var runId = await OpenStoppedRunAsync(api, options, seed);
+        var older = storage.Put($"x/1_rail-{runId:N}.jpg", Jpeg, TimeSpan.FromHours(2));
+        var newest = storage.Put($"x/2_rail-{runId:N}.jpg", Jpeg, TimeSpan.FromHours(1));
+        var stranger = storage.Put($"x/3_rail-{Guid.NewGuid():N}.jpg", Jpeg, TimeSpan.FromHours(1));
+        storage.Put("x/4_crab.jpg", Jpeg, TimeSpan.FromHours(1));
+        var admin = nameof(UserRole.SystemAdministrator);
+        const string path = "/api/rails/images/reconcile";
+
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await api.SendAsync(nameof(UserRole.FarmManager), seed.ManagerId, HttpMethod.Get, path)).StatusCode);
+
+        async Task<Dictionary<string, string>> States(HttpMethod method)
+        {
+            var response = await api.SendAsync(admin, seed.AdminId, method, path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return (await DataAsync(response)).GetProperty("items").EnumerateArray().ToDictionary(
+                x => x.GetProperty("storageKey").GetString()!, x => x.GetProperty("state").GetString()!);
+        }
+
+        // Lượt còn mở: kiosk sẽ gửi lại, chưa gắn.
+        Assert.Equal("waiting", (await States(HttpMethod.Post))[newest]);
+
+        var lost = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/report",
+            JsonContent.Create(new { deviceCode = seed.DeviceCode, @event = "lost", boxId = seed.BoxId, runId }));
+        Assert.Equal(HttpStatusCode.OK, lost.StatusCode);
+
+        var listed = await States(HttpMethod.Get);
+        Assert.Equal("recoverable", listed[newest]);
+        Assert.Equal("duplicate", listed[older]);
+        Assert.Equal("unknown_run", listed[stranger]);
+        Assert.Equal(3, listed.Count);
+        await using (var db = new AppDbContext(options))
+            Assert.Null((await db.RailCaptureRuns.SingleAsync(x => x.Id == runId)).MediaAssetId);
+
+        Assert.Equal("recovered", (await States(HttpMethod.Post))[newest]);
+
+        await using var check = new AppDbContext(options);
+        var run = await check.RailCaptureRuns.SingleAsync(x => x.Id == runId);
+        Assert.Equal("done", run.Phase);
+        var media = await check.MediaAssets.SingleAsync(x => x.Id == run.MediaAssetId);
+        Assert.Equal(newest, media.StorageKey);
+        Assert.Equal(seed.BoxId, media.BoxId);
+        var after = await States(HttpMethod.Post);
+        Assert.Equal("duplicate", after[older]);
+        Assert.DoesNotContain(newest, after.Keys);
+        Assert.Equal(4, storage.Files.Count);
+        // Kiosk gửi lại ảnh của lượt đã khôi phục thì nhận mã ảnh cũ.
+        var resend = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/image", Picture(seed, runId));
+        Assert.Equal(media.Id, (await DataAsync(resend)).GetGuid());
+        Assert.Equal(4, storage.Files.Count);
+    }
+
+    [Fact]
+    public async Task Reconcile_leaves_broken_and_very_new_files_alone()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        var storage = new MemoryStorage();
+        await using var api = Api(options, storage);
+        var runId = await OpenStoppedRunAsync(api, options, seed);
+        await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/report",
+            JsonContent.Create(new { deviceCode = seed.DeviceCode, @event = "lost", boxId = seed.BoxId, runId }));
+        var broken = storage.Put($"x/1_rail-{runId:N}.jpg", [0xFF, 0xD8, 0xFF, 1], TimeSpan.FromHours(1));
+        var fresh = storage.Put($"x/2_rail-{runId:N}.jpg", Jpeg, TimeSpan.FromMinutes(1));
+
+        await using var db = new AppDbContext(options);
+        var report = await new RailImageReconciler(
+            new UnitOfWork(db), storage, new RailDesk(new UnitOfWork(db))).RunAsync(true);
+
+        Assert.Equal("broken", report.Items.Single(x => x.StorageKey == broken).State);
+        Assert.Equal("too_new", report.Items.Single(x => x.StorageKey == fresh).State);
+        Assert.Equal(0, report.Recovered);
+        Assert.Null((await db.RailCaptureRuns.SingleAsync(x => x.Id == runId)).MediaAssetId);
+    }
+
+    [Fact]
+    public async Task Local_storage_lists_the_file_under_the_same_key_it_was_saved_with()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "media-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var storage = new CrabSenseBE.Infrastructure.Services.LocalMediaStorageService(
+                new ConfigurationBuilder()
+                    .AddInMemoryCollection(new Dictionary<string, string?> { ["MediaStorage:LocalRoot"] = folder })
+                    .Build(),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<
+                    CrabSenseBE.Infrastructure.Services.LocalMediaStorageService>.Instance);
+            var saved = await storage.UploadAsync(
+                new MemoryStream(Jpeg), "rail-abc.jpg", "image/jpeg", "02_NuoiCua/A/B");
+
+            var file = Assert.Single(await storage.ListFilesAsync(name => name.Contains("rail-")));
+
+            Assert.Equal(saved.StorageKey, file.StorageKey);
+            Assert.Equal(Jpeg.Length, file.SizeBytes);
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, true);
+        }
+    }
+
+    private static readonly byte[] Jpeg =
+        [0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0xFF, 0xD9];
+
+    private static PermissionApiFactory Api(DbContextOptions<AppDbContext> options, MemoryStorage storage)
+        => PermissionApiFactory.Create(services =>
+        {
+            services.AddScoped(_ => new AppDbContext(options));
+            services.AddScoped<IUnitOfWork, UnitOfWork>();
+            services.AddScoped<RailDesk>();
+            services.AddScoped<RailImageReconciler>();
+            services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
+            services.AddSingleton<IMediaStorageService>(storage);
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["EdgeSync:ApiKey"] = EdgeKey })
+                .Build());
+        });
+
+    private static async Task<Guid> OpenStoppedRunAsync(
+        PermissionApiFactory api, DbContextOptions<AppDbContext> options, Seed seed)
+    {
+        var asked = await api.SendAsync(nameof(UserRole.FarmManager), seed.ManagerId, HttpMethod.Post,
+            $"/api/rails/{seed.RailId}/capture-requests", JsonContent.Create(new { boxId = seed.BoxId }));
+        Assert.Equal(HttpStatusCode.Accepted, asked.StatusCode);
+        await using (var db = new AppDbContext(options))
+            await new RailDesk(new UnitOfWork(db), new FixedUser(seed.AdminId)).StartNextAsync(seed.RailId);
+        api.Client.DefaultRequestHeaders.Add("X-Edge-Key", EdgeKey);
+        var job = await api.SendAsync(null, null, HttpMethod.Get, "/api/rails/jobs?deviceCode=" + seed.DeviceCode);
+        var runId = (await DataAsync(job)).GetProperty("runId").GetGuid();
+        var stopped = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/report",
+            JsonContent.Create(new { deviceCode = seed.DeviceCode, @event = "stopped", boxId = seed.BoxId, runId }));
+        Assert.Equal(HttpStatusCode.OK, stopped.StatusCode);
+        return runId;
+    }
+
+    private static MultipartFormDataContent Picture(Seed seed, Guid runId)
+    {
+        var file = new ByteArrayContent(Jpeg);
+        file.Headers.ContentType = new("image/jpeg");
+        return new MultipartFormDataContent
+        {
+            { new StringContent(seed.DeviceCode), "deviceCode" },
+            { new StringContent(seed.BoxId.ToString()), "boxId" },
+            { new StringContent(runId.ToString()), "runId" },
+            { file, "file", "shot.jpg" }
+        };
+    }
+
+    private sealed class MemoryStorage : IMediaStorageService, IMediaStorageInventory
     {
         public Dictionary<string, byte[]> Files { get; } = new();
+        private readonly Dictionary<string, DateTime> _stored = new();
+        public bool Broken { get; set; }
         public string ProviderName => "Local";
+
+        public string Put(string key, byte[] bytes, TimeSpan age)
+        {
+            Files[key] = bytes;
+            _stored[key] = DateTime.UtcNow - age;
+            return key;
+        }
+
+        public Task<IReadOnlyList<StoredMediaFile>> ListFilesAsync(
+            Func<string, bool> fileNameMatches, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<StoredMediaFile>>(Files
+                .Where(x => fileNameMatches(x.Key.Split('/')[^1]))
+                .Select(x => new StoredMediaFile(
+                    x.Key, x.Key.Split('/')[^1], x.Value.Length, _stored[x.Key]))
+                .ToList());
 
         public async Task<MediaUploadResult> UploadAsync(
             Stream data, string fileName, string contentType, string category,
             CancellationToken ct = default, bool publicRead = false)
         {
+            if (Broken)
+                throw CrabSenseBE.Application.Common.AppException.BadRequest("Google Drive lỗi: thử");
             using var copy = new MemoryStream();
             await data.CopyToAsync(copy, ct);
             var key = category + "/" + Guid.NewGuid() + "-" + fileName;

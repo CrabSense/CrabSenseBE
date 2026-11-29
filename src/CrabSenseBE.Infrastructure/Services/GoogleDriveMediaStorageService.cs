@@ -19,7 +19,7 @@ namespace CrabSenseBE.Infrastructure.Services;
 /// Cây thư mục: {Bảng}/{Id bản ghi}/file — ví dụ CrabLots/{lotId}/20260922_anh.jpg
 /// Gmail không có Shared drives: upload qua Apps Script (DriveApp, quota của bạn).
 /// </summary>
-public class GoogleDriveMediaStorageService : IMediaStorageService
+public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorageInventory
 {
     private static readonly HttpClient WebhookHttp = CreateWebhookClient();
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
@@ -287,6 +287,70 @@ public class GoogleDriveMediaStorageService : IMediaStorageService
         var delete = _drive.Files.Delete(storageKey);
         delete.SupportsAllDrives = true;
         await delete.ExecuteAsync(ct);
+    }
+
+    // 2026-11-29 23:04 (+07): liệt kê ảnh nằm trong thư mục riêng tư để đối soát với cơ sở dữ liệu. Chỉ đọc.
+    public async Task<IReadOnlyList<StoredMediaFile>> ListFilesAsync(
+        Func<string, bool> fileNameMatches, CancellationToken ct = default)
+    {
+        var root = PrivateFolderId;
+        if (string.IsNullOrWhiteSpace(root))
+            throw AppException.BadRequest("Private media requires GoogleDrive:PrivateFolderId.");
+        var inside = new Dictionary<string, bool>(StringComparer.Ordinal) { [root] = true };
+        var found = new List<StoredMediaFile>();
+        string? token = null;
+        try
+        {
+            do
+            {
+                var list = _drive.Files.List();
+                list.Q = "trashed = false and mimeType contains 'image/'";
+                list.Fields = "nextPageToken,files(id,name,size,createdTime,parents)";
+                list.PageSize = 1000;
+                list.PageToken = token;
+                list.SupportsAllDrives = true;
+                list.IncludeItemsFromAllDrives = true;
+                var page = await list.ExecuteAsync(ct);
+                foreach (var file in page.Files ?? new List<DriveFile>())
+                {
+                    if (!fileNameMatches(file.Name) || file.Parents is not { Count: 1 } parents
+                        || !await IsUnderAsync(parents[0], inside, ct))
+                        continue;
+                    found.Add(new StoredMediaFile(
+                        file.Id, file.Name, file.Size ?? 0,
+                        file.CreatedTimeDateTimeOffset?.UtcDateTime ?? DateTime.UtcNow));
+                }
+                token = page.NextPageToken;
+            } while (!string.IsNullOrEmpty(token));
+        }
+        catch (Google.GoogleApiException ex)
+        {
+            throw TranslateDriveError(ex);
+        }
+        return found;
+    }
+
+    // Đi ngược thư mục cha tới thư mục riêng tư; nhớ kết quả để không hỏi Drive lặp lại.
+    private async Task<bool> IsUnderAsync(
+        string folderId, Dictionary<string, bool> known, CancellationToken ct)
+    {
+        var walked = new List<string>();
+        string? current = folderId;
+        var result = false;
+        while (current is not null && walked.Count < 64)
+        {
+            if (known.TryGetValue(current, out result))
+                break;
+            walked.Add(current);
+            var get = _drive.Files.Get(current);
+            get.Fields = "parents";
+            get.SupportsAllDrives = true;
+            var item = await get.ExecuteAsync(ct);
+            current = item.Parents is { Count: 1 } up ? up[0] : null;
+        }
+        foreach (var id in walked)
+            known[id] = result;
+        return result;
     }
 
     private async Task<string> ResolveRootIdAsync(CancellationToken ct)

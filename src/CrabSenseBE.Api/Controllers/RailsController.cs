@@ -339,8 +339,17 @@ public sealed class RailsController : ControllerBase
         if (ticket.ExistingMediaId is Guid existing)
             return Ok(ApiResponse<Guid>.Ok(existing));
 
+        // 2026-11-29 23:04 (+07): ảnh đã lưu từ lần gửi trước thì chỉ gắn vào lượt.
+        if (ticket.StoredMediaId is Guid stored)
+        {
+            await _desk.ReportAsync(new RailReport(
+                form.DeviceCode, "image", form.BoxId, stored, ticket.RunId, form.X, form.Z), ct);
+            await ai.TryQueueAsync(stored, ct);
+            return Ok(ApiResponse<Guid>.Ok(stored));
+        }
+
         // Gọi bằng khóa trại nên không có người dùng đăng nhập. Quyền đã kiểm ở trên.
-        var media = new MediaService(uow, storage);
+        var media = new MediaService(uow, new RailPictureStore(storage));
         await using var buffer = new MemoryStream();
         await form.File.CopyToAsync(buffer, ct);
         buffer.Position = 0;
@@ -357,14 +366,16 @@ public sealed class RailsController : ControllerBase
             contentType,
             new MediaUploadMeta(
                 "image", form.BoxId, ticket.CrabId, ticket.DeviceId, null, null,
-                "rail-run:" + ticket.RunId.ToString("N"), false),
+                RailDesk.RunMark(ticket.RunId), false),
             null,
             ct);
         var mediaId = saved.Data!.Id;
         try
         {
+            // 2026-11-29 23:04 (+07): ảnh đã lưu thì gắn cho xong, kể cả khi kiosk ngắt kết nối.
             await _desk.ReportAsync(new RailReport(
-                form.DeviceCode, "image", form.BoxId, mediaId, ticket.RunId, form.X, form.Z), ct);
+                form.DeviceCode, "image", form.BoxId, mediaId, ticket.RunId, form.X, form.Z),
+                CancellationToken.None);
         }
         catch (AppException)
         {
@@ -374,6 +385,28 @@ public sealed class RailsController : ControllerBase
         }
         await ai.TryQueueAsync(mediaId, ct);
         return Ok(ApiResponse<Guid>.Ok(mediaId));
+    }
+
+    // 2026-11-29 23:04 (+07): đối soát ảnh khung ray có trong kho nhưng chưa có bản ghi.
+    // GET chỉ liệt kê. POST gắn lại ảnh cho lượt đang thiếu ảnh. Không xóa tệp nào.
+    [HttpGet("images/reconcile")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> CheckStoredImages(
+        [FromServices] RailImageReconciler reconciler, CancellationToken ct)
+        => Ok(ApiResponse<RailReconcileReport>.Ok(await reconciler.RunAsync(false, ct)));
+
+    [HttpPost("images/reconcile")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> RecoverStoredImages(
+        [FromServices] RailImageReconciler reconciler, [FromServices] RailAiQueue ai, CancellationToken ct)
+    {
+        var report = await reconciler.RunAsync(true, ct);
+        foreach (var item in report.Items)
+        {
+            if (item.MediaAssetId is Guid media)
+                await ai.TryQueueAsync(media, ct);
+        }
+        return Ok(ApiResponse<RailReconcileReport>.Ok(report));
     }
 
     [HttpGet("{id:guid}/capture-requests/{requestId:guid}")]
@@ -400,6 +433,39 @@ public sealed class RailsController : ControllerBase
         await _desk.PauseBoxAsync(id, boxId, body.Paused, body.Reason, ct);
         return Ok(ApiResponse.Ok());
     }
+}
+
+// 2026-11-29 23:04 (+07): kho lưu trục trặc (Google Drive lỗi, thiếu cấu hình) không phải do ảnh
+// sai. Trả 503 để kiosk giữ ảnh và gửi lại, thay vì coi là ảnh bị từ chối.
+internal sealed class RailPictureStore(IMediaStorageService inner) : IMediaStorageService
+{
+    public string ProviderName => inner.ProviderName;
+
+    public async Task<MediaUploadResult> UploadAsync(
+        Stream data, string fileName, string contentType, string category,
+        CancellationToken ct = default, bool publicRead = false)
+    {
+        try
+        {
+            return await inner.UploadAsync(data, fileName, contentType, category, ct, publicRead);
+        }
+        catch (AppException ex)
+        {
+            throw new AppException("Kho lưu ảnh chưa ghi được: " + ex.Message, 503);
+        }
+    }
+
+    public Task<Stream> DownloadAsync(string storageKey, CancellationToken ct = default)
+        => inner.DownloadAsync(storageKey, ct);
+
+    public Task EnsurePrivateAccessAsync(string storageKey, CancellationToken ct = default)
+        => inner.EnsurePrivateAccessAsync(storageKey, ct);
+
+    public Task<string> EnsureShareLinkAsync(string storageKey, CancellationToken ct = default)
+        => inner.EnsureShareLinkAsync(storageKey, ct);
+
+    public Task DeleteAsync(string storageKey, CancellationToken ct = default)
+        => inner.DeleteAsync(storageKey, ct);
 }
 
 public sealed record RegisterRailBody(

@@ -81,7 +81,8 @@ public sealed record RailUploadTicket(
     Guid RunId,
     Guid DeviceId,
     Guid? CrabId,
-    Guid? ExistingMediaId);
+    Guid? ExistingMediaId,
+    Guid? StoredMediaId = null);
 
 public sealed record RailRunFilter(
     Guid? BoxId = null,
@@ -848,10 +849,19 @@ public sealed class RailDesk
         if (run.MediaAssetId != null || !AcceptsLateImage(run.Phase))
             throw AppException.Conflict("BR-77");
         await CheckImageAsync(mediaId, box, ct);
+        await ApplyLateImageAsync(run, mediaId, "Ảnh gửi bù sau khi lượt đã đóng.", ct);
+        await _uow.SaveChangesAsync(ct);
+    }
+
+    // 2026-11-29 23:04 (+07): tách phần gắn ảnh vào lượt đã đóng để đối soát dùng chung.
+    private async Task ApplyLateImageAsync(
+        RailCaptureRun run, Guid mediaId, string reason, CancellationToken ct)
+    {
+        var box = run.BoxId;
         run.MediaAssetId = mediaId;
         run.Phase = "done";
         run.Gap = false;
-        run.Reason = "Ảnh gửi bù sau khi lượt đã đóng.";
+        run.Reason = reason;
         _uow.RailCaptureRuns.Update(run);
         if (run.Kind == "immediate")
         {
@@ -865,8 +875,31 @@ public sealed class RailDesk
                 _uow.RailCaptureRequests.Update(ask);
             }
         }
-        await _uow.SaveChangesAsync(ct);
     }
+
+    /// <summary>
+    /// Đối soát: tệp ảnh đã nằm trong kho nhưng chưa có bản ghi. Tạo bản ghi và gắn vào lượt đã đóng
+    /// đang thiếu ảnh, trong một lần lưu. Không gắn vào lượt đang mở hoặc đã có ảnh.
+    /// </summary>
+    internal async Task<bool> RecoverImageAsync(Guid runId, MediaAsset asset, CancellationToken ct)
+    {
+        var run = await _uow.RailCaptureRuns.GetByIdAsync(runId, ct);
+        if (run is null || !CanRecover(run))
+            return false;
+        var rail = await _uow.CameraRails.GetByIdAsync(run.CameraRailId, ct);
+        if (rail is null)
+            return false;
+        asset.BoxId = run.BoxId;
+        asset.DeviceId = rail.CameraDeviceId ?? rail.ControllerDeviceId;
+        await _uow.MediaAssets.AddAsync(asset, ct);
+        await ApplyLateImageAsync(run, asset.Id, "Ảnh khôi phục từ kho lưu khi đối soát.", ct);
+        await _uow.SaveChangesAsync(ct);
+        return true;
+    }
+
+    internal static bool CanRecover(RailCaptureRun run)
+        => run.BoxId != null && run.FinishedAt != null && run.MediaAssetId == null
+           && AcceptsLateImage(run.Phase);
 
     // 2026-11-29 20:15 (+07): kiểm trước khi lưu ảnh: ảnh phải thuộc lượt đang dừng đúng hộp (BR-77)
     // hoặc lượt đã đóng đang thiếu ảnh. Gửi lại ảnh đã nhận thì trả mã ảnh cũ.
@@ -887,10 +920,25 @@ public sealed class RailDesk
                 throw AppException.BadRequest("BR-77");
         }
         var crabs = (await _uow.Crabs.FindAsync(x => x.BoxId == boxId, ct)).Take(2).ToList();
+        // 2026-11-29 23:04 (+07): lần gửi trước đã lưu ảnh nhưng chưa kịp gắn vào lượt thì dùng lại,
+        // không tải lên kho lần nữa.
+        Guid? stored = null;
+        if (run.MediaAssetId is null)
+        {
+            var mark = RunMark(run.Id);
+            var saved = (await _uow.MediaAssets.FindAsync(
+                    x => x.Notes == mark && x.BoxId == boxId && x.UploadedBy == null, ct))
+                .OrderByDescending(x => x.CreatedAt).FirstOrDefault();
+            if (saved != null && !await _uow.RailCaptureRuns.AnyAsync(x => x.MediaAssetId == saved.Id, ct))
+                stored = saved.Id;
+        }
         return new RailUploadTicket(
             rail.Id, run.Id, rail.CameraDeviceId ?? rail.ControllerDeviceId,
-            crabs.Count == 1 ? crabs[0].Id : null, run.MediaAssetId);
+            crabs.Count == 1 ? crabs[0].Id : null, run.MediaAssetId, stored);
     }
+
+    /// <summary>Ghi chú trên bản ghi ảnh để biết ảnh thuộc lượt chụp nào.</summary>
+    public static string RunMark(Guid runId) => "rail-run:" + runId.ToString("N");
 
     private async Task ChangeAsync(
         Guid railId,
