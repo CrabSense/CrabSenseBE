@@ -271,7 +271,8 @@ public sealed class RailDesk
         var rig = await LoadRigAsync(rail, ct);
         var before = Describe(rig);
         var schedules = await _uow.RailCaptureSchedules.FindAsync(x => x.CameraRailId == rail.Id, ct);
-        var decision = rig.StartNext(DateTime.UtcNow, ScheduleAllows(schedules, DateTime.UtcNow));
+        var window = ScheduleWindow(schedules, DateTime.UtcNow);
+        var decision = rig.StartNext(DateTime.UtcNow, window != null, window);
         if (!decision.Ok && decision.Code != "BR-90")
             throw AppException.BadRequest(decision.Code);
         await SaveRigAsync(rail, rig, ct);
@@ -549,6 +550,7 @@ public sealed class RailDesk
                 Status = x.Status
             }));
         rig.CaptureRetries = rail.CaptureRetries;
+        rig.LoadRound(rail.ScheduleRound);
         return rig;
     }
 
@@ -564,6 +566,7 @@ public sealed class RailDesk
         rail.CurrentPhase = rig.Current?.Phase;
         rail.CurrentAttempts = rig.Current?.Attempts ?? 0;
         rail.CurrentGap = rig.GapOpen;
+        rail.ScheduleRound = rig.ExportRound();
         if (rig.Current?.Kind != "manual")
         {
             rail.JogAxis = null;
@@ -726,16 +729,39 @@ public sealed class RailDesk
         await _areas.EnsureAsync(areaId, manage: false, ct);
     }
 
+    public async Task RunDueAsync(CancellationToken ct = default)
+    {
+        var rails = await _uow.CameraRails.GetAllAsync(ct);
+        var now = DateTime.UtcNow;
+        foreach (var id in rails.Select(x => x.Id))
+        {
+            var rail = await LoadRailAsync(id, ct);
+            var rig = await LoadRigAsync(rail, ct);
+            var schedules = await _uow.RailCaptureSchedules.FindAsync(x => x.CameraRailId == rail.Id, ct);
+            var window = ScheduleWindow(schedules, now);
+            var decision = rig.StartNext(now, window != null, window);
+            if (!decision.Ok)
+                continue;
+            await SaveRigAsync(rail, rig, ct);
+            await SyncRunAsync(rail, rig, decision.Code, null, ct);
+            await _uow.SaveChangesAsync(ct);
+        }
+    }
+
     internal static bool ScheduleAllows(IEnumerable<RailCaptureSchedule> rows, DateTime utc)
+        => ScheduleWindow(rows, utc) != null;
+
+    internal static string? ScheduleWindow(IEnumerable<RailCaptureSchedule> rows, DateTime utc)
     {
         var enabled = rows.Where(x => x.Enabled).ToList();
         if (enabled.Count == 0)
-            return true;
+            return null;
         var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), FarmZone());
         var day = ((int)local.DayOfWeek + 6) % 7;
         var minute = local.Hour * 60 + local.Minute;
-        return enabled.Any(row => row.Days.Length == 7 && row.Days[day] == '1'
+        var hit = enabled.FirstOrDefault(row => row.Days.Length == 7 && row.Days[day] == '1'
             && minute >= row.MinuteOfDay && minute < row.MinuteOfDay + 15);
+        return hit == null ? null : local.ToString("yyyy-MM-dd") + ":" + hit.MinuteOfDay;
     }
 
     private static TimeZoneInfo FarmZone()

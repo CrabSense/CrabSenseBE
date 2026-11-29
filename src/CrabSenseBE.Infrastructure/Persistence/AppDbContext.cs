@@ -1210,6 +1210,7 @@ public class AppDbContext : DbContext
             entity.Property(x => x.MaxZmm).HasPrecision(8, 2);
             entity.Property(x => x.CaptureRetries).HasDefaultValue(2);
             entity.Property(x => x.JogAxis).HasMaxLength(1);
+            entity.Property(x => x.ScheduleRound).HasMaxLength(80);
             entity.Property(x => x.JogDistanceMm).HasPrecision(8, 2);
             entity.HasOne<FarmingArea>().WithMany().HasForeignKey(x => x.FarmingAreaId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<FarmingRow>().WithMany().HasForeignKey(x => x.FarmingRowId).OnDelete(DeleteBehavior.Restrict);

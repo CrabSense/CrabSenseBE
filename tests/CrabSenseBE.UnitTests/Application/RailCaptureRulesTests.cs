@@ -39,6 +39,44 @@ public class RailCaptureFlowTests
         rig.Current.BoxId.Should().Be(second);
     }
 
+    [Fact]
+    public void Schedule_WalksEachBoxOnceThenWaitsForTheNextWindow()
+    {
+        var rig = ReadyRig();
+        var boxes = rig.Slots.OrderBy(s => s.Tier).ThenBy(s => s.Column).Select(s => s.BoxId).ToList();
+        rig.StartNext(DateTime.UtcNow, true, "win").Ok.Should().BeTrue();
+        rig.Current!.BoxId.Should().Be(boxes[0]);
+        rig.MarkStoppedAtBox();
+        rig.AcceptImage(boxes[0]);
+        rig.StartNext(DateTime.UtcNow, true, "win").Ok.Should().BeTrue();
+        rig.Current!.BoxId.Should().Be(boxes[1]);
+        rig.MarkStoppedAtBox();
+        rig.AcceptImage(boxes[1]);
+        rig.StartNext(DateTime.UtcNow, true, "win").Code.Should().Be("BR-90");
+        rig.StartNext(DateTime.UtcNow, false, null).Code.Should().Be("BR-90");
+        rig.StartNext(DateTime.UtcNow, true, "next").Ok.Should().BeTrue();
+        rig.Current!.BoxId.Should().Be(boxes[0]);
+    }
+
+    [Fact]
+    public void Immediate_request_is_done_after_the_image_and_failed_when_retries_end()
+    {
+        var rig = ReadyRig();
+        var box = rig.Slots[0].BoxId;
+        var now = DateTime.UtcNow;
+        rig.RequestImmediate(RailRole.FarmManager, box, now);
+        rig.StartNext(now);
+        rig.MarkStoppedAtBox();
+        rig.AcceptImage(box);
+        rig.Waiting.Single().Status.Should().Be("done");
+
+        rig.CaptureRetries = 0;
+        rig.RequestImmediate(RailRole.FarmManager, box, now);
+        rig.StartNext(now);
+        rig.FailCapture();
+        rig.Waiting.Single(w => w.Status == "failed").BoxId.Should().Be(box);
+    }
+
     private static RailRig ReadyRig()
     {
         var rig = new RailRig();

@@ -63,6 +63,8 @@ public sealed class RailRig
     public RailWork? Current { get; private set; }
     public List<RailSlot> Slots { get; } = new();
     public List<CaptureAsk> Waiting { get; } = new();
+    public string RoundKey { get; private set; } = "";
+    public Guid? RoundLast { get; private set; }
 
     internal void Restore(
         bool homed,
@@ -103,7 +105,29 @@ public sealed class RailRig
         InError = false;
         GapOpen = false;
         Current = null;
+        RoundKey = "";
+        RoundLast = null;
     }
+
+    public void LoadRound(string? stored)
+    {
+        RoundKey = "";
+        RoundLast = null;
+        if (string.IsNullOrEmpty(stored))
+            return;
+        var bar = stored.IndexOf('|');
+        if (bar < 0)
+        {
+            RoundKey = stored;
+            return;
+        }
+        RoundKey = stored[..bar];
+        if (Guid.TryParse(stored[(bar + 1)..], out var box))
+            RoundLast = box;
+    }
+
+    public string ExportRound()
+        => RoundLast is Guid box ? RoundKey + "|" + box.ToString("N") : RoundKey;
 
     public RailDecision SetLimits(RailRole role, decimal maxX, decimal maxZ)
     {
@@ -303,10 +327,11 @@ public sealed class RailRig
     {
         if (SchedulePaused)
             return Array.Empty<RailSlot>();
-        return Slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid").ToList();
+        return Slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid")
+            .OrderBy(s => s.Tier).ThenBy(s => s.Column).ToList();
     }
 
-    public RailDecision StartNext(DateTime now, bool scheduleOpen = true)
+    public RailDecision StartNext(DateTime now, bool scheduleOpen = true, string? roundKey = null)
     {
         if (Current != null)
             return new RailDecision(false, "BR-78");
@@ -324,9 +349,24 @@ public sealed class RailRig
 
         if (!scheduleOpen)
             return new RailDecision(false, "BR-90");
-        var box = ScheduledBoxes().FirstOrDefault();
+        var key = roundKey ?? "";
+        if (key != RoundKey)
+        {
+            RoundKey = key;
+            RoundLast = null;
+        }
+        var ordered = ScheduledBoxes().ToList();
+        RailSlot? box;
+        if (RoundLast is Guid last)
+        {
+            var at = ordered.FindIndex(s => s.BoxId == last);
+            box = at >= 0 && at + 1 < ordered.Count ? ordered[at + 1] : null;
+        }
+        else
+            box = ordered.FirstOrDefault();
         if (box == null)
             return new RailDecision(false, "BR-90");
+        RoundLast = box.BoxId;
         Current = new RailWork { Kind = "scheduled", BoxId = box.BoxId, Phase = "moving" };
         return new RailDecision(true, "BR-79");
     }
@@ -343,6 +383,7 @@ public sealed class RailRig
     {
         if (Current == null || Current.BoxId != boxId || Current.Phase != "stopped")
             return new RailDecision(false, "BR-77");
+        MarkAsk(boxId, "done");
         Current = null;
         return new RailDecision(true, "BR-77");
     }
@@ -355,6 +396,7 @@ public sealed class RailRig
         if (Current.Attempts <= CaptureRetries)
             return new RailDecision(true, "BR-84");
         GapOpen = true;
+        MarkAsk(Current.BoxId, "failed");
         Current = null;
         return new RailDecision(false, "BR-84");
     }
@@ -363,12 +405,14 @@ public sealed class RailRig
     {
         InError = true;
         IsHomed = false;
+        MarkAsk(Current?.BoxId, "failed");
         Current = null;
         return new RailDecision(false, "BR-85");
     }
 
     public RailDecision KioskLostServer()
     {
+        MarkAsk(Current?.BoxId, "failed");
         if (Current?.Phase == "stopped")
             Current = null;
         Waiting.Clear();
@@ -384,6 +428,15 @@ public sealed class RailRig
 
     private RailSlot? Corner(int tier, int column)
         => Slots.FirstOrDefault(s => s.Tier == tier && s.Column == column);
+
+    private void MarkAsk(Guid? boxId, string status)
+    {
+        if (boxId is not Guid id)
+            return;
+        var ask = Waiting.FirstOrDefault(w => w.BoxId == id && w.Status == "moving");
+        if (ask != null)
+            ask.Status = status;
+    }
 
     private void ExpireWaiting(DateTime now)
     {

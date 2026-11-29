@@ -24,6 +24,8 @@ public class CameraRail : BaseEntity
     public bool IsHomed { get; set; }
     public bool InError { get; set; }
     public bool SchedulePaused { get; set; }
+    /// <summary>Cửa sổ lịch đang chạy và hộp vừa lấy. Đổi cửa sổ thì đi lại từ đầu.</summary>
+    public string? ScheduleRound { get; set; }
     public decimal MaxXmm { get; set; }
     public decimal MaxZmm { get; set; }
     public string? CurrentKind { get; set; }

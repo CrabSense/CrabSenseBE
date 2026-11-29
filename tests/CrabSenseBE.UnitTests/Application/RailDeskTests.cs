@@ -102,10 +102,10 @@ public class RailDeskTests
         moving.CurrentKind.Should().Be("immediate");
         await Desk(db, admin.Id).MarkStoppedAsync(railId);
         await Desk(db, admin.Id).AcceptImageAsync(railId, box.Id);
-        var scheduled = await Desk(db, admin.Id).StartNextAsync(railId);
-        scheduled.CurrentKind.Should().Be("scheduled");
-        var run = await db.RailCaptureRuns.SingleAsync(x => x.Phase == "moving");
-        run.FinishedAt.Should().BeNull();
+        (await db.RailCaptureRequests.SingleAsync()).Status.Should().Be("done");
+        var idle = await Desk(db, admin.Id).StartNextAsync(railId);
+        idle.CurrentKind.Should().BeNull();
+        (await db.RailCaptureRuns.SingleAsync()).Phase.Should().Be("done");
     }
 
     [Fact]
@@ -153,13 +153,19 @@ public class RailDeskTests
         var scheduleId = (await db.RailCaptureSchedules.SingleAsync()).Id;
         await Desk(db, admin.Id).UpdateScheduleAsync(railId, scheduleId, later, "0111111", false);
         await Desk(db, admin.Id).DeleteScheduleAsync(railId, scheduleId);
+        (await Desk(db, admin.Id).StartNextAsync(railId)).CurrentKind.Should().BeNull();
+        await Desk(db, admin.Id).RunDueAsync();
+        (await Desk(db, admin.Id).StatusAsync(railId)).CurrentKind.Should().BeNull();
+        var openMinute = local.Hour * 60 + local.Minute;
+        await Desk(db, admin.Id).AddScheduleAsync(railId, openMinute, "1111111");
         await Desk(db, admin.Id).JogAsync(railId, "x", 20);
         var jog = await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode);
         jog!.Axis.Should().Be("x");
         jog.Distance.Should().Be(20);
         await Desk(db, admin.Id).CancelAsync(railId);
         await Desk(db, admin.Id).SetCaptureAsync(railId, 40, 300, false, 0);
-        (await Desk(db, admin.Id).StartNextAsync(railId)).CurrentKind.Should().Be("scheduled");
+        await Desk(db, admin.Id).RunDueAsync();
+        (await Desk(db, admin.Id).StatusAsync(railId)).CurrentKind.Should().Be("scheduled");
         (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("received");
         var leasedRail = await db.CameraRails.SingleAsync();
         leasedRail.CurrentLeasedAt = DateTime.UtcNow.AddMinutes(-6);
