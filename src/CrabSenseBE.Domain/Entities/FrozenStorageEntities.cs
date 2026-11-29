@@ -43,6 +43,7 @@ public class FrozenStorageTransaction : BaseEntity
 {
     public string TransactionCode { get; set; } = string.Empty;
     public Guid FrozenLotId { get; set; }
+    public Guid? HarvestVoucherId { get; set; }
     public Guid FarmingAreaId { get; set; }
     public FrozenStorageTransactionType Type { get; set; }
     public FrozenStorageTransactionStatus Status { get; set; }
@@ -66,6 +67,7 @@ public class FrozenStorageTransaction : BaseEntity
     public uint ConcurrencyVersion { get; set; }
 
     public FrozenLot? FrozenLot { get; set; }
+    public HarvestVoucher? HarvestVoucher { get; set; }
     public FarmingArea? FarmingArea { get; set; }
     public ICollection<FrozenInventoryAdjustment> Adjustments { get; set; }
         = new List<FrozenInventoryAdjustment>();

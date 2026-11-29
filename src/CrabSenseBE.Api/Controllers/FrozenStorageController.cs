@@ -133,21 +133,21 @@ public class FrozenStorageController : ControllerBase
         => Ok(await _service.GetCrabItemByBarcodeAsync(barcodeValue, ct));
 
     /// <summary>
-/// Tạo ảnh PNG Code 128 để in barcode cho một cua cấp đông.
-/// Route này yêu cầu đăng nhập do controller có [Authorize].
-/// </summary>
-[HttpGet("crab-items/barcode/{barcodeValue}/image.png")]
-[Authorize]
-[Produces("image/png")]
-public async Task<IActionResult> GetCrabItemBarcodePng(
-    string barcodeValue,
-    CancellationToken ct)
-{
-    var bytes = await _service.GetCrabItemBarcodePngAsync(barcodeValue, ct);
+    /// Tạo ảnh PNG Code 128 để in barcode cho một cua cấp đông.
+    /// Route này yêu cầu đăng nhập do controller có [Authorize].
+    /// </summary>
+    [HttpGet("crab-items/barcode/{barcodeValue}/image.png")]
+    [Authorize]
+    [Produces("image/png")]
+    public async Task<IActionResult> GetCrabItemBarcodePng(
+        string barcodeValue,
+        CancellationToken ct)
+    {
+        var bytes = await _service.GetCrabItemBarcodePngAsync(barcodeValue, ct);
 
-    // Trình duyệt tải về ảnh PNG để người dùng in tem.
-    return File(bytes, "image/png", $"crab-{barcodeValue}.png");
-}
+        // Trình duyệt tải về ảnh PNG để người dùng in tem.
+        return File(bytes, "image/png", $"crab-{barcodeValue}.png");
+    }
 
     /// <summary>Danh sách phiếu nhập/xuất kho trong khu được phân công.</summary>
     [HttpGet("~/api/frozen-storage-transactions")]
@@ -162,7 +162,10 @@ public async Task<IActionResult> GetCrabItemBarcodePng(
         CancellationToken ct)
         => Ok(await _service.CreateTransactionAsync(request, ct));
 
-    /// <summary>FM duyệt phiếu nhập/xuất; chưa cập nhật số tồn.</summary>
+    /// <summary>
+    /// FM duyệt phiếu. Nhập kho từ Harvest Voucher cập nhật tồn ngay;
+    /// các giao dịch khác cần Staff thực hiện riêng.
+    /// </summary>
     [HttpPost("~/api/frozen-storage-transactions/{id:guid}/approve")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> ApproveTransaction(Guid id, CancellationToken ct)
@@ -216,5 +219,16 @@ public async Task<IActionResult> GetCrabItemBarcodePng(
         [FromBody] AssignFrozenOpeningBalanceAreaRequest request,
         CancellationToken ct)
         => Ok(await _service.AssignOpeningBalanceAreaAsync(id, request, ct));
+
+    /// <summary>
+    /// Staff xác nhận cua đã được đưa vào lot cấp đông.
+    /// Backend tự tính số lượng và khối lượng từ Harvest Line/Barcode.
+    /// </summary>
+    [HttpPost("~/api/frozen-storage-transactions/confirm-harvest-voucher")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> ConfirmHarvestVoucherInbound(
+        [FromBody] ConfirmHarvestVoucherInboundRequest request,
+        CancellationToken ct)
+        => Ok(await _service.ConfirmHarvestVoucherInboundAsync(request, ct));
 
 }

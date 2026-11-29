@@ -505,9 +505,14 @@ public class AppDbContext : DbContext
             entity.Property(x => x.ConcurrencyVersion).IsConcurrencyToken();
             entity.HasIndex(x => x.TransactionCode).IsUnique();
             entity.HasIndex(x => new { x.FarmingAreaId, x.Status });
+            entity.HasIndex(x => x.HarvestVoucherId);
             entity.HasOne(x => x.FrozenLot)
                 .WithMany(x => x.StorageTransactions)
                 .HasForeignKey(x => x.FrozenLotId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.HarvestVoucher)
+                .WithMany()
+                .HasForeignKey(x => x.HarvestVoucherId)
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.FarmingArea)
                 .WithMany()

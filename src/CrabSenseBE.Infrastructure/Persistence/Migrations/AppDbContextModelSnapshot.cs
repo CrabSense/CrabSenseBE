@@ -3217,6 +3217,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("FrozenLotId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("HarvestVoucherId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Notes")
                         .HasColumnType("text");
 
@@ -3267,6 +3270,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("FrozenLotId");
+
+                    b.HasIndex("HarvestVoucherId");
 
                     b.HasIndex("TransactionCode")
                         .IsUnique();
@@ -7248,9 +7253,16 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("CrabSenseBE.Domain.Entities.HarvestVoucher", "HarvestVoucher")
+                        .WithMany()
+                        .HasForeignKey("HarvestVoucherId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("FarmingArea");
 
                     b.Navigation("FrozenLot");
+
+                    b.Navigation("HarvestVoucher");
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.HarvestApprovedLine", b =>
