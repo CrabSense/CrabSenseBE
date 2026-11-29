@@ -17,6 +17,22 @@ public class AppUser : BaseEntity
     /// <summary>JSON prefs cho thông báo cá nhân (Account tab).</summary>
     public string? NotificationPrefsJson { get; set; }
     public UserRole Role { get; set; } = UserRole.FarmStaff;
+
+    /// <summary>
+    /// Identifies the Farm Administrator who owns this employee account.
+    /// Required for newly created FarmManager and FarmStaff accounts.
+    /// Null for SystemAdministrator, FarmAdministrator, and legacy accounts
+    /// without explicit ownership.
+    /// Ownership must remain unchanged during area reassignment
+    /// and employee role transitions.
+    /// </summary>
+    public Guid? OwningFarmAdministratorId { get; set; }
+
+    /// <summary>
+    /// Navigation property to the owning Farm Administrator.
+    /// </summary>
+    public AppUser? OwningFarmAdministrator { get; set; }
+
     /// <summary>Các khu/trang trại được gán cho FarmAdministrator; quan hệ nhiều-nhiều.</summary>
     public ICollection<FarmingArea> ManagedAreas { get; set; } = new List<FarmingArea>();
     public bool IsActive { get; set; } = true;

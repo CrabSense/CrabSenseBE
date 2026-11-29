@@ -109,8 +109,29 @@ public class UserAdminService : IUserAdminService
         return ApiResponse<UserDto>.Ok(await ToDtoAsync(user, ct));
     }
 
-    public async Task<ApiResponse<UserDto>> SetActiveAsync(
-        Guid id, bool isActive, UserRole callerRole, Guid callerId, CancellationToken ct = default)
+    public Task<ApiResponse<UserDto>> SetActiveAsync(
+        Guid id,
+        bool isActive,
+        UserRole callerRole,
+        Guid callerId,
+        CancellationToken ct = default)
+    {
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => SetActiveCoreAsync(
+                id,
+                isActive,
+                callerRole,
+                callerId,
+                transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse<UserDto>> SetActiveCoreAsync(
+        Guid id,
+        bool isActive,
+        UserRole callerRole,
+        Guid callerId,
+        CancellationToken ct)
     {
         var user = await _uow.Users.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("User");
@@ -177,12 +198,29 @@ public class UserAdminService : IUserAdminService
     }
 
 
-    public async Task<ApiResponse<UserDto>> UpdateUserAsync(
+    public Task<ApiResponse<UserDto>> UpdateUserAsync(
         Guid id,
         UpdateAdminUserRequest request,
         UserRole callerRole,
         Guid callerId,
         CancellationToken ct = default)
+    {
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => UpdateUserCoreAsync(
+                id,
+                request,
+                callerRole,
+                callerId,
+                transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse<UserDto>> UpdateUserCoreAsync(
+        Guid id,
+        UpdateAdminUserRequest request,
+        UserRole callerRole,
+        Guid callerId,
+        CancellationToken ct)
     {
         if (request is null)
             throw AppException.BadRequest(
@@ -245,24 +283,94 @@ public class UserAdminService : IUserAdminService
     }
 
 
-    public async Task<ApiResponse<UserDto>> ChangeRoleAsync(
+    public Task<ApiResponse<UserDto>> ChangeRoleAsync(
         Guid id,
         ChangeUserRoleRequest request,
         UserRole callerRole,
         Guid callerId,
         CancellationToken ct = default)
     {
-        if (request is null)
-            throw AppException.BadRequest(
-                "Request is required.");
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => ChangeRoleCoreAsync(
+                id,
+                request,
+                callerRole,
+                callerId,
+                transactionCt),
+            ct);
+    }
 
-        var user = await _uow.Users.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("User");
+    private async Task<ApiResponse<UserDto>> ChangeRoleCoreAsync(
+        Guid id,
+        ChangeUserRoleRequest request,
+        UserRole callerRole,
+        Guid callerId,
+        CancellationToken ct)
+    {
+    if (request is null)
+    {
+        throw AppException.BadRequest("Request is required.");
+    }
+
+    // Only administrators can perform employee role changes.
+    if (callerRole is not (
+        UserRole.SystemAdministrator or UserRole.FarmAdministrator))
+    {
+        throw AppException.Forbidden(
+            "Only administrators can change employee roles.");
+    }
+
+    // Verify the authenticated caller against the database.
+    if (callerId == Guid.Empty)
+    {
+        throw AppException.Forbidden(
+            "A valid role change actor is required.");
+    }
+
+    var caller = await _uow.Users.GetByIdAsync(callerId, ct);
+
+    if (caller is null
+        || !caller.IsActive
+        || caller.Role != callerRole)
+    {
+        throw AppException.Forbidden(
+            "The role change actor is invalid or inactive.");
+    }
+
+    var user = await _uow.Users.GetByIdAsync(id, ct)
+        ?? throw AppException.NotFound("User");
 
         // Verify permission for current target role
         if (!await CanManageAsync(callerRole, user, callerId, ct))
             throw AppException.Forbidden(
                 "You cannot manage this account.");
+
+        // Employee ownership must remain unchanged during role transitions.
+        if (user.Role is UserRole.FarmManager or UserRole.FarmStaff)
+        {
+            if (!user.OwningFarmAdministratorId.HasValue
+                || user.OwningFarmAdministratorId.Value == Guid.Empty)
+            {
+                throw AppException.Conflict(
+                    "The employee does not have valid explicit ownership.");
+            }
+
+            var ownerId = user.OwningFarmAdministratorId.Value;
+
+            if (callerRole == UserRole.FarmAdministrator
+                && ownerId != callerId)
+            {
+                throw AppException.Forbidden(
+                    "You cannot change the role of an employee "
+                    + "owned by another Farm Administrator.");
+            }
+
+            var ownershipGuard = new FarmOwnershipGuard(_uow);
+
+            await ownershipGuard.RequireFarmAdministratorAsync(
+                ownerId,
+                ct);
+        }
 
         if (string.IsNullOrWhiteSpace(request.Role))
             throw AppException.BadRequest(
@@ -302,7 +410,20 @@ public class UserAdminService : IUserAdminService
                 + "transition liên quan FarmAdministrator cần workflow phân công riêng.");
 
         var previousRole = user.Role;
-        await MoveAssignmentForRoleChangeAsync(user, newRole, request.ManagerUserId, callerId, ct);
+
+        // Ownership has already been validated above.
+        var owningFarmAdministratorId =
+            user.OwningFarmAdministratorId
+            ?? throw AppException.Conflict(
+                "The employee does not have explicit ownership.");
+
+        await MoveAssignmentForRoleChangeAsync(
+            user,
+            newRole,
+            request.ManagerUserId,
+            owningFarmAdministratorId,
+            callerId,
+            ct);
 
         user.Role = newRole;
         user.UserCode = await NextUserCodeAsync(newRole, ct);
@@ -328,57 +449,100 @@ public class UserAdminService : IUserAdminService
             "User role updated successfully.");
     }
 
-    public async Task<ApiResponse<UserDto>> UpdateManagerFarmingAreasAsync(
+    public Task<ApiResponse<UserDto>> UpdateManagerFarmingAreasAsync(
         Guid id,
         UpdateManagerFarmingAreasRequest request,
         UserRole callerRole,
         Guid callerId,
         CancellationToken ct = default)
     {
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => UpdateManagerFarmingAreasCoreAsync(
+                id,
+                request,
+                callerRole,
+                callerId,
+                transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse<UserDto>>
+        UpdateManagerFarmingAreasCoreAsync(
+            Guid id,
+            UpdateManagerFarmingAreasRequest request,
+            UserRole callerRole,
+            Guid callerId,
+            CancellationToken ct)
+    {
         if (callerRole != UserRole.FarmAdministrator)
+        {
             throw AppException.Forbidden(
-                "Chỉ Farm Administrator được thay đổi phân công khu của Manager.");
+                "Only Farm Administrators can update Manager area assignments.");
+        }
+
         if (request is null)
+        {
             throw AppException.BadRequest("Request is required.");
+        }
 
-        var manager = await _uow.Users.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("User");
-        if (manager.Role != UserRole.FarmManager)
-            throw AppException.BadRequest("Tài khoản không phải FarmManager.");
+        // WF-01: Only the owning Farm Administrator can modify
+        // a Manager's area assignments.
+        var ownershipGuard = new FarmOwnershipGuard(_uow);
 
-        var requestedAreaIds = (request.FarmingAreaIds ?? Array.Empty<Guid>())
-            .Where(areaId => areaId != Guid.Empty)
+        var manager = await ownershipGuard.RequireOwnedEmployeeAsync(
+            callerId,
+            id,
+            UserRole.FarmManager,
+            ct);
+
+        var requestedAreaIds =
+            (request.FarmingAreaIds ?? Array.Empty<Guid>())
             .Distinct()
             .ToHashSet();
-        if (requestedAreaIds.Count == 0)
-            throw AppException.BadRequest("FarmManager phải được phân công ít nhất một khu.");
+
+        if (requestedAreaIds.Count == 0
+            || requestedAreaIds.Contains(Guid.Empty))
+        {
+            throw AppException.BadRequest(
+                "A FarmManager must be assigned to at least one valid farming area.");
+        }
+
+        // Every requested area must belong to the Manager's owner.
+        await ownershipGuard.RequireOwnedAreasAsync(
+            callerId,
+            requestedAreaIds,
+            ct);
 
         var existing = (await _uow.FarmManagerAssignments.FindAsync(
-                item => item.ManagerUserId == manager.Id, ct))
+                item => item.ManagerUserId == manager.Id,
+                ct))
             .ToList();
+
         var existingAreaIds = existing
             .Select(item => item.FarmingAreaId)
             .ToHashSet();
-        var managedAreaIds = await GetManagedAreaIdsAsync(callerId, ct);
-        var foreignExistingAreaIds = existingAreaIds
-            .Where(areaId => !managedAreaIds.Contains(areaId))
+
+        // Do not automatically repair or adopt invalid legacy assignments.
+        // Every existing Manager area must belong to the same owner.
+        if (existingAreaIds.Count == 0)
+        {
+            throw AppException.Conflict(
+                "The FarmManager has no valid existing area assignment.");
+        }
+
+        await ownershipGuard.RequireOwnedAreasAsync(
+            callerId,
+            existingAreaIds,
+            ct);
+
+        // Determine the complete assignment changes.
+        var addedAreaIds = requestedAreaIds
+            .Except(existingAreaIds)
             .ToHashSet();
-        if (!foreignExistingAreaIds.IsSubsetOf(requestedAreaIds))
-            throw AppException.Forbidden(
-                "Không được thu hồi phân công thuộc Farm Administrator khác.");
 
-        var addedAreaIds = requestedAreaIds.Except(existingAreaIds).ToHashSet();
-        var removedAreaIds = existingAreaIds.Except(requestedAreaIds).ToHashSet();
-        if (addedAreaIds.Concat(removedAreaIds)
-            .Any(areaId => !managedAreaIds.Contains(areaId)))
-            throw AppException.Forbidden(
-                "Bạn chỉ được thay đổi các khu mình đang quản lý.");
-
-        var existingAreas = await _uow.FarmingAreas.FindAsync(
-            area => requestedAreaIds.Contains(area.Id), ct);
-        if (existingAreas.Select(area => area.Id).Distinct().Count()
-            != requestedAreaIds.Count)
-            throw AppException.BadRequest("Một hoặc nhiều khu/trang trại không tồn tại.");
+        var removedAreaIds = existingAreaIds
+            .Except(requestedAreaIds)
+            .ToHashSet();
 
         if (removedAreaIds.Count > 0
             && await _uow.FarmStaffAssignments.AnyAsync(
@@ -464,61 +628,196 @@ public class UserAdminService : IUserAdminService
         AppUser user,
         UserRole newRole,
         Guid? managerUserId,
+        Guid owningFarmAdministratorId,
         Guid callerId,
         CancellationToken ct)
     {
-        if (user.Role == UserRole.FarmManager && newRole == UserRole.FarmStaff)
+        var ownershipGuard = new FarmOwnershipGuard(_uow);
+
+        // Ownership is immutable during employee role transitions.
+        if (owningFarmAdministratorId == Guid.Empty
+            || user.OwningFarmAdministratorId
+                != owningFarmAdministratorId)
         {
-            var ownAssignments = (await _uow.FarmManagerAssignments.FindAsync(
-                    item => item.ManagerUserId == user.Id, ct))
+            throw AppException.Conflict(
+                "The employee ownership is invalid.");
+        }
+
+        // FarmManager -> FarmStaff.
+        if (user.Role == UserRole.FarmManager
+            && newRole == UserRole.FarmStaff)
+        {
+            var ownAssignments =
+                (await _uow.FarmManagerAssignments.FindAsync(
+                    item => item.ManagerUserId == user.Id,
+                    ct))
                 .ToList();
+
+            // A Staff account can belong to exactly one Area.
             if (ownAssignments.Count != 1)
+            {
                 throw AppException.BadRequest(
-                    "FarmManager phải chỉ còn đúng một khu trước khi đổi sang FarmStaff.");
-            var currentAreaId = ownAssignments[0].FarmingAreaId;
-            if (await _uow.FarmStaffAssignments.AnyAsync(item => item.ManagerUserId == user.Id, ct))
-                throw AppException.BadRequest("Hãy chuyển nhân viên sang manager khác trước khi đổi role manager này.");
-            if (!managerUserId.HasValue || managerUserId == Guid.Empty || managerUserId == user.Id)
-                throw AppException.BadRequest("FarmStaff phải được gán dưới một FarmManager của cùng khu.");
-            var replacementManagesArea = await _uow.FarmManagerAssignments.AnyAsync(
-                item => item.ManagerUserId == managerUserId.Value
-                    && item.FarmingAreaId == currentAreaId, ct);
-            if (!replacementManagesArea)
-                throw AppException.BadRequest("FarmManager không quản lý khu của tài khoản này.");
+                    "A FarmManager must have exactly one farming area "
+                    + "before changing to FarmStaff.");
+            }
+
+            var currentAreaId =
+                ownAssignments[0].FarmingAreaId;
+
+            // Verify the current Area belongs to the employee's owner.
+            await ownershipGuard.RequireOwnedAreasAsync(
+                owningFarmAdministratorId,
+                new[] { currentAreaId },
+                ct);
+
+            // A Manager must not already have a Staff assignment.
+            if (await _uow.FarmStaffAssignments.AnyAsync(
+                    item => item.StaffUserId == user.Id,
+                    ct))
+            {
+                throw AppException.Conflict(
+                    "The FarmManager already has an inconsistent "
+                    + "Staff assignment.");
+            }
+
+            // Preserve existing subordinate Staff protection.
+            if (await _uow.FarmStaffAssignments.AnyAsync(
+                    item => item.ManagerUserId == user.Id,
+                    ct))
+            {
+                throw AppException.BadRequest(
+                    "Reassign subordinate FarmStaff to another "
+                    + "FarmManager before changing this role.");
+            }
+
+            // A new Staff account requires a responsible Manager.
+            if (!managerUserId.HasValue
+                || managerUserId.Value == Guid.Empty
+                || managerUserId.Value == user.Id)
+            {
+                throw AppException.BadRequest(
+                    "A valid responsible FarmManager is required.");
+            }
+
+            // The replacement Manager must:
+            // - belong to the same Farm Administrator;
+            // - have the FarmManager role;
+            // - be active;
+            // - manage the current Area;
+            // - have valid ownership for all assigned Areas.
+            await ownershipGuard.RequireOwnedManagerForAreaAsync(
+                owningFarmAdministratorId,
+                managerUserId.Value,
+                currentAreaId,
+                ct);
+
+            // Preserve active Crab Lot coverage protection.
             await EnsureActiveLotsRemainManageableAsync(
                 user.Id,
                 new HashSet<Guid>(),
                 new HashSet<Guid> { currentAreaId },
                 ct);
 
-            foreach (var own in ownAssignments)
-                _uow.FarmManagerAssignments.Remove(own);
-            await _uow.FarmStaffAssignments.AddAsync(new FarmStaffAssignment
+            // All validations have passed.
+            foreach (var assignment in ownAssignments)
             {
-                StaffUserId = user.Id,
-                ManagerUserId = managerUserId.Value,
-                FarmingAreaId = currentAreaId,
-                AssignedByUserId = callerId
-            }, ct);
+                _uow.FarmManagerAssignments.Remove(assignment);
+            }
+
+            await _uow.FarmStaffAssignments.AddAsync(
+                new FarmStaffAssignment
+                {
+                    StaffUserId = user.Id,
+                    ManagerUserId = managerUserId.Value,
+                    FarmingAreaId = currentAreaId,
+                    AssignedByUserId = callerId
+                },
+                ct);
+
             return;
         }
 
-        if (user.Role == UserRole.FarmStaff && newRole == UserRole.FarmManager)
+        // FarmStaff -> FarmManager.
+        if (user.Role == UserRole.FarmStaff
+            && newRole == UserRole.FarmManager)
         {
-            var currentAreaId = (await _uow.FarmStaffAssignments.FirstOrDefaultAsync(
-                    item => item.StaffUserId == user.Id, ct))?.FarmingAreaId
-                ?? throw AppException.BadRequest("Tài khoản chưa được gán khu.");
-            var own = await _uow.FarmStaffAssignments.FirstOrDefaultAsync(
-                item => item.StaffUserId == user.Id, ct);
-            if (own is not null)
-                _uow.FarmStaffAssignments.Remove(own);
-            await _uow.FarmManagerAssignments.AddAsync(new FarmManagerAssignment
+            // The new Manager cannot have a responsible Manager.
+            if (managerUserId.HasValue)
             {
-                ManagerUserId = user.Id,
-                FarmingAreaId = currentAreaId,
-                AssignedByUserId = callerId
-            }, ct);
+                throw AppException.BadRequest(
+                    "ManagerUserId must not be supplied "
+                    + "when changing to FarmManager.");
+            }
+
+            var ownAssignments =
+                (await _uow.FarmStaffAssignments.FindAsync(
+                    item => item.StaffUserId == user.Id,
+                    ct))
+                .ToList();
+
+            // A valid Staff account must have exactly one assignment.
+            if (ownAssignments.Count != 1)
+            {
+                throw AppException.Conflict(
+                    "The FarmStaff account must have exactly one "
+                    + "valid assignment before changing roles.");
+            }
+
+            var ownAssignment = ownAssignments[0];
+
+            var currentAreaId =
+                ownAssignment.FarmingAreaId;
+
+            // Verify current Area ownership.
+            await ownershipGuard.RequireOwnedAreasAsync(
+                owningFarmAdministratorId,
+                new[] { currentAreaId },
+                ct);
+
+            // Validate the current responsible Manager.
+            await ownershipGuard.RequireOwnedManagerForAreaAsync(
+                owningFarmAdministratorId,
+                ownAssignment.ManagerUserId,
+                currentAreaId,
+                ct);
+
+            // A Staff account must not already have Manager assignments.
+            if (await _uow.FarmManagerAssignments.AnyAsync(
+                    item => item.ManagerUserId == user.Id,
+                    ct))
+            {
+                throw AppException.Conflict(
+                    "The FarmStaff account already has inconsistent "
+                    + "Manager assignments.");
+            }
+
+            // Reject invalid subordinate assignments before promotion.
+            if (await _uow.FarmStaffAssignments.AnyAsync(
+                    item => item.ManagerUserId == user.Id,
+                    ct))
+            {
+                throw AppException.Conflict(
+                    "The FarmStaff account has invalid subordinate "
+                    + "Staff assignments.");
+            }
+
+            // All validations have passed.
+            _uow.FarmStaffAssignments.Remove(ownAssignment);
+
+            await _uow.FarmManagerAssignments.AddAsync(
+                new FarmManagerAssignment
+                {
+                    ManagerUserId = user.Id,
+                    FarmingAreaId = currentAreaId,
+                    AssignedByUserId = callerId
+                },
+                ct);
+
+            return;
         }
+
+        throw AppException.BadRequest(
+            "The requested employee role transition is not supported.");
     }
 
     private async Task<HashSet<Guid>> AssignedAreaIdsAsync(
@@ -633,26 +932,82 @@ public class UserAdminService : IUserAdminService
         if (impactedLots.Count == 0)
             return;
 
-        var activeManagerIds = (await _uow.Users.GetAllAsync(ct))
-            .Where(user => user.Role == UserRole.FarmManager && user.IsActive)
-            .Select(user => user.Id)
-            .ToHashSet();
-        var assignmentsByManager = (await _uow.FarmManagerAssignments.GetAllAsync(ct))
-            .Where(item => activeManagerIds.Contains(item.ManagerUserId))
+        // Only active Managers with explicit ownership can provide
+        // valid coverage for active Crab Lots.
+        var activeManagers = (await _uow.Users.GetAllAsync(ct))
+            .Where(user =>
+                user.Role == UserRole.FarmManager
+                && user.IsActive
+                && user.OwningFarmAdministratorId.HasValue
+                && user.OwningFarmAdministratorId.Value != Guid.Empty)
+            .ToDictionary(user => user.Id);
+
+        var assignmentsByManager =
+            (await _uow.FarmManagerAssignments.GetAllAsync(ct))
+            .Where(item => activeManagers.ContainsKey(item.ManagerUserId))
             .GroupBy(item => item.ManagerUserId)
             .ToDictionary(
                 group => group.Key,
-                group => group.Select(item => item.FarmingAreaId).ToHashSet());
-        if (activeManagerIds.Contains(managerId))
+                group => group
+                    .Select(item => item.FarmingAreaId)
+                    .ToHashSet());
+
+        // Evaluate the proposed assignment state instead of the old state.
+        if (activeManagers.ContainsKey(managerId))
+        {
             assignmentsByManager[managerId] = replacementAreaIds;
+        }
+
+        var ownershipGuard = new FarmOwnershipGuard(_uow);
+
+        var validManagerCoverage = new List<HashSet<Guid>>();
+
+        foreach (var assignment in assignmentsByManager)
+        {
+            var candidateManager = activeManagers[assignment.Key];
+            var candidateAreaIds = assignment.Value;
+
+            if (candidateAreaIds.Count == 0)
+                continue;
+
+            // Avoid validating Managers that cannot cover any impacted lot.
+            if (!impactedLots.Any(lot =>
+                    lotLinks[lot.Id].IsSubsetOf(candidateAreaIds)))
+            {
+                continue;
+            }
+
+            try
+            {
+                // Every Area assigned to the candidate Manager must belong
+                // to that Manager's explicit Farm Administrator owner.
+                await ownershipGuard.RequireOwnedAreasAsync(
+                    candidateManager.OwningFarmAdministratorId!.Value,
+                    candidateAreaIds,
+                    ct);
+
+                validManagerCoverage.Add(candidateAreaIds);
+            }
+            catch (AppException ex)
+                when (ex.StatusCode is 400 or 403)
+            {
+                // Invalid ownership is not valid Manager coverage.
+                // Preserve the existing account and assignment data.
+                continue;
+            }
+        }
 
         foreach (var lot in impactedLots)
         {
             var requiredAreaIds = lotLinks[lot.Id];
-            if (!assignmentsByManager.Values.Any(requiredAreaIds.IsSubsetOf))
+
+            if (!validManagerCoverage.Any(requiredAreaIds.IsSubsetOf))
+            {
                 throw AppException.Conflict(
-                    $"Không thể thu hồi khu vì Crab Lot '{lot.LotCode}' đang hoạt động "
-                    + "sẽ không còn FarmManager có đủ quyền trên toàn bộ lô.");
+                    $"Cannot remove the farming area because active Crab Lot "
+                    + $"'{lot.LotCode}' would no longer have a valid "
+                    + "FarmManager covering all its farming areas.");
+            }
         }
     }
 

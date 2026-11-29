@@ -3,6 +3,9 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using System.Data;
+using System.Transactions;
+using Npgsql;
 namespace CrabSenseBE.Infrastructure.Repositories;
 
 public class UnitOfWork : IUnitOfWork
@@ -305,6 +308,112 @@ public class UnitOfWork : IUnitOfWork
 
     public Task<int> SaveChangesAsync(CancellationToken ct = default)
         => _context.SaveChangesAsync(ct);
+
+    public async Task<TResult> ExecuteSerializableAsync<TResult>(
+        Func<CancellationToken, Task<TResult>> operation,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+
+        ct.ThrowIfCancellationRequested();
+
+        // Never silently bypass transaction protection.
+        if (!_context.Database.IsRelational())
+        {
+            throw new InvalidOperationException(
+                "Serializable operations require a relational database.");
+        }
+
+        // Prevent accidental nesting or joining a weaker transaction.
+        if (_context.Database.CurrentTransaction is not null
+            || Transaction.Current is not null)
+        {
+            throw new InvalidOperationException(
+                "Nested transactions are not supported "
+                + "for serializable operations.");
+        }
+
+        // Do not commit unrelated pending changes.
+        if (_context.ChangeTracker.HasChanges())
+        {
+            throw new InvalidOperationException(
+                "A serializable operation cannot start "
+                + "with pending tracked changes.");
+        }
+
+        // Reload entities from the database inside the transaction.
+        // Do not authorize using previously tracked entity snapshots.
+        _context.ChangeTracker.Clear();
+
+        try
+        {
+            await using var transaction =
+                await _context.Database.BeginTransactionAsync(
+                    System.Data.IsolationLevel.Serializable,
+                    ct);
+
+            try
+            {
+                var result = await operation(ct);
+
+                // The operation must explicitly persist its changes.
+                if (_context.ChangeTracker.HasChanges())
+                {
+                    throw new InvalidOperationException(
+                        "The serializable operation completed "
+                        + "with unsaved changes.");
+                }
+
+                await transaction.CommitAsync(ct);
+
+                return result;
+            }
+            catch
+            {
+                try
+                {
+                    // Rollback must still be attempted when the
+                    // original request has been cancelled.
+                    await transaction.RollbackAsync(
+                        CancellationToken.None);
+                }
+                finally
+                {
+                    // Do not reuse tracked entities from a failed operation.
+                    _context.ChangeTracker.Clear();
+                }
+
+                throw;
+            }
+        }
+        catch (Exception ex)
+            when (IsSerializableConflict(ex))
+        {
+            _context.ChangeTracker.Clear();
+
+            throw new DbUpdateConcurrencyException(
+                "The operation conflicted with a concurrent "
+                + "database transaction. Reload the data and retry.",
+                ex);
+        }
+    }
+
+    private static bool IsSerializableConflict(Exception exception)
+    {
+        for (
+            Exception? current = exception;
+            current is not null;
+            current = current.InnerException)
+        {
+            if (current is PostgresException postgresException
+                && postgresException.SqlState is "40001" or "40P01")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Đọc các liên kết Admin–khu trong một truy vấn rồi nhóm theo tài khoản.</summary>
     public async Task<IReadOnlyDictionary<Guid, IReadOnlyCollection<Guid>>> GetFarmAdministratorAreaAssignmentsAsync(

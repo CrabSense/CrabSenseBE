@@ -1026,6 +1026,17 @@ public class AppDbContext : DbContext
             .IsUnique()
             .HasFilter("\"UserCode\" IS NOT NULL");
 
+        // Employee ownership — WF-01.
+        // A Farm Administrator may own multiple Manager and Staff accounts.
+        // Legacy accounts may remain without explicit ownership.
+        modelBuilder.Entity<AppUser>()
+            .HasOne(user => user.OwningFarmAdministrator)
+            .WithMany()
+            .HasForeignKey(user => user.OwningFarmAdministratorId)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<AppUser>()
+            .HasIndex(user => user.OwningFarmAdministratorId);
         modelBuilder.Entity<FarmManagerAssignment>()
             .HasAlternateKey(a => new { a.ManagerUserId, a.FarmingAreaId });
         modelBuilder.Entity<FarmManagerAssignment>()

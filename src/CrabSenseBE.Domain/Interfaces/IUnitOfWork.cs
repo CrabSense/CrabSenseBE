@@ -90,6 +90,16 @@ public interface IUnitOfWork : IDisposable
     IRepository<HarvestAssignmentLine> HarvestAssignmentLines { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);
 
+    /// <summary>
+    /// Executes a complete operation inside a serializable transaction.
+    /// The operation is responsible for calling SaveChangesAsync.
+    /// The transaction is committed only after the operation succeeds.
+    /// Failed operations must be rolled back.
+    /// </summary>
+    Task<TResult> ExecuteSerializableAsync<TResult>(
+        Func<CancellationToken, Task<TResult>> operation,
+        CancellationToken ct = default);
+
     /// <summary>Lấy các ID khu được gán cho từng Farm Administrator trong danh sách đầu vào.</summary>
     Task<IReadOnlyDictionary<Guid, IReadOnlyCollection<Guid>>> GetFarmAdministratorAreaAssignmentsAsync(
         IReadOnlyCollection<Guid> userIds,
