@@ -175,6 +175,7 @@ public record FrozenStorageTransactionDto(
     string TransactionCode,
     Guid FrozenLotId,
     Guid FarmingAreaId,
+    Guid? HarvestVoucherId,
     string Type,
     string Status,
     int RequestedQuantity,
@@ -238,3 +239,9 @@ public record FrozenInventoryOpeningBalanceDto(
     int ActualCurrentQuantity,
     decimal ActualCurrentWeightKg,
     bool IsReconciled);
+
+// Staff xác nhận đã đưa toàn bộ cua của Voucher vào lot.
+public record ConfirmHarvestVoucherInboundRequest(
+    Guid HarvestVoucherId,
+    Guid FrozenLotId,
+    string? Notes = null);

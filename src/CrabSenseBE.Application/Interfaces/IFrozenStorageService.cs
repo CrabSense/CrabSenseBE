@@ -91,4 +91,8 @@ public interface IFrozenStorageService
         Guid id,
         AssignFrozenOpeningBalanceAreaRequest request,
         CancellationToken ct = default);
+
+    Task<ApiResponse<FrozenStorageTransactionDto>> ConfirmHarvestVoucherInboundAsync(
+    ConfirmHarvestVoucherInboundRequest request,
+    CancellationToken ct = default);
 }

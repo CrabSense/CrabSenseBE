@@ -2580,10 +2580,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("FarmingAreaId");
 
+                    b.HasIndex("ManagerUserId");
+
                     b.HasIndex("StaffUserId")
                         .IsUnique();
-
-                    b.HasIndex("ManagerUserId");
 
                     b.HasIndex("ManagerUserId", "FarmingAreaId");
 
@@ -3055,11 +3055,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("FarmingAreaId");
 
+                    b.HasIndex("HarvestVoucherId");
+
                     b.HasIndex(new[] { "FarmingAreaId" }, "IX_FrozenLots_OneOpenPerArea")
                         .IsUnique()
                         .HasFilter("\"IsOpenForInbound\" = TRUE");
-
-                    b.HasIndex("HarvestVoucherId");
 
                     b.ToTable("FrozenLots", "be");
                 });
@@ -3104,6 +3104,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("FrozenLotId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("HarvestVoucherId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Notes")
@@ -3156,6 +3159,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("FrozenLotId");
+
+                    b.HasIndex("HarvestVoucherId");
 
                     b.HasIndex("TransactionCode")
                         .IsUnique();
@@ -5638,6 +5643,57 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.ToTable("WaterAssayChannels", "be");
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchAiAttempt", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("LeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Number")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RequestJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("RetryAfter")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("SessionEvidenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SessionEvidenceId", "Number")
+                        .IsUnique();
+
+                    b.ToTable("WaterBenchAiAttempts", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_WaterBenchAiAttempt_State", "\"Number\" BETWEEN 1 AND 3 AND \"RequestHash\" ~ '^[0-9a-f]{64}$' AND \"State\" IN ('running','retryable','retest_required','contract_blocked','succeeded')");
+                        });
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchEvidence", b =>
                 {
                     b.Property<Guid>("Id")
@@ -5720,25 +5776,6 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                             t.HasCheckConstraint("CK_WaterBenchEvidence_Payload", "\"PayloadSha256\" ~ '^[0-9a-f]{64}$' AND octet_length(\"PayloadJson\") BETWEEN 2 AND 65536 AND jsonb_typeof(\"PayloadJson\"::jsonb) = 'object'");
                         });
-                });
-
-            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchAiAttempt", b =>
-                {
-                    b.Property<Guid>("Id").ValueGeneratedOnAdd().HasColumnType("uuid");
-                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
-                    b.Property<DateTime>("LeaseUntil").HasColumnType("timestamp with time zone");
-                    b.Property<int>("Number").HasColumnType("integer");
-                    b.Property<string>("RequestHash").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
-                    b.Property<Guid>("RequestId").HasColumnType("uuid");
-                    b.Property<string>("RequestJson").HasColumnType("text");
-                    b.Property<DateTime?>("RetryAfter").HasColumnType("timestamp with time zone");
-                    b.Property<Guid>("SessionEvidenceId").HasColumnType("uuid");
-                    b.Property<string>("State").IsRequired().HasMaxLength(32).HasColumnType("character varying(32)");
-                    b.Property<DateTime?>("UpdatedAt").HasColumnType("timestamp with time zone");
-                    b.HasKey("Id");
-                    b.HasIndex("SessionEvidenceId", "Number").IsUnique();
-                    b.ToTable("WaterBenchAiAttempts", "be", t =>
-                        t.HasCheckConstraint("CK_WaterBenchAiAttempt_State", "\"Number\" BETWEEN 1 AND 3 AND \"RequestHash\" ~ '^[0-9a-f]{64}$' AND \"State\" IN ('running','retryable','retest_required','contract_blocked','succeeded')"));
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchResultAssessment", b =>
@@ -6137,10 +6174,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasFilter("\"EdgeEventKey\" IS NOT NULL");
 
+                    b.HasIndex("SensorId", "MeasuredAt");
+
                     b.HasIndex("ObservedAreaId", "SensorId", "MeasuredAt")
                         .HasFilter("\"ObservedAreaId\" IS NOT NULL");
-
-                    b.HasIndex("SensorId", "MeasuredAt");
 
                     b.ToTable("WaterMeasurements", "be");
                 });
@@ -6895,9 +6932,16 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("CrabSenseBE.Domain.Entities.HarvestVoucher", "HarvestVoucher")
+                        .WithMany()
+                        .HasForeignKey("HarvestVoucherId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("FarmingArea");
 
                     b.Navigation("FrozenLot");
+
+                    b.Navigation("HarvestVoucher");
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.HarvestApprovedLine", b =>
@@ -7420,6 +7464,15 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchAiAttempt", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchEvidence", null)
+                        .WithMany()
+                        .HasForeignKey("SessionEvidenceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchEvidence", b =>
                 {
                     b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null)
@@ -7427,12 +7480,6 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasForeignKey("StationId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
-                });
-
-            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchAiAttempt", b =>
-                {
-                    b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchEvidence", null)
-                        .WithMany().HasForeignKey("SessionEvidenceId").OnDelete(DeleteBehavior.Restrict).IsRequired();
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchResultAssessment", b =>
