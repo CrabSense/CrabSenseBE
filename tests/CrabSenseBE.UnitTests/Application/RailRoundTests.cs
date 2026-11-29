@@ -358,6 +358,55 @@ public class RailRoundTests
         gap.BoxId.Should().Be(rig.Boxes[1]);
     }
 
+    // 2026-11-29 19:21 (+07): cảnh báo khi mất liên lạc, và kiểm lại trường hợp kiosk im lặng.
+    [Fact]
+    public async Task Lost_report_raises_one_alert_that_is_reused()
+    {
+        var rig = await Ready("away");
+        var desk = Desk(rig, rig.AdminId);
+        await desk.ReportFromDeviceAsync(rig.DeviceCode, "lost", null);
+        await desk.LostServerAsync(rig.RailId);
+
+        var alert = await rig.Db.Alerts.SingleAsync();
+        alert.IncidentType.Should().Be("rail_lost");
+        alert.OccurrenceCount.Should().Be(2);
+        alert.Message.Contains("tạm dừng").Should().BeTrue();
+        (await rig.Db.CameraRails.SingleAsync()).SchedulePaused.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Lost_alert_stays_apart_from_the_open_gap_alert()
+    {
+        var rig = await Ready("apart", home: false);
+        var desk = Desk(rig, rig.AdminId);
+        await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
+        await desk.LostServerAsync(rig.RailId);
+
+        (await rig.Db.Alerts.CountAsync()).Should().Be(2);
+        var gap = await rig.Db.Alerts.SingleAsync(a => a.IncidentType == "capture_gap");
+        gap.Message.Contains("hết cửa sổ").Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_silent_kiosk_still_ends_in_a_gap_alert()
+    {
+        var rig = await Ready("mute", boxes: 2);
+        await PlaceHome(rig, At(2026, 11, 28, 7, 0));
+        var desk = Desk(rig, rig.AdminId);
+        await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 6));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
+
+        // Hộp đang chụp dở là "không rõ", chỉ hộp chưa tới lượt mới ghi hụt.
+        var alert = await rig.Db.Alerts.SingleAsync();
+        alert.IncidentType.Should().Be("capture_gap");
+        (await rig.Db.RailCaptureRuns.SingleAsync(x => x.Phase == "unknown")).BoxId.Should().Be(rig.Boxes[0]);
+        (await rig.Db.RailCaptureRuns.SingleAsync(x => x.Phase == "gap")).BoxId.Should().Be(rig.Boxes[1]);
+    }
+
     private static async Task PlaceHome(ReadyRig rig, DateTime at)
     {
         (await rig.Db.CameraRails.SingleAsync()).LastHomedAt = at;

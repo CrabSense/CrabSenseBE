@@ -463,6 +463,7 @@ public sealed class RailDesk
         var gaps = new List<string>();
         await SyncRunAsync(rail, rig, decision.Code, null, gaps, ct);
         await RaiseGapAlertAsync(rail, gaps, ct);
+        await RaiseLostAlertAsync(rail, decision.Code, ct);
         await _uow.SaveChangesAsync(ct);
     }
 
@@ -497,6 +498,7 @@ public sealed class RailDesk
         var gaps = new List<string>();
         await SyncRunAsync(rail, rig, decision.Code, mediaId, gaps, ct);
         await RaiseGapAlertAsync(rail, gaps, ct);
+        await RaiseLostAlertAsync(rail, decision.Code, ct);
         await AuditAsync(actor.Id, rail.Id, decision.Code, before + " => " + Describe(rig), ct);
         await _uow.SaveChangesAsync(ct);
     }
@@ -712,26 +714,38 @@ public sealed class RailDesk
             gaps.Add("Khung ray " + rail.Code + " không chụp được sau số lần thử.");
     }
 
-    // 2026-11-29 19:25 (+07): gom ba chỗ ghi cảnh báo chụp hụt vào đây. Bảng Alerts chỉ cho một cảnh báo
-    // chưa đóng trên mỗi khung, nên đã có thì tăng số lần. Mỗi lần ghi dữ liệu chỉ gọi hàm này một lần,
-    // vì cảnh báo vừa thêm mà chưa lưu thì truy vấn chưa thấy.
-    private async Task RaiseGapAlertAsync(CameraRail rail, List<string> gaps, CancellationToken ct)
+    // 2026-11-29 19:25 (+07): gom ba chỗ ghi cảnh báo chụp hụt vào đây. Mỗi lần ghi dữ liệu chỉ gọi
+    // một lần cho mỗi loại, vì cảnh báo vừa thêm mà chưa lưu thì truy vấn chưa thấy.
+    private Task RaiseGapAlertAsync(CameraRail rail, List<string> gaps, CancellationToken ct)
+        => gaps.Count == 0
+            ? Task.CompletedTask
+            : RaiseRailAlertAsync(rail, "capture_gap", string.Join(" ", gaps), gaps.Count, ct);
+
+    // 2026-11-29 19:21 (+07): sự kiện mất liên lạc làm lịch tạm dừng nên hết cửa sổ không ghi hụt.
+    // Báo riêng một loại để cảnh báo chụp hụt không đè mất nội dung.
+    private Task RaiseLostAlertAsync(CameraRail rail, string code, CancellationToken ct)
+        => code != "BR-86"
+            ? Task.CompletedTask
+            : RaiseRailAlertAsync(rail, "rail_lost",
+                "Khung ray " + rail.Code + " mất liên lạc với máy chủ, lịch chụp đã tạm dừng. "
+                    + "Cần đưa về gốc và cho chạy lại lịch.", 1, ct);
+
+    // Bảng Alerts chỉ cho một cảnh báo chưa đóng trên mỗi khung và mỗi loại, nên đã có thì tăng số lần.
+    private async Task RaiseRailAlertAsync(
+        CameraRail rail, string incidentType, string message, int count, CancellationToken ct)
     {
-        if (gaps.Count == 0)
-            return;
         var source = rail.Id.ToString("N");
-        var message = string.Join(" ", gaps);
         var open = await _uow.Alerts.FirstOrDefaultAsync(
             a => a.FarmingAreaId == rail.FarmingAreaId
                 && a.SourceType == "CameraRail"
                 && a.SourceId == source
-                && a.IncidentType == "capture_gap"
+                && a.IncidentType == incidentType
                 && (a.Status == AlertStatus.Active
                     || a.Status == AlertStatus.Acknowledged
                     || a.Status == AlertStatus.InProgress), ct);
         if (open is not null)
         {
-            open.OccurrenceCount = Math.Max(1, open.OccurrenceCount) + gaps.Count;
+            open.OccurrenceCount = Math.Max(1, open.OccurrenceCount) + count;
             open.Message = message;
             open.LastOccurredAt = DateTime.UtcNow;
             _uow.Alerts.Update(open);
@@ -740,13 +754,13 @@ public sealed class RailDesk
         await _uow.Alerts.AddAsync(new Alert
         {
             FarmingAreaId = rail.FarmingAreaId,
-            IncidentType = "capture_gap",
+            IncidentType = incidentType,
             SourceType = "CameraRail",
             SourceId = source,
             Message = message,
             Severity = AlertSeverity.Warning,
             Status = AlertStatus.Active,
-            OccurrenceCount = gaps.Count,
+            OccurrenceCount = count,
             LastOccurredAt = DateTime.UtcNow
         }, ct);
     }
