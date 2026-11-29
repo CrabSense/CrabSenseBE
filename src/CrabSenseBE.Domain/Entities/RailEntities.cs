@@ -24,7 +24,9 @@ public class CameraRail : BaseEntity
     public bool IsHomed { get; set; }
     public bool InError { get; set; }
     public bool SchedulePaused { get; set; }
-    /// <summary>Khóa cụm lịch đang theo. Tiền tố gap: nghĩa là cụm đó đã được ghi hụt.</summary>
+    // 2026-11-29 19:25 (+07): ghi rõ định dạng mới của chuỗi.
+    /// <summary>Khóa cụm lịch đang theo, thêm "|số phút" khi cụm không dài đúng 15 phút.
+    /// Tiền tố gap: nghĩa là cụm đó đã đóng khi hết giờ.</summary>
     public string? ScheduleRound { get; set; }
     /// <summary>Lần về gốc gần nhất. Lượt chạy trước mốc này không tính cho vòng lịch.</summary>
     public DateTime? LastHomedAt { get; set; }

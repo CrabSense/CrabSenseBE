@@ -223,6 +223,141 @@ public class RailRoundTests
         (await first.Db.CameraRails.CountAsync(x => x.ScheduleRound != null && x.ScheduleRound.Contains(':'))).Should().Be(1);
     }
 
+    // 2026-11-29 19:20 (+07): thêm các ca về cảnh báo trùng khóa và ghi hụt sớm hoặc ghi hụt oan.
+    // Cơ sở dữ liệu trong bộ nhớ không kiểm chỉ mục duy nhất của Alerts, nên các ca này đếm số dòng.
+
+    [Fact]
+    public async Task Open_gap_alert_is_reused_until_it_is_resolved()
+    {
+        var rig = await Ready("one", home: false);
+        var desk = Desk(rig, rig.AdminId);
+        await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 27, 8, 0));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 27, 8, 16));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
+
+        var alert = await rig.Db.Alerts.SingleAsync();
+        alert.OccurrenceCount.Should().Be(2);
+        (await rig.Db.CameraRails.SingleAsync()).ScheduleRound.Should().Be("gap:2026-11-28:480");
+
+        alert.Status = AlertStatus.Resolved;
+        await rig.Db.SaveChangesAsync();
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 29, 8, 0));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 29, 8, 16));
+        (await rig.Db.Alerts.CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Last_failed_capture_adds_to_the_open_gap_alert()
+    {
+        var rig = await Ready("fail");
+        var desk = Desk(rig, rig.AdminId);
+        await desk.SetCaptureAsync(rig.RailId, 40, 300, false, 0);
+        for (var i = 0; i < 2; i++)
+        {
+            await Desk(rig, rig.ManagerId).RequestCaptureAsync(rig.RailId, rig.Boxes[0]);
+            await desk.StartNextAsync(rig.RailId);
+            await desk.ReportFromDeviceAsync(rig.DeviceCode, "fail", rig.Boxes[0]);
+        }
+
+        (await rig.Db.Alerts.SingleAsync()).OccurrenceCount.Should().Be(2);
+        (await rig.Db.CameraRails.SingleAsync()).CurrentKind.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Image_timeout_and_window_end_in_one_tick_share_one_alert()
+    {
+        var rig = await Ready("same", boxes: 2);
+        await PlaceHome(rig, At(2026, 11, 28, 7, 0));
+        var desk = Desk(rig, rig.AdminId);
+        await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        await desk.MarkStoppedAsync(rig.RailId);
+        (await rig.Db.CameraRails.SingleAsync()).CurrentStoppedAt = At(2026, 11, 28, 8, 1);
+        await rig.Db.SaveChangesAsync();
+
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
+        var alert = await rig.Db.Alerts.SingleAsync();
+        alert.OccurrenceCount.Should().Be(2);
+        alert.Message.Contains("sau khi dừng").Should().BeTrue();
+        alert.Message.Contains("hết cửa sổ").Should().BeTrue();
+        (await rig.Db.RailCaptureRuns.CountAsync(x => x.Phase == "gap")).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Disabling_the_schedule_inside_the_window_writes_no_gaps()
+    {
+        var rig = await Ready("off", home: false);
+        var desk = Desk(rig, rig.AdminId);
+        var id = await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        await desk.UpdateScheduleAsync(rig.RailId, id, 8 * 60, "1111111", false);
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 5));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 20));
+
+        (await rig.Db.CameraRails.SingleAsync()).ScheduleRound.Should().BeNullOrEmpty();
+        (await rig.Db.RailCaptureRuns.CountAsync()).Should().Be(0);
+        (await rig.Db.Alerts.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task An_earlier_overlapping_schedule_keeps_the_same_window()
+    {
+        var rig = await Ready("early", home: false);
+        var desk = Desk(rig, rig.AdminId);
+        await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        await desk.AddScheduleAsync(rig.RailId, 7 * 60 + 50, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 5));
+        (await rig.Db.CameraRails.SingleAsync()).ScheduleRound.Should().Be("2026-11-28:480");
+        (await rig.Db.RailCaptureRuns.CountAsync()).Should().Be(0);
+
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
+        (await rig.Db.RailCaptureRuns.CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Disabling_the_first_schedule_of_a_merged_window_does_not_repeat_boxes()
+    {
+        var rig = await Ready("merge", boxes: 2);
+        await PlaceHome(rig, At(2026, 11, 28, 7, 0));
+        var desk = Desk(rig, rig.AdminId);
+        var first = await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.AddScheduleAsync(rig.RailId, 8 * 60 + 10, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        (await rig.Db.CameraRails.SingleAsync()).ScheduleRound.Should().Be("2026-11-28:480|25");
+        await desk.MarkStoppedAsync(rig.RailId);
+        await desk.AcceptImageAsync(rig.RailId, rig.Boxes[0]);
+
+        await desk.UpdateScheduleAsync(rig.RailId, first, 8 * 60, "1111111", false);
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 12));
+        (await rig.Db.CameraRails.SingleAsync()).CurrentBoxId.Should().Be(rig.Boxes[1]);
+        await desk.MarkStoppedAsync(rig.RailId);
+        await desk.AcceptImageAsync(rig.RailId, rig.Boxes[1]);
+
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 26));
+        (await rig.Db.RailCaptureRuns.CountAsync()).Should().Be(2);
+        (await rig.Db.Alerts.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_box_captured_before_homing_is_not_recorded_as_missed()
+    {
+        var rig = await Ready("rehome", boxes: 2);
+        await PlaceHome(rig, At(2026, 11, 28, 7, 0));
+        var desk = Desk(rig, rig.AdminId);
+        await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        await desk.MarkStoppedAsync(rig.RailId);
+        await desk.AcceptImageAsync(rig.RailId, rig.Boxes[0]);
+        await PlaceHome(rig, At(2026, 11, 28, 8, 5));
+
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
+        var gap = await rig.Db.RailCaptureRuns.SingleAsync(x => x.Phase == "gap");
+        gap.BoxId.Should().Be(rig.Boxes[1]);
+    }
+
     private static async Task PlaceHome(ReadyRig rig, DateTime at)
     {
         (await rig.Db.CameraRails.SingleAsync()).LastHomedAt = at;

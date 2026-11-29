@@ -272,11 +272,13 @@ public sealed class RailDesk
         var rail = await LoadRailAsync(railId, ct);
         var rig = await LoadRigAsync(rail, ct);
         var before = Describe(rig);
-        var (decision, _) = await AdvanceAsync(rail, rig, DateTime.UtcNow, ct);
+        var gaps = new List<string>();
+        var (decision, _) = await AdvanceAsync(rail, rig, DateTime.UtcNow, gaps, ct);
         if (!decision.Ok && decision.Code is not ("BR-90" or "BR-74" or "BR-78"))
             throw AppException.BadRequest(decision.Code);
         await SaveRigAsync(rail, rig, ct);
-        await SyncRunAsync(rail, rig, decision.Code, null, ct);
+        await SyncRunAsync(rail, rig, decision.Code, null, gaps, ct);
+        await RaiseGapAlertAsync(rail, gaps, ct);
         await AuditAsync(actor.Id, rail.Id, decision.Code, before + " => " + Describe(rig), ct);
         await _uow.SaveChangesAsync(ct);
         if (!decision.Ok && decision.Code != "BR-90")
@@ -458,7 +460,9 @@ public sealed class RailDesk
         if (!decision.Ok && decision.Code is not ("BR-84" or "BR-85"))
             throw AppException.BadRequest(decision.Code);
         await SaveRigAsync(rail, rig, ct);
-        await SyncRunAsync(rail, rig, decision.Code, null, ct);
+        var gaps = new List<string>();
+        await SyncRunAsync(rail, rig, decision.Code, null, gaps, ct);
+        await RaiseGapAlertAsync(rail, gaps, ct);
         await _uow.SaveChangesAsync(ct);
     }
 
@@ -490,7 +494,9 @@ public sealed class RailDesk
             throw AppException.BadRequest(decision.Code);
         stamp?.Invoke(rail);
         await SaveRigAsync(rail, rig, ct);
-        await SyncRunAsync(rail, rig, decision.Code, mediaId, ct);
+        var gaps = new List<string>();
+        await SyncRunAsync(rail, rig, decision.Code, mediaId, gaps, ct);
+        await RaiseGapAlertAsync(rail, gaps, ct);
         await AuditAsync(actor.Id, rail.Id, decision.Code, before + " => " + Describe(rig), ct);
         await _uow.SaveChangesAsync(ct);
     }
@@ -658,7 +664,8 @@ public sealed class RailDesk
     }
 
     private async Task SyncRunAsync(
-        CameraRail rail, RailRig rig, string code, Guid? mediaId, CancellationToken ct, DateTime? clock = null)
+        CameraRail rail, RailRig rig, string code, Guid? mediaId, List<string> gaps, CancellationToken ct,
+        DateTime? clock = null)
     {
         var stamp = clock ?? DateTime.UtcNow;
         var open = (await _uow.RailCaptureRuns.FindAsync(
@@ -701,18 +708,45 @@ public sealed class RailDesk
         };
         open.MediaAssetId = mediaId;
         _uow.RailCaptureRuns.Update(open);
-        if (open.Phase != "gap")
+        if (open.Phase == "gap")
+            gaps.Add("Khung ray " + rail.Code + " không chụp được sau số lần thử.");
+    }
+
+    // 2026-11-29 19:25 (+07): gom ba chỗ ghi cảnh báo chụp hụt vào đây. Bảng Alerts chỉ cho một cảnh báo
+    // chưa đóng trên mỗi khung, nên đã có thì tăng số lần. Mỗi lần ghi dữ liệu chỉ gọi hàm này một lần,
+    // vì cảnh báo vừa thêm mà chưa lưu thì truy vấn chưa thấy.
+    private async Task RaiseGapAlertAsync(CameraRail rail, List<string> gaps, CancellationToken ct)
+    {
+        if (gaps.Count == 0)
             return;
+        var source = rail.Id.ToString("N");
+        var message = string.Join(" ", gaps);
+        var open = await _uow.Alerts.FirstOrDefaultAsync(
+            a => a.FarmingAreaId == rail.FarmingAreaId
+                && a.SourceType == "CameraRail"
+                && a.SourceId == source
+                && a.IncidentType == "capture_gap"
+                && (a.Status == AlertStatus.Active
+                    || a.Status == AlertStatus.Acknowledged
+                    || a.Status == AlertStatus.InProgress), ct);
+        if (open is not null)
+        {
+            open.OccurrenceCount = Math.Max(1, open.OccurrenceCount) + gaps.Count;
+            open.Message = message;
+            open.LastOccurredAt = DateTime.UtcNow;
+            _uow.Alerts.Update(open);
+            return;
+        }
         await _uow.Alerts.AddAsync(new Alert
         {
             FarmingAreaId = rail.FarmingAreaId,
             IncidentType = "capture_gap",
             SourceType = "CameraRail",
-            SourceId = rail.Id.ToString("N"),
-            Message = "Khung ray " + rail.Code + " không chụp được sau số lần thử.",
+            SourceId = source,
+            Message = message,
             Severity = AlertSeverity.Warning,
             Status = AlertStatus.Active,
-            OccurrenceCount = 1,
+            OccurrenceCount = gaps.Count,
             LastOccurredAt = DateTime.UtcNow
         }, ct);
     }
@@ -731,23 +765,46 @@ public sealed class RailDesk
         => (await _uow.CameraRails.GetAllAsync(ct)).Select(x => x.Id).ToList();
 
     private async Task<(RailDecision Decision, bool Dirty)> AdvanceAsync(
-        CameraRail rail, RailRig rig, DateTime now, CancellationToken ct)
+        CameraRail rail, RailRig rig, DateTime now, List<string> gaps, CancellationToken ct)
     {
         var schedules = await _uow.RailCaptureSchedules.FindAsync(x => x.CameraRailId == rail.Id, ct);
         var runs = (await _uow.RailCaptureRuns.FindAsync(x => x.CameraRailId == rail.Id, ct)).ToList();
-        var dirty = await ExpireStaleAsync(rail, rig, runs, now, ct);
+        var dirty = ExpireStale(rail, rig, runs, now, gaps);
         var cluster = OpenCluster(schedules, now);
-        if (TrackedKey(rig.RoundKey) is string oldKey && !rig.RoundKey.StartsWith("gap:") && oldKey != cluster?.Key)
+        // 2026-11-29 19:25 (+07): chỉ ghi hụt khi cửa sổ đang theo đã hết giờ thật. Trước đây sửa lịch
+        // giữa chừng làm khóa đổi và ghi hụt sớm. Khóa rỗng hoặc đã gap: thì không có gì để đóng.
+        if (TryParseKey(rig.RoundKey, out var openLocal))
         {
-            // Lịch đang tạm dừng thì không ghi hụt. Khóa rỗng nghĩa là máy không thấy cửa sổ này, cũng không ghi bù.
-            if (!rig.SchedulePaused)
-                dirty |= await WriteMissesAsync(rail, runs, oldKey, rail.LastHomedAt, ct);
-            rig.RememberWindow("gap:" + oldKey);
-            dirty = true;
+            var endLocal = openLocal.AddMinutes(rig.RoundMinutes);
+            if (cluster != null && cluster.OpenLocal < endLocal)
+            {
+                // Còn cửa sổ chồng lên: vẫn là cửa sổ này. Giữ giờ mở, chỉ cập nhật giờ hết.
+                cluster = cluster with { OpenLocal = openLocal, Key = rig.RoundKey };
+                var minutes = MinutesOf(cluster);
+                if (minutes != rig.RoundMinutes)
+                {
+                    rig.RememberWindow(cluster.Key, minutes);
+                    dirty = true;
+                }
+            }
+            else if (ToLocal(now) >= endLocal)
+            {
+                // Lịch đang tạm dừng thì không ghi hụt.
+                if (!rig.SchedulePaused)
+                    await WriteMissesAsync(rail, runs, openLocal, gaps, ct);
+                rig.RememberWindow("gap:" + rig.RoundKey);
+                dirty = true;
+            }
+            else
+            {
+                // Lịch bị tắt, xóa hoặc dời trước giờ hết: bỏ cửa sổ, không ghi hụt.
+                rig.RememberWindow("");
+                dirty = true;
+            }
         }
         if (cluster != null && rig.RoundKey != cluster.Key)
         {
-            rig.RememberWindow(cluster.Key);
+            rig.RememberWindow(cluster.Key, MinutesOf(cluster));
             dirty = true;
         }
         var visited = cluster == null ? null : Visited(runs, cluster, rail.LastHomedAt);
@@ -755,8 +812,8 @@ public sealed class RailDesk
         return (decision, dirty || decision.Ok);
     }
 
-    private async Task<bool> ExpireStaleAsync(
-        CameraRail rail, RailRig rig, List<RailCaptureRun> runs, DateTime now, CancellationToken ct)
+    private bool ExpireStale(
+        CameraRail rail, RailRig rig, List<RailCaptureRun> runs, DateTime now, List<string> gaps)
     {
         if (rig.Current == null)
             return false;
@@ -771,54 +828,40 @@ public sealed class RailDesk
             if (now <= stopped.AddMinutes(5))
                 return false;
             rig.DropStoppedWithoutImage();
-            await FinishRunAsync(rail, open, "gap", true, "Khung ray " + rail.Code + " không nhận được ảnh sau khi dừng.", now, ct);
+            FinishRun(open, "gap", true, now);
+            gaps.Add("Khung ray " + rail.Code + " không nhận được ảnh sau khi dừng.");
             return true;
         }
         if (open == null || now <= open.StartedAt.AddMinutes(5))
             return false;
         rig.DropUnfinishedJob();
-        await FinishRunAsync(rail, open, "unknown", false, null, now, ct);
+        FinishRun(open, "unknown", false, now);
         return true;
     }
 
-    private async Task FinishRunAsync(
-        CameraRail rail, RailCaptureRun? open, string phase, bool gap, string? alert, DateTime now, CancellationToken ct)
+    private void FinishRun(RailCaptureRun? open, string phase, bool gap, DateTime now)
     {
-        if (open != null)
-        {
-            open.FinishedAt = now;
-            open.Phase = phase;
-            open.Gap = gap;
-            _uow.RailCaptureRuns.Update(open);
-        }
-        if (alert == null)
+        if (open == null)
             return;
-        await _uow.Alerts.AddAsync(new Alert
-        {
-            FarmingAreaId = rail.FarmingAreaId,
-            IncidentType = "capture_gap",
-            SourceType = "CameraRail",
-            SourceId = rail.Id.ToString("N"),
-            Message = alert,
-            Severity = AlertSeverity.Warning,
-            Status = AlertStatus.Active,
-            OccurrenceCount = 1,
-            LastOccurredAt = DateTime.UtcNow
-        }, ct);
+        open.FinishedAt = now;
+        open.Phase = phase;
+        open.Gap = gap;
+        _uow.RailCaptureRuns.Update(open);
     }
 
-    private async Task<bool> WriteMissesAsync(
-        CameraRail rail, List<RailCaptureRun> runs, string key, DateTime? homed, CancellationToken ct)
+    private async Task WriteMissesAsync(
+        CameraRail rail, List<RailCaptureRun> runs, DateTime openLocal, List<string> gaps, CancellationToken ct)
     {
-        if (!TryParseKey(key, out var openLocal))
-            return false;
         var openUtc = ToUtc(openLocal);
-        var seen = runs.Where(x => Counts(x, openUtc, null, homed)).Select(x => x.BoxId!.Value).ToHashSet();
+        // 2026-11-29 19:25 (+07): hộp đã có ảnh hoặc đã ghi hụt trong cửa sổ này thì không ghi hụt nữa,
+        // kể cả lượt trước lần về gốc. Lượt dở dang trước lần về gốc vẫn không được tính.
+        var seen = runs.Where(x => Counts(x, openUtc, null, x.Phase is "done" or "gap" ? null : rail.LastHomedAt))
+            .Select(x => x.BoxId!.Value).ToHashSet();
         var slots = await _uow.RailBoxSlots.FindAsync(x => x.CameraRailId == rail.Id, ct);
         var missed = slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid" && !seen.Contains(s.BoxId))
             .OrderBy(s => s.Tier).ThenBy(s => s.Column).ToList();
         if (missed.Count == 0)
-            return false;
+            return;
         foreach (var slot in missed)
         {
             await _uow.RailCaptureRuns.AddAsync(new RailCaptureRun
@@ -832,19 +875,7 @@ public sealed class RailDesk
                 FinishedAt = DateTime.UtcNow
             }, ct);
         }
-        await _uow.Alerts.AddAsync(new Alert
-        {
-            FarmingAreaId = rail.FarmingAreaId,
-            IncidentType = "capture_gap",
-            SourceType = "CameraRail",
-            SourceId = rail.Id.ToString("N"),
-            Message = "Khung ray " + rail.Code + " còn " + missed.Count + " hộp chưa chụp khi hết cửa sổ.",
-            Severity = AlertSeverity.Warning,
-            Status = AlertStatus.Active,
-            OccurrenceCount = 1,
-            LastOccurredAt = DateTime.UtcNow
-        }, ct);
-        return true;
+        gaps.Add("Khung ray " + rail.Code + " còn " + missed.Count + " hộp chưa chụp khi hết cửa sổ.");
     }
 
     private static HashSet<Guid> Visited(IEnumerable<RailCaptureRun> runs, ScheduleCluster cluster, DateTime? homed)
@@ -858,9 +889,6 @@ public sealed class RailDesk
         => run.Kind == "scheduled" && run.BoxId != null && run.StartedAt >= openUtc
             && (endUtc == null || run.StartedAt < endUtc)
             && (homed == null || run.StartedAt > homed);
-
-    private static string? TrackedKey(string roundKey)
-        => string.IsNullOrEmpty(roundKey) ? null : roundKey.StartsWith("gap:") ? roundKey[4..] : roundKey;
 
     private static bool TryParseKey(string key, out DateTime openLocal)
     {
@@ -878,6 +906,12 @@ public sealed class RailDesk
     private static DateTime ToUtc(DateTime local)
         => TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), FarmZone());
 
+    private static DateTime ToLocal(DateTime utc)
+        => TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), FarmZone());
+
+    private static int MinutesOf(ScheduleCluster cluster)
+        => (int)(cluster.EndLocal - cluster.OpenLocal).TotalMinutes;
+
     public Task<IReadOnlyList<Guid>> DueRailIdsAsync(CancellationToken ct = default)
         => ListRailIdsAsync(ct);
 
@@ -888,13 +922,15 @@ public sealed class RailDesk
     {
         var rail = await LoadRailAsync(railId, ct);
         var rig = await LoadRigAsync(rail, ct);
-        var (decision, dirty) = await AdvanceAsync(rail, rig, now, ct);
+        var gaps = new List<string>();
+        var (decision, dirty) = await AdvanceAsync(rail, rig, now, gaps, ct);
         if (!dirty && !decision.Ok)
             return;
         if (BeforePersistAsync != null)
             await BeforePersistAsync(ct);
         await SaveRigAsync(rail, rig, ct);
-        await SyncRunAsync(rail, rig, decision.Code, null, ct, now);
+        await SyncRunAsync(rail, rig, decision.Code, null, gaps, ct, now);
+        await RaiseGapAlertAsync(rail, gaps, ct);
         await _uow.SaveChangesAsync(ct);
     }
 
@@ -923,7 +959,7 @@ public sealed class RailDesk
 
     internal static ScheduleCluster? OpenCluster(IEnumerable<RailCaptureSchedule> rows, DateTime utc)
     {
-        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), FarmZone());
+        var local = ToLocal(utc);
         var intervals = new List<(DateTime Start, DateTime End)>();
         foreach (var day in new[] { local.Date.AddDays(-1), local.Date })
         {

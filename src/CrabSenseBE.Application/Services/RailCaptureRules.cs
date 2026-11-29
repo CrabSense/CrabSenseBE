@@ -64,6 +64,9 @@ public sealed class RailRig
     public List<RailSlot> Slots { get; } = new();
     public List<CaptureAsk> Waiting { get; } = new();
     public string RoundKey { get; private set; } = "";
+    // 2026-11-29 19:25 (+07): nhớ độ dài cửa sổ đang theo để biết lúc nào nó hết giờ thật.
+    public const int DefaultWindowMinutes = 15;
+    public int RoundMinutes { get; private set; } = DefaultWindowMinutes;
     public Guid? RoundLast { get; private set; }
     public HashSet<Guid> LoadedAskIds { get; } = new();
 
@@ -114,19 +117,29 @@ public sealed class RailRig
         RoundLast = null;
     }
 
-    public void RememberWindow(string key) => RoundKey = key;
+    public void RememberWindow(string key, int minutes = DefaultWindowMinutes)
+    {
+        RoundKey = key;
+        RoundMinutes = minutes;
+    }
 
     public void LoadRound(string? stored)
     {
         RoundKey = "";
+        RoundMinutes = DefaultWindowMinutes;
         RoundLast = null;
         if (string.IsNullOrEmpty(stored))
             return;
         var bar = stored.IndexOf('|');
         RoundKey = bar < 0 ? stored : stored[..bar];
+        // Chuỗi của bản cũ có mã hộp sau dấu gạch đứng. Không đọc được số thì coi là 15 phút.
+        if (bar >= 0 && int.TryParse(stored[(bar + 1)..], out var minutes) && minutes > 0)
+            RoundMinutes = minutes;
     }
 
-    public string ExportRound() => RoundKey;
+    // Lưu "khóa", hoặc "khóa|số phút" khi cửa sổ gộp không dài đúng 15 phút.
+    public string ExportRound()
+        => RoundMinutes == DefaultWindowMinutes ? RoundKey : RoundKey + "|" + RoundMinutes;
 
     public RailDecision SetLimits(RailRole role, decimal maxX, decimal maxZ)
     {
