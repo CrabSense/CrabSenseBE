@@ -23,11 +23,23 @@ jobs:
       contents: read
     steps:
       - name: Require successful CI for exact commit
+        id: deploy_gate
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         with:
           script: |
+            const target = process.env.TARGET_SHA;
+            if (!/^[0-9a-f]{40}$/.test(target ?? '')) {
+              core.setFailed('Invalid deployment target SHA.');
+              return;
+            }
+            const main = await github.rest.repos.getBranch({owner: context.repo.owner, repo: context.repo.repo, branch: 'main'});
+            if (main.data.commit.sha !== target) {
+              core.notice('Refusing stale or non-main deployment; skipping obsolete target.');
+              core.setOutput('eligible', 'false');
+              return;
+            }
             const workflow = await github.rest.actions.getWorkflow({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -48,32 +60,34 @@ jobs:
             candidates.sort((a,b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt);
             const latest = candidates[0];
             const passed = latest?.status === 'completed' && latest.conclusion === 'success';
-            const main = await github.rest.repos.getBranch({owner: context.repo.owner, repo: context.repo.repo, branch: 'main'});
-            if (main.data.commit.sha !== process.env.TARGET_SHA) {
-              core.setFailed('Refusing stale or non-main deployment.');
-            }
             if (!passed) {
               core.setFailed(`Commit ${process.env.TARGET_SHA} has no successful CI run.`);
+              return;
             }
+            core.setOutput('eligible', 'true');
 
       - name: Checkout
+        if: steps.deploy_gate.outputs.eligible == 'true'
         uses: actions/checkout@v4
         with:
           persist-credentials: false
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Setup .NET 8
+        if: steps.deploy_gate.outputs.eligible == 'true'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
 
       - name: Publish linux-x64
+        if: steps.deploy_gate.outputs.eligible == 'true'
         run: |
           dotnet publish src/CrabSenseBE.Api/CrabSenseBE.Api.csproj \
             -c Release -r linux-x64 --self-contained false \
             -o ./publish
 
       - name: Build controlled EF migration bundle
+        if: steps.deploy_gate.outputs.eligible == 'true'
         env:
           ASPNETCORE_ENVIRONMENT: Production
           DOTNET_ENVIRONMENT: Production
@@ -88,6 +102,7 @@ jobs:
             --output ./publish/efbundle
 
       - name: Record migration version and reject destructive latest migration
+        if: steps.deploy_gate.outputs.eligible == 'true'
         env:
           ASPNETCORE_ENVIRONMENT: Production
           DOTNET_ENVIRONMENT: Production
@@ -117,6 +132,7 @@ jobs:
           python3 scripts/check-deploy-migration.py "$latest" latest-migration.sql
 
       - name: Inject runtime config (secrets)
+        if: steps.deploy_gate.outputs.eligible == 'true'
         env:
           APPSETTINGS_LOCAL_JSON: ${{ secrets.APPSETTINGS_LOCAL_JSON }}
           GOOGLE_DRIVE_SA_JSON: ${{ secrets.GOOGLE_DRIVE_SA_JSON }}
@@ -167,6 +183,7 @@ jobs:
           tar -czf crabsense-api.tar.gz -C ./publish .
 
       - name: Recheck main before upload
+        if: steps.deploy_gate.outputs.eligible == 'true'
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
@@ -179,6 +196,7 @@ jobs:
       # container to read only the outer archive on this ephemeral runner.
       # The inner secrets retain mode 0600; the VPS staging directory is 0700.
       - name: Prepare private VPS staging directory
+        if: steps.deploy_gate.outputs.eligible == 'true'
         id: prepare_vps
         uses: appleboy/ssh-action@v1.2.0
         with:
@@ -192,6 +210,7 @@ jobs:
             mkdir -m 700 "/tmp/crabsense-deploy-${{ github.run_id }}-${{ github.run_attempt }}"
 
       - name: Make outer archive readable to SCP container
+        if: steps.deploy_gate.outputs.eligible == 'true'
         run: |
           set -eu
           chmod 644 crabsense-api.tar.gz
@@ -199,6 +218,7 @@ jobs:
           test "$(stat -c %a ./publish/appsettings.Local.json)" = 600
 
       - name: Upload package to VPS
+        if: steps.deploy_gate.outputs.eligible == 'true'
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -210,6 +230,7 @@ jobs:
           tar_tmp_path: "/tmp/crabsense-deploy-${{ github.run_id }}-${{ github.run_attempt }}/"
 
       - name: Backup, migrate, deploy and health-check
+        if: steps.deploy_gate.outputs.eligible == 'true'
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
