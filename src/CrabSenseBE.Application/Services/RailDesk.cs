@@ -60,7 +60,9 @@ public sealed record RailJob(
     string? CameraSnapshotUrl,
     string? CameraStreamUrl,
     string? BoxCode,
-    bool Homed);
+    bool Homed,
+    // 2026-11-29 20:57 (+07): mốc phát việc, để hai lệnh giống nhau (chạy tay, về gốc) không bị coi là một.
+    long? IssuedAt = null);
 
 // 2026-11-29 20:15 (+07): một tin báo từ trại. RunId giúp bỏ tin báo của lượt cũ.
 public sealed record RailReport(
@@ -731,7 +733,10 @@ public sealed class RailDesk
             rail.CurrentKind == "manual" ? rail.JogDistanceMm : null,
             run?.Id, rail.CurrentAttempts, Math.Clamp(rail.CaptureRetries, 0, RailRig.MaxRetries),
             rail.SpeedMmPerSec, rail.SettleMs, rail.UseIrLamp, rail.MaxXmm, rail.MaxZmm,
-            camera?.SnapshotUrl, camera?.StreamUrl, boxCode, rail.IsHomed);
+            camera?.SnapshotUrl, camera?.StreamUrl, boxCode, rail.IsHomed,
+            rail.CurrentLeasedAt is DateTime issued
+                ? new DateTimeOffset(DateTime.SpecifyKind(issued, DateTimeKind.Utc)).ToUnixTimeMilliseconds()
+                : null);
     }
 
     // Chỉ ghi lại mốc khi mốc cũ đã quá vài giây, để không ghi dữ liệu mỗi lần hỏi.
@@ -980,6 +985,13 @@ public sealed class RailDesk
         var sameStop = rail.CurrentPhase == "stopped"
             && rail.CurrentBoxId == rig.Current?.BoxId
             && rig.Current?.Phase == "stopped";
+        // 2026-11-29 20:57 (+07): ghi mốc khi phát sinh việc mới, giữ nguyên khi việc cũ đổi trạng thái.
+        if (rig.Current is null)
+            rail.CurrentLeasedAt = null;
+        else if (rail.CurrentLeasedAt is null
+                 || rail.CurrentKind != rig.Current.Kind
+                 || rail.CurrentBoxId != rig.Current.BoxId)
+            rail.CurrentLeasedAt = DateTime.UtcNow;
         rail.CurrentKind = rig.Current?.Kind;
         rail.CurrentBoxId = rig.Current?.BoxId;
         rail.CurrentPhase = rig.Current?.Phase;

@@ -68,6 +68,36 @@ public class RailDeskTests
         (await db.OperationLogs.AnyAsync(x => x.EntityId == railId && x.Details!.Contains("=>"))).Should().BeTrue();
     }
 
+    // 2026-11-29 20:57 (+07): hai lần chạy tay liên tiếp phải có mốc khác nhau.
+    [Fact]
+    public async Task Each_manual_move_gets_its_own_issue_stamp()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-A01", Name = "Nha 1" };
+        var device = new Device { DeviceCode = "RailCam-01", FarmingAreaId = area.Id, DeviceType = "esp32" };
+        var admin = Person(UserRole.SystemAdministrator, "qtht");
+        db.AddRange(area, device, admin);
+        await db.SaveChangesAsync();
+
+        var desk = Desk(db, admin.Id);
+        var railId = await desk.RegisterAsync(area.Id, device.Id, "RAY-01", null, null);
+        await desk.SetLimitsAsync(railId, 800, 600);
+
+        await desk.JogAsync(railId, "x", 10);
+        var first = await desk.JobForDeviceAsync("RailCam-01");
+        var again = await desk.JobForDeviceAsync("RailCam-01");
+        first!.IssuedAt.Should().NotBeNull();
+        again!.IssuedAt.Should().Be(first.IssuedAt);
+
+        await desk.ReportAsync(new RailReport("RailCam-01", "moved", X: 10, Z: 0));
+        (await desk.JobForDeviceAsync("RailCam-01")).Should().BeNull();
+        await Task.Delay(5);
+        await desk.JogAsync(railId, "x", 10);
+        var second = await desk.JobForDeviceAsync("RailCam-01");
+        second!.IssuedAt.Should().NotBe(first.IssuedAt);
+    }
+
     [Fact]
     public async Task Immediate_request_runs_before_the_schedule()
     {
