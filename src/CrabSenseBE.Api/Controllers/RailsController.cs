@@ -1,7 +1,10 @@
 using CrabSenseBE.Api.Services;
 using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Media;
+using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Domain.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -15,6 +18,8 @@ public sealed class RailsController : ControllerBase
 {
     private readonly RailDesk _desk;
     private readonly IConfiguration _configuration;
+
+    private const long MaxImageRequestBytes = 21L * 1024 * 1024;
 
     public RailsController(RailDesk desk, IConfiguration configuration)
     {
@@ -50,8 +55,44 @@ public sealed class RailsController : ControllerBase
     [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> Register([FromBody] RegisterRailBody body, CancellationToken ct)
     {
-        var id = await _desk.RegisterAsync(body.FarmingAreaId, body.ControllerDeviceId, body.Code, body.FarmingRowId, body.KioskId, ct);
+        var id = await _desk.RegisterAsync(
+            body.FarmingAreaId, body.ControllerDeviceId, body.Code, body.FarmingRowId, body.KioskId,
+            body.CameraDeviceId, ct);
         return Ok(ApiResponse<Guid>.Ok(id));
+    }
+
+    // 2026-11-29 20:30 (+07): sửa liên kết, xóa khung chưa dùng, gỡ hộp khỏi ô, xác nhận đã về gốc.
+    [HttpPut("{id:guid}")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Update(Guid id, [FromBody] RailEditBody body, CancellationToken ct)
+    {
+        await _desk.UpdateRailAsync(
+            id, body.ControllerDeviceId, body.Code, body.FarmingRowId, body.KioskId, body.CameraDeviceId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpDelete("{id:guid}")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
+    {
+        await _desk.DeleteRailAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpDelete("{id:guid}/slots/{boxId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> RemoveSlot(Guid id, Guid boxId, CancellationToken ct)
+    {
+        await _desk.RemoveSlotAsync(id, boxId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/homed")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Homed(Guid id, CancellationToken ct)
+    {
+        await _desk.MarkHomedAsync(id, ct);
+        return Ok(ApiResponse.Ok());
     }
 
     [HttpGet("{id:guid}/status")]
@@ -177,9 +218,12 @@ public sealed class RailsController : ControllerBase
 
     [HttpPost("{id:guid}/image")]
     [Authorize(Roles = AppRoles.Platform)]
-    public async Task<IActionResult> Image(Guid id, [FromBody] CaptureBody body, CancellationToken ct)
+    public async Task<IActionResult> Image(
+        Guid id, [FromBody] CaptureBody body, [FromServices] RailAiQueue ai, CancellationToken ct)
     {
         await _desk.AcceptImageAsync(id, body.BoxId, body.MediaAssetId, ct);
+        if (body.MediaAssetId is Guid media)
+            await ai.TryQueueAsync(media, ct);
         return Ok(ApiResponse.Ok());
     }
 
@@ -237,8 +281,16 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/runs")]
-    public async Task<IActionResult> Runs(Guid id, CancellationToken ct)
-        => Ok(ApiResponse<IReadOnlyList<RailRunView>>.Ok(await _desk.RunsAsync(id, ct)));
+    public async Task<IActionResult> Runs(
+        Guid id,
+        [FromQuery] Guid? boxId,
+        [FromQuery] string? phase,
+        [FromQuery] DateTime? from,
+        [FromQuery] DateTime? to,
+        [FromQuery] int? take,
+        CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailRunView>>.Ok(
+            await _desk.RunsAsync(id, ct, new RailRunFilter(boxId, phase, from, to, take))));
 
     [HttpGet("jobs")]
     [AllowAnonymous]
@@ -252,13 +304,76 @@ public sealed class RailsController : ControllerBase
 
     [HttpPost("jobs/report")]
     [AllowAnonymous]
-    public async Task<IActionResult> Report([FromBody] RailReportBody body, CancellationToken ct)
+    public async Task<IActionResult> Report(
+        [FromBody] RailReportBody body, [FromServices] RailAiQueue ai, CancellationToken ct)
     {
         var denied = EdgeKeyGuard.Check(Request, _configuration);
         if (denied is not null)
             return denied;
-        await _desk.ReportFromDeviceAsync(body.DeviceCode, body.Event, body.BoxId, body.MediaAssetId, ct);
+        await _desk.ReportAsync(new RailReport(
+            body.DeviceCode, body.Event, body.BoxId, body.MediaAssetId,
+            body.RunId, body.X, body.Z, body.Reason), ct);
+        if (body.MediaAssetId is Guid media && string.Equals(body.Event, "image", StringComparison.OrdinalIgnoreCase))
+            await ai.TryQueueAsync(media, ct);
         return Ok(ApiResponse.Ok());
+    }
+
+    // 2026-11-29 20:30 (+07): CrabSenseKiosk gửi ảnh chụp lên bằng khóa trại. Ảnh chỉ được lưu khi
+    // thuộc lượt đang dừng đúng hộp, hoặc lượt đã đóng đang thiếu ảnh. Gửi lại không tạo ảnh trùng.
+    [HttpPost("jobs/image")]
+    [AllowAnonymous]
+    [RequestSizeLimit(MaxImageRequestBytes)]
+    public async Task<IActionResult> Upload(
+        [FromForm] RailImageForm form,
+        [FromServices] IUnitOfWork uow,
+        [FromServices] IMediaStorageService storage,
+        [FromServices] RailAiQueue ai,
+        CancellationToken ct)
+    {
+        var denied = EdgeKeyGuard.Check(Request, _configuration);
+        if (denied is not null)
+            return denied;
+        if (form.File is not { Length: > 0 })
+            return BadRequest(ApiResponse.Fail("Thiếu tệp ảnh."));
+        var ticket = await _desk.PrepareImageAsync(form.DeviceCode, form.BoxId, form.RunId, ct);
+        if (ticket.ExistingMediaId is Guid existing)
+            return Ok(ApiResponse<Guid>.Ok(existing));
+
+        // Gọi bằng khóa trại nên không có người dùng đăng nhập. Quyền đã kiểm ở trên.
+        var media = new MediaService(uow, storage);
+        await using var buffer = new MemoryStream();
+        await form.File.CopyToAsync(buffer, ct);
+        buffer.Position = 0;
+        var contentType = form.File.ContentType;
+        var extension = contentType switch
+        {
+            "image/png" => ".png",
+            "image/webp" => ".webp",
+            _ => ".jpg"
+        };
+        var saved = await media.UploadAsync(
+            buffer,
+            $"rail-{ticket.RunId:N}{extension}",
+            contentType,
+            new MediaUploadMeta(
+                "image", form.BoxId, ticket.CrabId, ticket.DeviceId, null, null,
+                "rail-run:" + ticket.RunId.ToString("N"), false),
+            null,
+            ct);
+        var mediaId = saved.Data!.Id;
+        try
+        {
+            await _desk.ReportAsync(new RailReport(
+                form.DeviceCode, "image", form.BoxId, mediaId, ticket.RunId, form.X, form.Z), ct);
+        }
+        catch (AppException)
+        {
+            // Lượt đổi trạng thái giữa chừng: bỏ ảnh vừa lưu để không còn ảnh mồ côi.
+            await media.DeleteAsync(mediaId, CancellationToken.None);
+            throw;
+        }
+        await ai.TryQueueAsync(mediaId, ct);
+        return Ok(ApiResponse<Guid>.Ok(mediaId));
     }
 
     [HttpGet("{id:guid}/capture-requests/{requestId:guid}")]
@@ -287,7 +402,11 @@ public sealed class RailsController : ControllerBase
     }
 }
 
-public sealed record RegisterRailBody(Guid FarmingAreaId, Guid ControllerDeviceId, string Code, Guid? FarmingRowId, Guid? KioskId);
+public sealed record RegisterRailBody(
+    Guid FarmingAreaId, Guid ControllerDeviceId, string Code, Guid? FarmingRowId, Guid? KioskId,
+    Guid? CameraDeviceId = null);
+public sealed record RailEditBody(
+    Guid ControllerDeviceId, string Code, Guid? FarmingRowId, Guid? KioskId, Guid? CameraDeviceId);
 public sealed record CalibrationBody(decimal MaxX, decimal MaxZ);
 public sealed record SlotBody(Guid BoxId, int Tier, int Column);
 public sealed record StopBody(decimal X, decimal Z);
@@ -300,4 +419,16 @@ public sealed record EnabledBody(bool Enabled);
 public sealed record ScheduleBody(int MinuteOfDay, string Days);
 public sealed record ScheduleEditBody(int MinuteOfDay, string Days, bool Enabled);
 public sealed record JogBody(string Axis, decimal DistanceMm);
-public sealed record RailReportBody(string DeviceCode, string Event, Guid? BoxId, Guid? MediaAssetId = null);
+public sealed record RailReportBody(
+    string DeviceCode, string Event, Guid? BoxId, Guid? MediaAssetId = null,
+    Guid? RunId = null, decimal? X = null, decimal? Z = null, string? Reason = null);
+
+public sealed class RailImageForm
+{
+    public string DeviceCode { get; set; } = string.Empty;
+    public Guid BoxId { get; set; }
+    public Guid? RunId { get; set; }
+    public decimal? X { get; set; }
+    public decimal? Z { get; set; }
+    public IFormFile? File { get; set; }
+}

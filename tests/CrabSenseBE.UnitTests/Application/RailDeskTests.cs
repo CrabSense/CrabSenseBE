@@ -94,7 +94,7 @@ public class RailDeskTests
         await Desk(db, admin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(db, admin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
-        await Desk(db, admin.Id).HomeAsync(railId);
+        await PutHome(db, railId);
         await Desk(db, admin.Id).ResumeAsync(railId);
         await Desk(db, manager.Id).RequestCaptureAsync(railId, box.Id);
 
@@ -134,7 +134,7 @@ public class RailDeskTests
         await Desk(db, admin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(db, admin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
-        await Desk(db, admin.Id).HomeAsync(railId);
+        await PutHome(db, railId);
         await Desk(db, admin.Id).ResumeAsync(railId);
         var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, FarmZone());
         var later = (local.Hour * 60 + local.Minute + 30) % 1440;
@@ -179,6 +179,15 @@ public class RailDeskTests
         expired.IsHomed.Should().BeFalse();
         (await db.RailCaptureRuns.SingleAsync(x => x.Kind == "scheduled")).Phase.Should().Be("unknown");
         (await db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
+    }
+
+    // 2026-11-29 20:30 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
+    private static async Task PutHome(AppDbContext db, Guid railId)
+    {
+        var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
+        rail.IsHomed = true;
+        rail.LastHomedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
     }
 
     private static TimeZoneInfo FarmZone()

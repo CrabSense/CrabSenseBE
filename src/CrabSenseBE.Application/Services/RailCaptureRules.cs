@@ -98,15 +98,19 @@ public sealed class RailRig
             LoadedAskIds.Add(ask.Id);
     }
 
-    public static RailPoint Interpolate(RailPoint topLeft, RailPoint topRight, RailPoint bottomLeft, int column, int tier)
+    // 2026-11-29 20:30 (+07): nội suy theo đúng số tầng, số cột của giá. Trước đây cố định 3 tầng 2 cột.
+    public static RailPoint Interpolate(
+        RailPoint topLeft, RailPoint topRight, RailPoint bottomLeft, int column, int tier,
+        int tiers = 3, int columns = 2)
     {
-        var c = (decimal)column;
-        var r = (decimal)tier;
+        var c = columns > 1 ? (decimal)column / (columns - 1) : 0m;
+        var r = tiers > 1 ? (decimal)tier / (tiers - 1) : 0m;
         return new RailPoint(
-            topLeft.X + c * (topRight.X - topLeft.X) + r / 2m * (bottomLeft.X - topLeft.X),
-            topLeft.Z + c * (topRight.Z - topLeft.Z) + r / 2m * (bottomLeft.Z - topLeft.Z));
+            Math.Round(topLeft.X + c * (topRight.X - topLeft.X) + r * (bottomLeft.X - topLeft.X), 2),
+            Math.Round(topLeft.Z + c * (topRight.Z - topLeft.Z) + r * (bottomLeft.Z - topLeft.Z), 2));
     }
 
+    /// <summary>Mạch báo đã về gốc xong.</summary>
     public void Home()
     {
         MarkAsk(Current?.BoxId, "cancelled");
@@ -115,6 +119,37 @@ public sealed class RailRig
         GapOpen = false;
         Current = null;
         RoundLast = null;
+    }
+
+    // 2026-11-29 20:30 (+07): lệnh về gốc nay là một việc gửi xuống mạch. Khung chỉ được coi là
+    // đã về gốc khi mạch báo xong. Việc đang chạy bị hủy, vì hiệu chuẩn được ưu tiên (BR-79).
+    public RailDecision RequestHome(RailRole role)
+    {
+        if (role != RailRole.SystemAdmin)
+            return new RailDecision(false, "BR-73");
+        if (Current?.Kind == "home")
+            return new RailDecision(true, "BR-74");
+        MarkAsk(Current?.BoxId, "cancelled");
+        IsHomed = false;
+        RoundLast = null;
+        Current = new RailWork { Kind = "home" };
+        return new RailDecision(true, "BR-74");
+    }
+
+    public RailDecision FinishHome()
+    {
+        if (Current?.Kind != "home")
+            return new RailDecision(false, "BR-78");
+        Home();
+        return new RailDecision(true, "homed");
+    }
+
+    public RailDecision FinishManual()
+    {
+        if (Current?.Kind != "manual")
+            return new RailDecision(false, "BR-78");
+        Current = null;
+        return new RailDecision(true, "moved");
     }
 
     public void RememberWindow(string key, int minutes = DefaultWindowMinutes)
@@ -176,24 +211,27 @@ public sealed class RailRig
         return new RailDecision(true, "BR-87");
     }
 
-    public RailDecision FillFromCorners(RailRole role)
+    public RailDecision FillFromCorners(RailRole role, int tiers = 3, int columns = 2)
     {
         if (role != RailRole.SystemAdmin)
             return new RailDecision(false, "BR-73");
         var topLeft = Corner(0, 0);
-        var topRight = Corner(0, 1);
-        var bottomLeft = Corner(2, 0);
-        if (topLeft?.StopX is null || topRight?.StopX is null || bottomLeft?.StopX is null)
+        var topRight = Corner(0, columns - 1);
+        var bottomLeft = Corner(tiers - 1, 0);
+        // 2026-11-29 20:30 (+07): ba ô góc phải đang hợp lệ, không dùng điểm cũ chờ kiểm tra (BR-76).
+        if (!Usable(topLeft) || !Usable(topRight) || !Usable(bottomLeft))
             return new RailDecision(false, "BR-88");
         var points = new List<(RailSlot Slot, RailPoint Point)>();
         foreach (var slot in Slots)
         {
             var point = Interpolate(
-                new RailPoint(topLeft.StopX.Value, topLeft.StopZ!.Value),
-                new RailPoint(topRight.StopX.Value, topRight.StopZ!.Value),
-                new RailPoint(bottomLeft.StopX.Value, bottomLeft.StopZ!.Value),
+                new RailPoint(topLeft!.StopX!.Value, topLeft.StopZ!.Value),
+                new RailPoint(topRight!.StopX!.Value, topRight.StopZ!.Value),
+                new RailPoint(bottomLeft!.StopX!.Value, bottomLeft.StopZ!.Value),
                 slot.Column,
-                slot.Tier);
+                slot.Tier,
+                tiers,
+                columns);
             if (!InsideSoftLimit(point))
                 return new RailDecision(false, "BR-75");
             points.Add((slot, point));
@@ -263,6 +301,22 @@ public sealed class RailRig
         Slots.Remove(slot);
         Slots.Add(updated);
         return new RailDecision(true, "BR-88");
+    }
+
+    // 2026-11-29 20:30 (+07): gỡ hộp khỏi ô. Đang chạy tới hộp đó thì không gỡ.
+    public RailDecision RemoveSlot(RailRole role, Guid boxId)
+    {
+        if (role != RailRole.FarmAdmin)
+            return new RailDecision(false, "BR-87");
+        var slot = Slots.FirstOrDefault(s => s.BoxId == boxId);
+        if (slot == null)
+            return new RailDecision(false, "BR-87");
+        if (Current?.BoxId == boxId)
+            return new RailDecision(false, "BR-78");
+        foreach (var ask in Waiting.Where(w => w.BoxId == boxId && w.Status == "waiting"))
+            ask.Status = "cancelled";
+        Slots.Remove(slot);
+        return new RailDecision(true, "BR-87");
     }
 
     public RailDecision ConfirmStop(RailRole role, Guid boxId, decimal x, decimal z)
@@ -406,6 +460,13 @@ public sealed class RailRig
     {
         if (Current == null)
             return new RailDecision(false, "BR-84");
+        // 2026-11-29 20:30 (+07): về gốc hoặc di chuyển tay bị lỗi thì kết thúc luôn, không thử lại
+        // và không ghi hụt ảnh.
+        if (Current.BoxId == null)
+        {
+            Current = null;
+            return new RailDecision(true, "failed");
+        }
         Current.Attempts++;
         if (Current.Attempts <= CaptureRetries)
             return new RailDecision(true, "BR-84");
@@ -441,6 +502,9 @@ public sealed class RailRig
 
     private RailSlot? Corner(int tier, int column)
         => Slots.FirstOrDefault(s => s.Tier == tier && s.Column == column);
+
+    private static bool Usable(RailSlot? slot)
+        => slot is { StopStatus: "valid", StopX: not null, StopZ: not null };
 
     private void MarkAsk(Guid? boxId, string status)
     {

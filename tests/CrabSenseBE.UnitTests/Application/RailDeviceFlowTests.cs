@@ -1,0 +1,379 @@
+using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.Interfaces;
+using CrabSenseBE.Application.Services;
+using CrabSenseBE.Domain.Entities;
+using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Infrastructure.Persistence;
+using CrabSenseBE.Infrastructure.Repositories;
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+
+namespace CrabSenseBE.UnitTests.Application;
+
+// 2026-11-29 20:30 (+07): luồng giữa máy chủ và thiết bị tại trại, và các luật cấu hình còn thiếu.
+public class RailDeviceFlowTests
+{
+    [Fact]
+    public async Task Home_is_a_job_and_the_rail_is_homed_only_when_the_board_says_so()
+    {
+        var farm = await Farm.CreateAsync("home");
+        await farm.Admin.HomeAsync(farm.RailId);
+
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.Kind.Should().Be("home");
+        job.RunId.Should().NotBeNull();
+        (await farm.Rail()).IsHomed.Should().BeFalse();
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "homed", RunId: job.RunId, X: 0, Z: 0));
+        var rail = await farm.Rail();
+        rail.IsHomed.Should().BeTrue();
+        rail.LastHomedAt.Should().NotBeNull();
+        rail.CurrentKind.Should().BeNull();
+        (await farm.Db.RailCaptureRuns.SingleAsync()).Phase.Should().Be("done");
+
+        await farm.Device.Awaiting(d => d.ReportFromDeviceAsync(farm.DeviceCode, "homed", null))
+            .Should().ThrowAsync<AppException>();
+    }
+
+    [Fact]
+    public async Task Home_replaces_a_running_capture_and_keeps_both_runs()
+    {
+        var farm = await Farm.CreateAsync("swap", homed: true);
+        await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
+        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.Admin.HomeAsync(farm.RailId);
+
+        var runs = await farm.Db.RailCaptureRuns.ToListAsync();
+        runs.Should().ContainSingle(x => x.Kind == "immediate" && x.Phase == "cleared" && x.FinishedAt != null);
+        runs.Should().ContainSingle(x => x.Kind == "home" && x.FinishedAt == null);
+        (await farm.Db.RailCaptureRequests.SingleAsync()).Status.Should().Be("cancelled");
+    }
+
+    [Fact]
+    public async Task Manual_move_finishes_with_moved_and_keeps_the_rail_homed()
+    {
+        var farm = await Farm.CreateAsync("jog", homed: true);
+        await farm.Admin.JogAsync(farm.RailId, "x", -20);
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.Axis.Should().Be("x");
+        job.Distance.Should().Be(-20);
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "moved", RunId: job.RunId, X: 80, Z: 100));
+        var status = await farm.Admin.StatusAsync(farm.RailId);
+        status.Homed.Should().BeTrue();
+        status.CurrentKind.Should().BeNull();
+        status.PositionX.Should().Be(80);
+        status.Online.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_failed_home_ends_without_retry_and_without_a_gap_alert()
+    {
+        var farm = await Farm.CreateAsync("nohome");
+        await farm.Admin.HomeAsync(farm.RailId);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "fail", Reason: "Không thấy mạch"));
+
+        var rail = await farm.Rail();
+        rail.CurrentKind.Should().BeNull();
+        rail.IsHomed.Should().BeFalse();
+        var run = await farm.Db.RailCaptureRuns.SingleAsync();
+        run.Phase.Should().Be("failed");
+        run.Reason.Should().Be("Không thấy mạch");
+        (await farm.Db.Alerts.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Job_carries_what_the_kiosk_needs()
+    {
+        var farm = await Farm.CreateAsync("job", homed: true);
+        var camera = new Device
+        {
+            DeviceCode = "CAM-job", FarmingAreaId = farm.AreaId, DeviceType = "camera",
+            SnapshotUrl = "http://10.0.0.9/capture", StreamUrl = "rtsp://10.0.0.9/live"
+        };
+        farm.Db.Add(camera);
+        await farm.Db.SaveChangesAsync();
+        await farm.Admin.UpdateRailAsync(farm.RailId, farm.ControllerId, "RAY-job", null, null, camera.Id);
+        await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
+        await farm.Admin.StartNextAsync(farm.RailId);
+
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.BoxCode.Should().Be("job-0");
+        job.X.Should().Be(100);
+        job.Retries.Should().Be(2);
+        job.Attempts.Should().Be(0);
+        job.CameraSnapshotUrl.Should().Be(camera.SnapshotUrl);
+        job.CameraStreamUrl.Should().Be(camera.StreamUrl);
+        job.RunId.Should().Be((await farm.Db.RailCaptureRuns.SingleAsync()).Id);
+    }
+
+    [Fact]
+    public async Task Reports_for_another_run_or_box_are_refused_but_a_fault_is_always_taken()
+    {
+        var farm = await Farm.CreateAsync("stale", homed: true, boxes: 2);
+        await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
+        await farm.Admin.StartNextAsync(farm.RailId);
+
+        await farm.Device.Awaiting(d => d.ReportAsync(
+                new RailReport(farm.DeviceCode, "stopped", farm.Boxes[0], RunId: Guid.NewGuid())))
+            .Should().ThrowAsync<AppException>();
+        await farm.Device.Awaiting(d => d.ReportFromDeviceAsync(farm.DeviceCode, "stopped", farm.Boxes[1]))
+            .Should().ThrowAsync<AppException>();
+        (await farm.Rail()).CurrentPhase.Should().NotBe("stopped");
+
+        await farm.Device.ReportAsync(
+            new RailReport(farm.DeviceCode, "fault", RunId: Guid.NewGuid(), Reason: "Chạm công tắc giới hạn"));
+        (await farm.Rail()).InError.Should().BeTrue();
+        (await farm.Db.RailCaptureRuns.SingleAsync()).Reason.Should().Be("Chạm công tắc giới hạn");
+    }
+
+    [Fact]
+    public async Task Picture_is_taken_only_for_a_stopped_run_and_a_resend_returns_the_same_picture()
+    {
+        var farm = await Farm.CreateAsync("shot", homed: true);
+        await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
+        await farm.Admin.StartNextAsync(farm.RailId);
+        var run = (await farm.Db.RailCaptureRuns.SingleAsync()).Id;
+
+        await farm.Device.Awaiting(d => d.PrepareImageAsync(farm.DeviceCode, farm.Boxes[0], run))
+            .Should().ThrowAsync<AppException>();
+        await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "stopped", farm.Boxes[0]);
+        var ticket = await farm.Device.PrepareImageAsync(farm.DeviceCode, farm.Boxes[0], run);
+        ticket.ExistingMediaId.Should().BeNull();
+        ticket.DeviceId.Should().Be(farm.ControllerId);
+
+        var media = await farm.AddMedia(farm.Boxes[0]);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "image", farm.Boxes[0], media, run));
+        (await farm.Device.PrepareImageAsync(farm.DeviceCode, farm.Boxes[0], run)).ExistingMediaId.Should().Be(media);
+        // gửi lại tin báo cũ không lỗi
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "image", farm.Boxes[0], media, run));
+    }
+
+    [Fact]
+    public async Task A_late_picture_closes_the_gap_and_completes_the_request()
+    {
+        var farm = await Farm.CreateAsync("late", homed: true);
+        var request = await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
+        await farm.Admin.StartNextAsync(farm.RailId);
+        var run = (await farm.Db.RailCaptureRuns.SingleAsync()).Id;
+        await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "stopped", farm.Boxes[0]);
+        await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "lost", farm.Boxes[0]);
+        (await farm.Manager.GetCaptureAsync(request)).Status.Should().Be("failed");
+
+        (await farm.Device.PrepareImageAsync(farm.DeviceCode, farm.Boxes[0], run)).ExistingMediaId.Should().BeNull();
+        var media = await farm.AddMedia(farm.Boxes[0]);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "image", farm.Boxes[0], media, run));
+
+        var view = await farm.Manager.GetCaptureAsync(request);
+        view.Status.Should().Be("done");
+        view.MediaAssetId.Should().Be(media);
+        var saved = await farm.Db.RailCaptureRuns.SingleAsync();
+        saved.Phase.Should().Be("done");
+        saved.Gap.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task A_cancelled_run_does_not_take_a_picture()
+    {
+        var farm = await Farm.CreateAsync("nolate", homed: true);
+        await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
+        await farm.Admin.StartNextAsync(farm.RailId);
+        var run = (await farm.Db.RailCaptureRuns.SingleAsync()).Id;
+        await farm.Admin.CancelAsync(farm.RailId);
+
+        await farm.Device.Awaiting(d => d.PrepareImageAsync(farm.DeviceCode, farm.Boxes[0], run))
+            .Should().ThrowAsync<AppException>();
+    }
+
+    [Fact]
+    public async Task Retries_cells_layout_and_one_rail_per_box_are_enforced()
+    {
+        var farm = await Farm.CreateAsync("rules", boxes: 2);
+        await farm.Admin.Awaiting(d => d.SetCaptureAsync(farm.RailId, 40, 300, false, 3))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-75");
+        await farm.FarmAdmin.Awaiting(d => d.MoveSlotAsync(farm.RailId, farm.Boxes[0], 3, 0))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-87");
+        await farm.FarmAdmin.Awaiting(d => d.MoveSlotAsync(farm.RailId, farm.Boxes[0], 0, 2))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-87");
+        await farm.FarmAdmin.Awaiting(d => d.SetLayoutAsync(farm.RailId, 3, 1))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-87");
+
+        var device = new Device { DeviceCode = "RailCam-rules-2", FarmingAreaId = farm.AreaId, DeviceType = "esp32" };
+        farm.Db.Add(device);
+        await farm.Db.SaveChangesAsync();
+        var second = await farm.Admin.RegisterAsync(farm.AreaId, device.Id, "RAY-rules-2", null, null);
+        await farm.FarmAdmin.Awaiting(d => d.AssignSlotAsync(second, farm.Boxes[0], 0, 0))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-87");
+    }
+
+    [Fact]
+    public async Task Removing_a_box_cancels_its_waiting_request_but_not_while_it_is_being_captured()
+    {
+        var farm = await Farm.CreateAsync("remove", homed: true, boxes: 2);
+        await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
+        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[1]);
+
+        await farm.FarmAdmin.Awaiting(d => d.RemoveSlotAsync(farm.RailId, farm.Boxes[0]))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-78");
+        await farm.FarmAdmin.RemoveSlotAsync(farm.RailId, farm.Boxes[1]);
+
+        (await farm.Db.RailBoxSlots.CountAsync()).Should().Be(1);
+        (await farm.Db.RailCaptureRequests.SingleAsync(x => x.BoxId == farm.Boxes[1])).Status.Should().Be("cancelled");
+        var audit = await farm.Db.OperationLogs.Where(x => x.EntityId == farm.RailId).ToListAsync();
+        audit.Should().Contain(x => x.Details!.Contains($"box {farm.Boxes[1]}: cell=0,1") && x.Details.EndsWith("=> -"));
+    }
+
+    [Fact]
+    public async Task Audit_keeps_old_and_new_limits_and_stops()
+    {
+        var farm = await Farm.CreateAsync("audit");
+        await farm.Admin.SetLimitsAsync(farm.RailId, 900, 700);
+        await farm.Admin.ConfirmStopAsync(farm.RailId, farm.Boxes[0], 150.5m, 120);
+
+        var details = (await farm.Db.OperationLogs.Where(x => x.EntityId == farm.RailId).ToListAsync())
+            .Select(x => x.Details!).ToList();
+        details.Should().Contain(x => x.Contains("max=800x600") && x.Contains("max=900x700"));
+        details.Should().Contain(x => x.Contains("stop=100,100") && x.Contains("stop=150.5,120"));
+    }
+
+    [Fact]
+    public void Corners_fill_a_two_tier_three_column_rack()
+    {
+        var rig = new RailRig();
+        rig.SetLimits(RailRole.SystemAdmin, 900, 600);
+        var cells = new[] { (0, 0), (0, 2), (1, 0), (1, 1), (1, 2) };
+        var ids = cells.ToDictionary(x => x, _ => Guid.NewGuid());
+        foreach (var (tier, column) in cells)
+            rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = ids[(tier, column)], Tier = tier, Column = column });
+        rig.ConfirmStop(RailRole.SystemAdmin, ids[(0, 0)], 100, 400);
+        rig.ConfirmStop(RailRole.SystemAdmin, ids[(0, 2)], 500, 410);
+        rig.ConfirmStop(RailRole.SystemAdmin, ids[(1, 0)], 110, 100);
+
+        rig.FillFromCorners(RailRole.SystemAdmin, tiers: 2, columns: 3).Ok.Should().BeTrue();
+
+        var middle = rig.Slots.Single(x => x.BoxId == ids[(1, 1)]);
+        middle.StopX.Should().Be(310);
+        middle.StopZ.Should().Be(105);
+    }
+
+    [Fact]
+    public async Task History_filters_and_names_the_box()
+    {
+        var farm = await Farm.CreateAsync("hist", homed: true, boxes: 2);
+        foreach (var box in farm.Boxes)
+        {
+            await farm.Manager.RequestCaptureAsync(farm.RailId, box);
+            await farm.Admin.StartNextAsync(farm.RailId);
+            await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "stopped", box);
+            await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "image", box);
+        }
+
+        (await farm.Manager.RunsAsync(farm.RailId)).Should().HaveCount(2);
+        var one = await farm.Manager.RunsAsync(farm.RailId, filter: new RailRunFilter(BoxId: farm.Boxes[1]));
+        one.Should().ContainSingle().Which.BoxCode.Should().Be("hist-1");
+        (await farm.Manager.RunsAsync(farm.RailId, filter: new RailRunFilter(Phase: "gap"))).Should().BeEmpty();
+        (await farm.Manager.RunsAsync(farm.RailId, filter: new RailRunFilter(To: DateTime.UtcNow.AddDays(-1))))
+            .Should().BeEmpty();
+        (await farm.Manager.RunsAsync(farm.RailId, filter: new RailRunFilter(Take: 1))).Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task Only_an_unused_rail_can_be_deleted()
+    {
+        var farm = await Farm.CreateAsync("del", homed: true);
+        await farm.Manager.Awaiting(d => d.DeleteRailAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await farm.Admin.DeleteRailAsync(farm.RailId);
+        (await farm.Db.CameraRails.CountAsync()).Should().Be(0);
+        (await farm.Db.RailBoxSlots.CountAsync()).Should().Be(0);
+
+        var used = await Farm.CreateAsync("used", homed: true);
+        await used.Manager.RequestCaptureAsync(used.RailId, used.Boxes[0]);
+        await used.Admin.StartNextAsync(used.RailId);
+        await used.Admin.CancelAsync(used.RailId);
+        await used.Admin.Awaiting(d => d.DeleteRailAsync(used.RailId))
+            .Should().ThrowAsync<AppException>().Where(x => x.StatusCode == 409);
+    }
+
+    private sealed record Farm(
+        AppDbContext Db, Guid AreaId, Guid ControllerId, string DeviceCode, Guid RailId,
+        Guid AdminId, Guid FarmAdminId, Guid ManagerId, IReadOnlyList<Guid> Boxes)
+    {
+        public RailDesk Admin => Desk(AdminId);
+        public RailDesk FarmAdmin => Desk(FarmAdminId);
+        public RailDesk Manager => Desk(ManagerId);
+        /// <summary>Đường gọi của kiosk: không có người dùng đăng nhập.</summary>
+        public RailDesk Device => new(new UnitOfWork(Db));
+
+        public Task<CameraRail> Rail() => Db.CameraRails.SingleAsync(x => x.Id == RailId);
+
+        public async Task<Guid> AddMedia(Guid boxId)
+        {
+            var media = new MediaAsset { Category = "image", BoxId = boxId, FileName = "a.jpg", StorageKey = Guid.NewGuid().ToString() };
+            Db.Add(media);
+            await Db.SaveChangesAsync();
+            return media.Id;
+        }
+
+        private RailDesk Desk(Guid userId) => new(new UnitOfWork(Db), new FixedUser(userId));
+
+        public static async Task<Farm> CreateAsync(string mark, bool homed = false, int boxes = 1)
+        {
+            var db = new AppDbContext(
+                new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+            var area = new FarmingArea { Code = "AREA-" + mark, Name = mark };
+            var row = new FarmingRow { FarmingAreaId = area.Id, Code = "DAY-" + mark, Name = mark };
+            var device = new Device { DeviceCode = "RailCam-" + mark, FarmingAreaId = area.Id, DeviceType = "esp32" };
+            var admin = Person(UserRole.SystemAdministrator, "qtht-" + mark);
+            var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt-" + mark);
+            area.Administrators.Add(farmAdmin);
+            var manager = Person(UserRole.FarmManager, "qlt-" + mark);
+            var boxRows = Enumerable.Range(0, boxes)
+                .Select(i => new Box { FarmingRowId = row.Id, Code = mark + "-" + i }).ToList();
+            db.AddRange(area, row, device, admin, farmAdmin, manager);
+            db.AddRange(boxRows);
+            db.FarmManagerAssignments.Add(new FarmManagerAssignment
+            {
+                ManagerUserId = manager.Id,
+                FarmingAreaId = area.Id,
+                AssignedByUserId = farmAdmin.Id
+            });
+            await db.SaveChangesAsync();
+
+            var farm = new Farm(db, area.Id, device.Id, device.DeviceCode, Guid.Empty,
+                admin.Id, farmAdmin.Id, manager.Id, boxRows.Select(x => x.Id).ToList());
+            var railId = await farm.Admin.RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
+            farm = farm with { RailId = railId };
+            await farm.Admin.SetLimitsAsync(railId, 800, 600);
+            for (var i = 0; i < boxRows.Count; i++)
+            {
+                await farm.FarmAdmin.AssignSlotAsync(railId, boxRows[i].Id, 0, i);
+                await farm.Admin.ConfirmStopAsync(railId, boxRows[i].Id, 100 + i * 40, 100);
+            }
+            if (homed)
+            {
+                var rail = await farm.Rail();
+                rail.IsHomed = true;
+                rail.LastHomedAt = DateTime.UtcNow;
+                await db.SaveChangesAsync();
+            }
+            return farm;
+        }
+
+        private static AppUser Person(UserRole role, string name) => new()
+        {
+            Username = name,
+            Email = name + "@trang.local",
+            PasswordHash = "x",
+            FullName = name,
+            Role = role,
+            IsActive = true
+        };
+    }
+
+    private sealed class FixedUser(Guid userId) : ICurrentUserService
+    {
+        public Guid UserId => userId;
+        public bool IsAuthenticated => true;
+    }
+}

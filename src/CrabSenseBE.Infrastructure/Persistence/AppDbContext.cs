@@ -1212,6 +1212,10 @@ public class AppDbContext : DbContext
             entity.Property(x => x.JogAxis).HasMaxLength(1);
             entity.Property(x => x.ScheduleRound).HasMaxLength(80);
             entity.Property(x => x.JogDistanceMm).HasPrecision(8, 2);
+            // 2026-11-29 20:30 (+07): vị trí khung và camera gắn trên khung.
+            entity.Property(x => x.PositionXmm).HasPrecision(8, 2);
+            entity.Property(x => x.PositionZmm).HasPrecision(8, 2);
+            entity.HasOne<Device>().WithMany().HasForeignKey(x => x.CameraDeviceId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<FarmingArea>().WithMany().HasForeignKey(x => x.FarmingAreaId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<FarmingRow>().WithMany().HasForeignKey(x => x.FarmingRowId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<Device>().WithMany().HasForeignKey(x => x.ControllerDeviceId).OnDelete(DeleteBehavior.Restrict);
@@ -1245,6 +1249,7 @@ public class AppDbContext : DbContext
         {
             entity.Property(x => x.Kind).HasMaxLength(20);
             entity.Property(x => x.Phase).HasMaxLength(20);
+            entity.Property(x => x.Reason).HasMaxLength(200);
             entity.HasIndex(x => new { x.CameraRailId, x.FinishedAt });
             entity.HasOne<CameraRail>().WithMany().HasForeignKey(x => x.CameraRailId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<Box>().WithMany().HasForeignKey(x => x.BoxId).OnDelete(DeleteBehavior.Restrict);

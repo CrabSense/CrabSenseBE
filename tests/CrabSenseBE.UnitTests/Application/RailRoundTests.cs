@@ -111,6 +111,7 @@ public class RailRoundTests
         await desk.MarkStoppedAsync(rig.RailId);
         await desk.AcceptImageAsync(rig.RailId, rig.Boxes[1]);
         await desk.HomeAsync(rig.RailId);
+        await desk.MarkHomedAsync(rig.RailId);
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 4));
         (await rig.Db.CameraRails.SingleAsync()).CurrentBoxId.Should().Be(rig.Boxes[0]);
     }
@@ -127,6 +128,7 @@ public class RailRoundTests
         await Desk(rig, rig.ManagerId).RequestCaptureAsync(rig.RailId, rig.Boxes[0]);
         await Desk(rig, rig.AdminId).StartNextAsync(rig.RailId);
         await Desk(rig, rig.AdminId).HomeAsync(rig.RailId);
+        await Desk(rig, rig.AdminId).MarkHomedAsync(rig.RailId);
         (await rig.Db.RailCaptureRequests.OrderBy(x => x.RequestedAt).LastAsync()).Status.Should().Be("cancelled");
         (await rig.Db.CameraRails.SingleAsync()).LastHomedAt.Should().NotBeNull();
     }
@@ -407,6 +409,15 @@ public class RailRoundTests
         (await rig.Db.RailCaptureRuns.SingleAsync(x => x.Phase == "gap")).BoxId.Should().Be(rig.Boxes[1]);
     }
 
+    // 2026-11-29 20:30 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
+    private static async Task PutHome(AppDbContext db)
+    {
+        var rail = await db.CameraRails.SingleAsync(x => !x.IsHomed);
+        rail.IsHomed = true;
+        rail.LastHomedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+    }
+
     private static async Task PlaceHome(ReadyRig rig, DateTime at)
     {
         (await rig.Db.CameraRails.SingleAsync()).LastHomedAt = at;
@@ -468,7 +479,7 @@ public class RailRoundTests
         for (var i = 0; i < boxRows.Count; i++)
             await desk.ConfirmStopAsync(railId, boxRows[i].Id, 100 + i * 40, 100);
         if (home)
-            await desk.HomeAsync(railId);
+            await PutHome(db);
         await desk.ResumeAsync(railId);
         return new ReadyRig(db, database, admin.Id, manager.Id, railId, device.DeviceCode, boxRows.Select(x => x.Id).ToList());
     }

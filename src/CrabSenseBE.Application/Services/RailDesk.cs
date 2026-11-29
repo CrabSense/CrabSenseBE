@@ -3,6 +3,7 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -23,7 +24,20 @@ public sealed record RailStatus(
     int SettleMs,
     bool UseIrLamp,
     bool Gap,
-    int CaptureRetries);
+    int CaptureRetries,
+    // 2026-11-29 20:30 (+07): thêm liên kết, vị trí và tình trạng kết nối của bộ điều khiển.
+    Guid FarmingAreaId,
+    Guid? FarmingRowId,
+    Guid ControllerDeviceId,
+    Guid? KioskId,
+    Guid? CameraDeviceId,
+    string? CurrentPhase,
+    Guid? CurrentRunId,
+    decimal? PositionX,
+    decimal? PositionZ,
+    DateTime? LastHomedAt,
+    DateTime? LastSeenAt,
+    bool Online);
 
 public sealed record RailJob(
     Guid RailId,
@@ -33,7 +47,46 @@ public sealed record RailJob(
     decimal? Z,
     string? Phase,
     string? Axis,
-    decimal? Distance);
+    decimal? Distance,
+    // 2026-11-29 20:30 (+07): CrabSenseKiosk dùng RunId để không chạy trùng, và các thông số để chụp.
+    Guid? RunId,
+    int Attempts,
+    int Retries,
+    int SpeedMmPerSec,
+    int SettleMs,
+    bool UseIrLamp,
+    decimal MaxX,
+    decimal MaxZ,
+    string? CameraSnapshotUrl,
+    string? CameraStreamUrl,
+    string? BoxCode,
+    bool Homed);
+
+// 2026-11-29 20:30 (+07): một tin báo từ trại. RunId giúp bỏ tin báo của lượt cũ.
+public sealed record RailReport(
+    string DeviceCode,
+    string Event,
+    Guid? BoxId = null,
+    Guid? MediaAssetId = null,
+    Guid? RunId = null,
+    decimal? X = null,
+    decimal? Z = null,
+    string? Reason = null);
+
+/// <summary>Thông tin cần để lưu ảnh từ trại. ExistingMediaId khác null nghĩa là ảnh đã nhận rồi.</summary>
+public sealed record RailUploadTicket(
+    Guid RailId,
+    Guid RunId,
+    Guid DeviceId,
+    Guid? CrabId,
+    Guid? ExistingMediaId);
+
+public sealed record RailRunFilter(
+    Guid? BoxId = null,
+    string? Phase = null,
+    DateTime? From = null,
+    DateTime? To = null,
+    int? Take = null);
 
 public sealed record RailRunView(
     Guid Id,
@@ -44,7 +97,9 @@ public sealed record RailRunView(
     bool Gap,
     DateTime StartedAt,
     DateTime? FinishedAt,
-    Guid? MediaAssetId);
+    Guid? MediaAssetId,
+    string? BoxCode,
+    string? Reason);
 
 public sealed record RailScheduleView(
     Guid Id,
@@ -88,6 +143,12 @@ public sealed record RailSlotView(
 /// </summary>
 public sealed class RailDesk
 {
+    /// <summary>Kiosk hỏi việc đều đặn. Quá số giây này không hỏi thì coi là mất kết nối.</summary>
+    public const int OnlineSeconds = 30;
+    private const int HeartbeatSeconds = 10;
+    private const int DefaultRunTake = 200;
+    private const int MaxRunTake = 500;
+
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
     /// <summary>Chỉ dùng trong kiểm thử, chèn việc giữa lúc nạp và lúc ghi.</summary>
@@ -105,38 +166,16 @@ public sealed class RailDesk
         string code,
         Guid? rowId,
         Guid? kioskId,
+        Guid? cameraId = null,
         CancellationToken ct = default)
     {
         var actor = await RequireAsync(ct);
         if (actor.Role != UserRole.SystemAdministrator)
             throw AppException.Forbidden("BR-73");
         code = code.Trim();
-        if (code.Length is 0 or > 40)
-            throw AppException.BadRequest("Mã khung ray tối đa 40 ký tự.");
-        if (await _uow.CameraRails.AnyAsync(x => x.Code == code, ct))
-            throw AppException.Conflict("Mã khung ray đã có.");
         _ = await _uow.FarmingAreas.GetByIdAsync(areaId, ct)
             ?? throw AppException.NotFound("FarmingArea");
-        var device = await _uow.Devices.GetByIdAsync(controllerId, ct)
-            ?? throw AppException.NotFound("Device");
-        if (device.FarmingAreaId != areaId)
-            throw AppException.BadRequest("Bộ điều khiển không thuộc khu này.");
-        if (await _uow.CameraRails.AnyAsync(x => x.ControllerDeviceId == controllerId, ct))
-            throw AppException.Conflict("Bộ điều khiển đã gắn khung ray khác.");
-        if (rowId is Guid row)
-        {
-            var farmingRow = await _uow.FarmingRows.GetByIdAsync(row, ct)
-                ?? throw AppException.NotFound("FarmingRow");
-            if (farmingRow.FarmingAreaId != areaId)
-                throw AppException.BadRequest("Dãy không thuộc khu này.");
-        }
-        if (kioskId is Guid kiosk)
-        {
-            var farmKiosk = await _uow.FarmKiosks.GetByIdAsync(kiosk, ct)
-                ?? throw AppException.NotFound("FarmKiosk");
-            if (farmKiosk.FarmingAreaId != areaId)
-                throw AppException.BadRequest("Kiosk không thuộc khu này.");
-        }
+        await CheckLinksAsync(null, areaId, controllerId, code, rowId, kioskId, cameraId, ct);
 
         var rail = new CameraRail
         {
@@ -144,6 +183,7 @@ public sealed class RailDesk
             FarmingRowId = rowId,
             ControllerDeviceId = controllerId,
             KioskId = kioskId,
+            CameraDeviceId = cameraId,
             Code = code
         };
         await _uow.CameraRails.AddAsync(rail, ct);
@@ -152,13 +192,119 @@ public sealed class RailDesk
         return rail.Id;
     }
 
+    // 2026-11-29 20:30 (+07): sửa liên kết của khung. Đổi bộ điều khiển thì phải về gốc lại.
+    public async Task UpdateRailAsync(
+        Guid railId,
+        Guid controllerId,
+        string code,
+        Guid? rowId,
+        Guid? kioskId,
+        Guid? cameraId,
+        CancellationToken ct = default)
+    {
+        var actor = await RequireAsync(ct);
+        if (actor.Role != UserRole.SystemAdministrator)
+            throw AppException.Forbidden("BR-73");
+        var rail = await LoadRailAsync(railId, ct);
+        code = code.Trim();
+        await CheckLinksAsync(rail.Id, rail.FarmingAreaId, controllerId, code, rowId, kioskId, cameraId, ct);
+        var controllerChanged = rail.ControllerDeviceId != controllerId;
+        if (controllerChanged && rail.CurrentKind is not null)
+            throw AppException.BadRequest("BR-78");
+        var before = Links(rail);
+        rail.Code = code;
+        rail.ControllerDeviceId = controllerId;
+        rail.FarmingRowId = rowId;
+        rail.KioskId = kioskId;
+        rail.CameraDeviceId = cameraId;
+        if (controllerChanged)
+        {
+            rail.IsHomed = false;
+            rail.PositionXmm = null;
+            rail.PositionZmm = null;
+        }
+        _uow.CameraRails.Update(rail);
+        await AuditAsync(actor.Id, rail.Id, "BR-73", before + " => " + Links(rail), ct);
+        await _uow.SaveChangesAsync(ct);
+    }
+
+    // 2026-11-29 20:30 (+07): chỉ xóa khung chưa có lịch sử chụp, ví dụ đăng ký nhầm.
+    public async Task DeleteRailAsync(Guid railId, CancellationToken ct = default)
+    {
+        var actor = await RequireAsync(ct);
+        if (actor.Role != UserRole.SystemAdministrator)
+            throw AppException.Forbidden("BR-73");
+        var rail = await LoadRailAsync(railId, ct);
+        if (rail.CurrentKind is not null)
+            throw AppException.BadRequest("BR-78");
+        if (await _uow.RailCaptureRuns.AnyAsync(x => x.CameraRailId == railId, ct))
+            throw AppException.Conflict("Khung ray đã có lịch sử chụp, không xóa được.");
+        foreach (var row in await _uow.RailBoxSlots.FindAsync(x => x.CameraRailId == railId, ct))
+            _uow.RailBoxSlots.Remove(row);
+        foreach (var row in await _uow.RailCaptureRequests.FindAsync(x => x.CameraRailId == railId, ct))
+            _uow.RailCaptureRequests.Remove(row);
+        foreach (var row in await _uow.RailCaptureSchedules.FindAsync(x => x.CameraRailId == railId, ct))
+            _uow.RailCaptureSchedules.Remove(row);
+        await AuditAsync(actor.Id, rail.Id, "delete", Links(rail) + " => deleted", ct);
+        _uow.CameraRails.Remove(rail);
+        await _uow.SaveChangesAsync(ct);
+    }
+
+    private async Task CheckLinksAsync(
+        Guid? railId,
+        Guid areaId,
+        Guid controllerId,
+        string code,
+        Guid? rowId,
+        Guid? kioskId,
+        Guid? cameraId,
+        CancellationToken ct)
+    {
+        if (code.Length is 0 or > 40)
+            throw AppException.BadRequest("Mã khung ray tối đa 40 ký tự.");
+        if (await _uow.CameraRails.AnyAsync(x => x.Code == code && x.Id != railId, ct))
+            throw AppException.Conflict("Mã khung ray đã có.");
+        var device = await _uow.Devices.GetByIdAsync(controllerId, ct)
+            ?? throw AppException.NotFound("Device");
+        if (device.FarmingAreaId != areaId)
+            throw AppException.BadRequest("Bộ điều khiển không thuộc khu này.");
+        if (await _uow.CameraRails.AnyAsync(x => x.ControllerDeviceId == controllerId && x.Id != railId, ct))
+            throw AppException.Conflict("Bộ điều khiển đã gắn khung ray khác.");
+        if (rowId is Guid row)
+        {
+            var farmingRow = await _uow.FarmingRows.GetByIdAsync(row, ct)
+                ?? throw AppException.NotFound("FarmingRow");
+            if (farmingRow.FarmingAreaId != areaId)
+                throw AppException.BadRequest("Dãy không thuộc khu này.");
+            if (await _uow.CameraRails.AnyAsync(x => x.FarmingRowId == row && x.Id != railId, ct))
+                throw AppException.Conflict("Dãy đã có khung ray khác.");
+        }
+        if (kioskId is Guid kiosk)
+        {
+            var farmKiosk = await _uow.FarmKiosks.GetByIdAsync(kiosk, ct)
+                ?? throw AppException.NotFound("FarmKiosk");
+            if (farmKiosk.FarmingAreaId != areaId)
+                throw AppException.BadRequest("Kiosk không thuộc khu này.");
+        }
+        if (cameraId is Guid camera)
+        {
+            var cameraDevice = await _uow.Devices.GetByIdAsync(camera, ct)
+                ?? throw AppException.NotFound("Device");
+            if (cameraDevice.FarmingAreaId != areaId)
+                throw AppException.BadRequest("Camera không thuộc khu này.");
+        }
+    }
+
+    private static string Links(CameraRail rail)
+        => $"code={rail.Code};controller={rail.ControllerDeviceId};row={rail.FarmingRowId};kiosk={rail.KioskId};camera={rail.CameraDeviceId}";
+
     public async Task<RailStatus> StatusAsync(Guid railId, CancellationToken ct = default)
     {
         var rail = await LoadRailAsync(railId, ct);
         await RequireViewAsync(rail.FarmingAreaId, ct);
         var waiting = await _uow.RailCaptureRequests.CountAsync(
             x => x.CameraRailId == railId && x.Status == "waiting", ct);
-        return MapStatus(rail, waiting);
+        return await MapStatusAsync(rail, waiting, ct);
     }
 
     public Task SetLimitsAsync(Guid railId, decimal maxX, decimal maxZ, CancellationToken ct = default)
@@ -169,27 +315,46 @@ public sealed class RailDesk
     {
         var rail = await LoadRailAsync(railId, ct);
         await SameAreaBoxAsync(rail, boxId, ct);
+        // 2026-11-29 20:30 (+07): ô phải nằm trong giá, và một hộp không nằm trên hai khung (BR-87).
+        var elsewhere = await _uow.RailBoxSlots.AnyAsync(x => x.BoxId == boxId && x.CameraRailId != railId, ct);
         await ChangeAsync(railId, platform: false, manage: true,
-            (rig, role) => rig.AssignSlot(role, new RailSlot
-            {
-                BoxId = boxId,
-                Tier = tier,
-                Column = column
-            }), ct);
+            (rig, role) => elsewhere || !InsideLayout(rail, tier, column)
+                ? new RailDecision(false, "BR-87")
+                : rig.AssignSlot(role, new RailSlot
+                {
+                    BoxId = boxId,
+                    Tier = tier,
+                    Column = column
+                }), ct);
     }
+
+    public Task RemoveSlotAsync(Guid railId, Guid boxId, CancellationToken ct = default)
+        => ChangeAsync(railId, platform: false, manage: true,
+            (rig, role) => rig.RemoveSlot(role, boxId), ct);
+
+    private static bool InsideLayout(CameraRail rail, int tier, int column)
+        => tier >= 0 && tier < rail.TierCount && column >= 0 && column < rail.ColumnCount;
 
     public Task ConfirmStopAsync(Guid railId, Guid boxId, decimal x, decimal z, CancellationToken ct = default)
         => ChangeAsync(railId, platform: true, manage: false,
             (rig, role) => rig.ConfirmStop(role, boxId, x, z), ct);
 
+    // 2026-11-29 20:30 (+07): tạo việc về gốc cho mạch. Mạch báo "homed" thì mới tính là đã về gốc.
     public Task HomeAsync(Guid railId, CancellationToken ct = default)
-        => ChangeAsync(railId, platform: true, manage: false, (rig, role) =>
-        {
-            if (role != RailRole.SystemAdmin)
-                return new RailDecision(false, "BR-73");
-            rig.Home();
-            return new RailDecision(true, "BR-73");
-        }, ct, rail => rail.LastHomedAt = DateTime.UtcNow);
+        => ChangeAsync(railId, platform: true, manage: false,
+            (rig, role) => rig.RequestHome(role), ct);
+
+    /// <summary>Quản trị hệ thống xác nhận khung đã về gốc khi không có tin báo từ mạch.</summary>
+    public Task MarkHomedAsync(Guid railId, CancellationToken ct = default)
+        => ChangeAsync(railId, platform: true, manage: false,
+            (rig, _) => rig.FinishHome(), ct, StampHomed);
+
+    private static void StampHomed(CameraRail rail)
+    {
+        rail.LastHomedAt = DateTime.UtcNow;
+        rail.PositionXmm = 0;
+        rail.PositionZmm = 0;
+    }
 
     // 2026-11-29 19:48 (+07): trả mã yêu cầu để màn hình theo dõi. Hộp đang có yêu cầu chờ
     // thì trả lại mã của yêu cầu đó.
@@ -219,7 +384,7 @@ public sealed class RailDesk
         {
             var waiting = await _uow.RailCaptureRequests.CountAsync(
                 x => x.CameraRailId == rail.Id && x.Status == "waiting", ct);
-            visible.Add(MapStatus(rail, waiting));
+            visible.Add(await MapStatusAsync(rail, waiting, ct));
         }
         return visible;
     }
@@ -246,9 +411,14 @@ public sealed class RailDesk
             .ToList();
     }
 
-    public Task MoveSlotAsync(Guid railId, Guid boxId, int tier, int column, CancellationToken ct = default)
-        => ChangeAsync(railId, platform: false, manage: true,
-            (rig, role) => rig.MoveSlot(role, boxId, tier, column), ct);
+    public async Task MoveSlotAsync(Guid railId, Guid boxId, int tier, int column, CancellationToken ct = default)
+    {
+        var rail = await LoadRailAsync(railId, ct);
+        await ChangeAsync(railId, platform: false, manage: true,
+            (rig, role) => !InsideLayout(rail, tier, column)
+                ? new RailDecision(false, "BR-87")
+                : rig.MoveSlot(role, boxId, tier, column), ct);
+    }
 
     public Task SetEnabledAsync(Guid railId, Guid boxId, bool enabled, CancellationToken ct = default)
         => ChangeAsync(railId, platform: false, manage: true,
@@ -260,6 +430,9 @@ public sealed class RailDesk
             {
                 if (tiers is < 1 or > 6 || columns is < 1 or > 8)
                     return new RailDecision(false, "BR-75");
+                // 2026-11-29 20:30 (+07): không thu nhỏ giá khi còn hộp nằm ngoài kích thước mới.
+                if (rig.Slots.Any(x => x.Tier >= tiers || x.Column >= columns))
+                    return new RailDecision(false, "BR-87");
                 return rig.NoteLayout(role);
             },
             ct,
@@ -274,7 +447,8 @@ public sealed class RailDesk
         var actor = await RequireAsync(ct);
         if (actor.Role != UserRole.SystemAdministrator)
             throw AppException.Forbidden("BR-73");
-        if (speed is < 1 or > 200 || settle is < 0 or > 5000 || retries is < 0 or > 5)
+        // 2026-11-29 20:30 (+07): BR-84 cho thử lại tối đa 2 lần.
+        if (speed is < 1 or > 200 || settle is < 0 or > 5000 || retries is < 0 or > RailRig.MaxRetries)
             throw AppException.BadRequest("BR-75");
         var rail = await LoadRailAsync(railId, ct);
         var before = $"{rail.SpeedMmPerSec},{rail.SettleMs},{rail.UseIrLamp},{rail.CaptureRetries}";
@@ -313,9 +487,12 @@ public sealed class RailDesk
         => ChangeAsync(railId, platform: true, manage: false,
             (rig, role) => rig.Cancel(role), ct);
 
-    public Task InterpolateAsync(Guid railId, CancellationToken ct = default)
-        => ChangeAsync(railId, platform: true, manage: false,
-            (rig, role) => rig.FillFromCorners(role), ct);
+    public async Task InterpolateAsync(Guid railId, CancellationToken ct = default)
+    {
+        var rail = await LoadRailAsync(railId, ct);
+        await ChangeAsync(railId, platform: true, manage: false,
+            (rig, role) => rig.FillFromCorners(role, rail.TierCount, rail.ColumnCount), ct);
+    }
 
     public async Task<RailStatus> StartNextAsync(Guid railId, CancellationToken ct = default)
     {
@@ -324,7 +501,7 @@ public sealed class RailDesk
             throw AppException.Forbidden("BR-73");
         var rail = await LoadRailAsync(railId, ct);
         var rig = await LoadRigAsync(rail, ct);
-        var before = Describe(rig);
+        var before = Describe(rail, rig);
         var gaps = new List<string>();
         var (decision, _) = await AdvanceAsync(rail, rig, DateTime.UtcNow, gaps, ct);
         if (!decision.Ok && decision.Code is not ("BR-90" or "BR-74" or "BR-78"))
@@ -332,12 +509,12 @@ public sealed class RailDesk
         await SaveRigAsync(rail, rig, ct);
         await SyncRunAsync(rail, rig, decision.Code, null, gaps, ct);
         await RaiseGapAlertAsync(rail, gaps, ct);
-        await AuditAsync(actor.Id, rail.Id, decision.Code, before + " => " + Describe(rig), ct);
+        await AuditAsync(actor.Id, rail.Id, decision.Code, before + " => " + Describe(rail, rig), ct);
         await _uow.SaveChangesAsync(ct);
         if (!decision.Ok && decision.Code != "BR-90")
             throw AppException.BadRequest(decision.Code);
         var waiting = rig.Waiting.Count(x => x.Status == "waiting");
-        return MapStatus(rail, waiting);
+        return await MapStatusAsync(rail, waiting, ct);
     }
 
     public Task MarkStoppedAsync(Guid railId, CancellationToken ct = default)
@@ -467,15 +644,49 @@ public sealed class RailDesk
         await _uow.SaveChangesAsync(ct);
     }
 
-    public async Task<IReadOnlyList<RailRunView>> RunsAsync(Guid railId, CancellationToken ct = default)
+    // 2026-11-29 20:30 (+07): lịch sử lọc theo hộp, kết quả, khoảng thời gian; kèm mã hộp và lý do.
+    public async Task<IReadOnlyList<RailRunView>> RunsAsync(
+        Guid railId, CancellationToken ct = default, RailRunFilter? filter = null)
     {
         var rail = await LoadRailAsync(railId, ct);
         await RequireViewAsync(rail.FarmingAreaId, ct);
-        var rows = await _uow.RailCaptureRuns.FindAsync(x => x.CameraRailId == railId, ct);
-        return rows.OrderByDescending(x => x.StartedAt)
-            .Select(x => new RailRunView(x.Id, x.BoxId, x.Kind, x.Phase, x.Attempts, x.Gap, x.StartedAt, x.FinishedAt, x.MediaAssetId))
+        filter ??= new RailRunFilter();
+        var query = _uow.RailCaptureRuns.Query().Where(x => x.CameraRailId == railId);
+        if (filter.BoxId is Guid box)
+            query = query.Where(x => x.BoxId == box);
+        if (!string.IsNullOrWhiteSpace(filter.Phase))
+        {
+            var phase = filter.Phase.Trim().ToLowerInvariant();
+            query = query.Where(x => x.Phase == phase);
+        }
+        if (filter.From is DateTime from)
+        {
+            var fromUtc = AsUtc(from);
+            query = query.Where(x => x.StartedAt >= fromUtc);
+        }
+        if (filter.To is DateTime to)
+        {
+            var toUtc = AsUtc(to);
+            query = query.Where(x => x.StartedAt <= toUtc);
+        }
+        var take = Math.Clamp(filter.Take ?? DefaultRunTake, 1, MaxRunTake);
+        var rows = await query.OrderByDescending(x => x.StartedAt).Take(take).ToListAsync(ct);
+        var boxIds = rows.Where(x => x.BoxId != null).Select(x => x.BoxId!.Value).Distinct().ToList();
+        var codes = (await _uow.Boxes.FindAsync(x => boxIds.Contains(x.Id), ct))
+            .ToDictionary(x => x.Id, x => x.Code);
+        return rows.Select(x => new RailRunView(
+                x.Id, x.BoxId, x.Kind, x.Phase, x.Attempts, x.Gap, x.StartedAt, x.FinishedAt, x.MediaAssetId,
+                x.BoxId is Guid id ? codes.GetValueOrDefault(id) : null, x.Reason))
             .ToList();
     }
+
+    // Giờ không ghi múi được hiểu là giờ tại trại.
+    private static DateTime AsUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => ToUtc(value)
+    };
 
     public async Task<RailJob?> JobForDeviceAsync(string deviceCode, CancellationToken ct = default)
     {
@@ -485,61 +696,195 @@ public sealed class RailDesk
         if (device is null)
             return null;
         var rail = await _uow.CameraRails.FirstOrDefaultAsync(x => x.ControllerDeviceId == device.Id, ct);
-        if (rail?.CurrentKind is null)
+        if (rail is null)
             return null;
-        if (rail.CurrentPhase is null or "moving")
+        // 2026-11-29 20:30 (+07): mỗi lần kiosk hỏi việc là một dấu hiệu khung còn kết nối.
+        var heartbeat = Seen(device);
+        var lease = rail.CurrentKind is not null && rail.CurrentPhase is null or "moving";
+        if (lease)
         {
             rail.CurrentPhase = "received";
             _uow.CameraRails.Update(rail);
-            await _uow.SaveChangesAsync(ct);
         }
+        if (heartbeat || lease)
+            await _uow.SaveChangesAsync(ct);
+        if (rail.CurrentKind is null)
+            return null;
         decimal? x = null;
         decimal? z = null;
+        string? boxCode = null;
         if (rail.CurrentBoxId is Guid boxId)
         {
             var slot = await _uow.RailBoxSlots.FirstOrDefaultAsync(
                 s => s.CameraRailId == rail.Id && s.BoxId == boxId, ct);
             x = slot?.StopXmm;
             z = slot?.StopZmm;
+            boxCode = (await _uow.Boxes.GetByIdAsync(boxId, ct))?.Code;
         }
+        var run = await OpenRunAsync(rail.Id, ct);
+        var camera = rail.CameraDeviceId is Guid cameraId
+            ? await _uow.Devices.GetByIdAsync(cameraId, ct)
+            : null;
         return new RailJob(
             rail.Id, rail.CurrentKind, rail.CurrentBoxId, x, z, rail.CurrentPhase,
             rail.CurrentKind == "manual" ? rail.JogAxis : null,
-            rail.CurrentKind == "manual" ? rail.JogDistanceMm : null);
+            rail.CurrentKind == "manual" ? rail.JogDistanceMm : null,
+            run?.Id, rail.CurrentAttempts, Math.Clamp(rail.CaptureRetries, 0, RailRig.MaxRetries),
+            rail.SpeedMmPerSec, rail.SettleMs, rail.UseIrLamp, rail.MaxXmm, rail.MaxZmm,
+            camera?.SnapshotUrl, camera?.StreamUrl, boxCode, rail.IsHomed);
     }
 
-    // 2026-11-29 19:48 (+07): sự kiện "image" nhận thêm mã ảnh để gắn vào lượt chụp.
-    // Sự kiện khác bỏ qua mã ảnh. Không gửi mã ảnh thì chạy như trước.
-    public async Task ReportFromDeviceAsync(
-        string deviceCode, string evt, Guid? boxId, Guid? mediaId = null, CancellationToken ct = default)
+    // Chỉ ghi lại mốc khi mốc cũ đã quá vài giây, để không ghi dữ liệu mỗi lần hỏi.
+    private static bool Seen(Device device)
     {
-        var code = deviceCode.Trim();
+        var now = DateTime.UtcNow;
+        if (device.LastSeenAt is DateTime seen && seen > now.AddSeconds(-HeartbeatSeconds))
+            return false;
+        device.LastSeenAt = now;
+        return true;
+    }
+
+    private async Task<RailCaptureRun?> OpenRunAsync(Guid railId, CancellationToken ct)
+        => (await _uow.RailCaptureRuns.FindAsync(x => x.CameraRailId == railId && x.FinishedAt == null, ct))
+            .FirstOrDefault(x => x.FinishedAt == null);
+
+    private async Task<(Device Device, CameraRail Rail)> ControllerAsync(string deviceCode, CancellationToken ct)
+    {
+        var code = (deviceCode ?? string.Empty).Trim();
         var device = await _uow.Devices.FirstOrDefaultAsync(
             d => d.DeviceCode.ToLower() == code.ToLower(), ct)
             ?? throw AppException.NotFound("Device");
         var rail = await _uow.CameraRails.FirstOrDefaultAsync(x => x.ControllerDeviceId == device.Id, ct)
             ?? throw AppException.NotFound("CameraRail");
-        var image = evt == "image" ? mediaId : null;
-        if (image is Guid media && boxId is Guid imageBox)
+        return (device, rail);
+    }
+
+    // 2026-11-29 19:48 (+07): sự kiện "image" nhận thêm mã ảnh để gắn vào lượt chụp.
+    // Sự kiện khác bỏ qua mã ảnh. Không gửi mã ảnh thì chạy như trước.
+    public Task ReportFromDeviceAsync(
+        string deviceCode, string evt, Guid? boxId, Guid? mediaId = null, CancellationToken ct = default)
+        => ReportAsync(new RailReport(deviceCode, evt, boxId, mediaId), ct);
+
+    // 2026-11-29 20:30 (+07): thêm "homed", "moved", "position"; kiểm đúng lượt, đúng hộp; lưu vị trí và lý do.
+    public async Task ReportAsync(RailReport report, CancellationToken ct = default)
+    {
+        var (device, rail) = await ControllerAsync(report.DeviceCode, ct);
+        var evt = (report.Event ?? string.Empty).Trim().ToLowerInvariant();
+        device.LastSeenAt = DateTime.UtcNow;
+        if (evt == "position")
+        {
+            StampPosition(rail, report);
+            _uow.CameraRails.Update(rail);
+            await _uow.SaveChangesAsync(ct);
+            return;
+        }
+        var image = evt == "image" ? report.MediaAssetId : null;
+        if (image is Guid late && report.RunId is Guid pastId
+            && await _uow.RailCaptureRuns.GetByIdAsync(pastId, ct) is { FinishedAt: not null } past
+            && past.CameraRailId == rail.Id)
+        {
+            await AttachLateImageAsync(past, report.BoxId, late, ct);
+            return;
+        }
+        // Lỗi chuyển động và mất liên lạc luôn được nhận, dù thuộc lượt nào.
+        if (report.RunId is Guid runId && evt is not ("fault" or "lost")
+            && (await OpenRunAsync(rail.Id, ct))?.Id != runId)
+            throw AppException.Conflict("BR-77");
+        if (report.BoxId is Guid reported && evt is "stopped" or "fail" && rail.CurrentBoxId != reported)
+            throw AppException.BadRequest("BR-77");
+        if (image is Guid media && report.BoxId is Guid imageBox)
             await CheckImageAsync(media, imageBox, ct);
         var rig = await LoadRigAsync(rail, ct);
         var decision = evt switch
         {
             "stopped" => rig.MarkStoppedAtBox(),
-            "image" when boxId is Guid id => rig.AcceptImage(id),
+            "image" when report.BoxId is Guid id => rig.AcceptImage(id),
             "fail" => rig.FailCapture(),
             "fault" => rig.MotionFault(),
             "lost" => rig.KioskLostServer(),
+            "homed" => rig.FinishHome(),
+            "moved" => rig.FinishManual(),
             _ => throw AppException.BadRequest("BR-77")
         };
         if (!decision.Ok && decision.Code is not ("BR-84" or "BR-85"))
             throw AppException.BadRequest(decision.Code);
+        if (decision.Code == "homed")
+            StampHomed(rail);
+        StampPosition(rail, report);
         await SaveRigAsync(rail, rig, ct);
         var gaps = new List<string>();
-        await SyncRunAsync(rail, rig, decision.Code, image, gaps, ct);
+        await SyncRunAsync(rail, rig, decision.Code, image, gaps, ct, reason: report.Reason);
         await RaiseGapAlertAsync(rail, gaps, ct);
         await RaiseLostAlertAsync(rail, decision.Code, ct);
         await _uow.SaveChangesAsync(ct);
+    }
+
+    private static void StampPosition(CameraRail rail, RailReport report)
+    {
+        // Cột lưu được tối đa 999999.99 mm.
+        if (report.X is >= -999999 and <= 999999 && report.Z is >= -999999 and <= 999999)
+        {
+            rail.PositionXmm = Math.Round(report.X.Value, 2);
+            rail.PositionZmm = Math.Round(report.Z.Value, 2);
+        }
+    }
+
+    // 2026-11-29 20:30 (+07): BR-86: mất liên lạc thì trại giữ ảnh và gửi bù. Ảnh bù gắn vào đúng lượt
+    // đã đóng vì thiếu ảnh. Lượt bị hủy thì không nhận.
+    private static bool AcceptsLateImage(string phase)
+        => phase is "gap" or "lost" or "unknown" or "fault";
+
+    private async Task AttachLateImageAsync(RailCaptureRun run, Guid? boxId, Guid mediaId, CancellationToken ct)
+    {
+        if (boxId is not Guid box || run.BoxId != box)
+            throw AppException.BadRequest("BR-77");
+        if (run.MediaAssetId == mediaId)
+            return;
+        if (run.MediaAssetId != null || !AcceptsLateImage(run.Phase))
+            throw AppException.Conflict("BR-77");
+        await CheckImageAsync(mediaId, box, ct);
+        run.MediaAssetId = mediaId;
+        run.Phase = "done";
+        run.Gap = false;
+        run.Reason = "Ảnh gửi bù sau khi lượt đã đóng.";
+        _uow.RailCaptureRuns.Update(run);
+        if (run.Kind == "immediate")
+        {
+            var asks = await _uow.RailCaptureRequests.FindAsync(
+                x => x.CameraRailId == run.CameraRailId && x.BoxId == box
+                    && x.RequestedAt <= run.StartedAt && (x.Status == "failed" || x.Status == "unknown"), ct);
+            var ask = asks.OrderByDescending(x => x.RequestedAt).FirstOrDefault();
+            if (ask != null)
+            {
+                ask.Status = "done";
+                _uow.RailCaptureRequests.Update(ask);
+            }
+        }
+        await _uow.SaveChangesAsync(ct);
+    }
+
+    // 2026-11-29 20:30 (+07): kiểm trước khi lưu ảnh: ảnh phải thuộc lượt đang dừng đúng hộp (BR-77)
+    // hoặc lượt đã đóng đang thiếu ảnh. Gửi lại ảnh đã nhận thì trả mã ảnh cũ.
+    public async Task<RailUploadTicket> PrepareImageAsync(
+        string deviceCode, Guid boxId, Guid? runId, CancellationToken ct = default)
+    {
+        var (_, rail) = await ControllerAsync(deviceCode, ct);
+        var run = runId is Guid wanted
+            ? await _uow.RailCaptureRuns.GetByIdAsync(wanted, ct)
+            : await OpenRunAsync(rail.Id, ct);
+        if (run is null || run.CameraRailId != rail.Id || run.BoxId != boxId)
+            throw AppException.BadRequest("BR-77");
+        if (run.MediaAssetId is null)
+        {
+            if (run.FinishedAt != null && !AcceptsLateImage(run.Phase))
+                throw AppException.Conflict("BR-77");
+            if (run.FinishedAt == null && (rail.CurrentPhase != "stopped" || rail.CurrentBoxId != boxId))
+                throw AppException.BadRequest("BR-77");
+        }
+        var crabs = (await _uow.Crabs.FindAsync(x => x.BoxId == boxId, ct)).Take(2).ToList();
+        return new RailUploadTicket(
+            rail.Id, run.Id, rail.CameraDeviceId ?? rail.ControllerDeviceId,
+            crabs.Count == 1 ? crabs[0].Id : null, run.MediaAssetId);
     }
 
     private async Task ChangeAsync(
@@ -564,7 +909,8 @@ public sealed class RailDesk
 
         var role = Map(actor.Role);
         var rig = await LoadRigAsync(rail, ct);
-        var before = Describe(rig);
+        var before = Describe(rail, rig);
+        var slotsBefore = SlotMarks(rig);
         var decision = act(rig, role);
         if (!decision.Ok && decision.Code != saveCodes)
             throw AppException.BadRequest(decision.Code);
@@ -574,7 +920,9 @@ public sealed class RailDesk
         await SyncRunAsync(rail, rig, decision.Code, mediaId, gaps, ct);
         await RaiseGapAlertAsync(rail, gaps, ct);
         await RaiseLostAlertAsync(rail, decision.Code, ct);
-        await AuditAsync(actor.Id, rail.Id, decision.Code, before + " => " + Describe(rig), ct);
+        await AuditAsync(
+            actor.Id, rail.Id, decision.Code,
+            before + " => " + Describe(rail, rig) + SlotChanges(slotsBefore, SlotMarks(rig)), ct);
         await _uow.SaveChangesAsync(ct);
     }
 
@@ -617,7 +965,7 @@ public sealed class RailDesk
                 ExpiresAt = x.ExpiresAt,
                 Status = x.Status
             }));
-        rig.CaptureRetries = rail.CaptureRetries;
+        rig.CaptureRetries = Math.Clamp(rail.CaptureRetries, 0, RailRig.MaxRetries);
         rig.LoadRound(rail.ScheduleRound);
         return rig;
     }
@@ -742,12 +1090,18 @@ public sealed class RailDesk
 
     private async Task SyncRunAsync(
         CameraRail rail, RailRig rig, string code, Guid? mediaId, List<string> gaps, CancellationToken ct,
-        DateTime? clock = null)
+        DateTime? clock = null, string? reason = null)
     {
         var stamp = clock ?? DateTime.UtcNow;
-        var open = (await _uow.RailCaptureRuns.FindAsync(
-            x => x.CameraRailId == rail.Id && x.FinishedAt == null, ct))
-            .FirstOrDefault(x => x.FinishedAt == null);
+        var open = await OpenRunAsync(rail.Id, ct);
+        var note = Clip(reason, 200);
+        // 2026-11-29 20:30 (+07): việc đang chạy bị thay bằng việc khác (ví dụ về gốc) thì đóng lượt cũ.
+        if (open != null && rig.Current != null
+            && (open.Kind != rig.Current.Kind || open.BoxId != rig.Current.BoxId))
+        {
+            FinishRun(open, "cleared", false, stamp, null);
+            open = null;
+        }
         if (rig.Current != null)
         {
             if (open is null)
@@ -767,6 +1121,7 @@ public sealed class RailDesk
             open.Kind = rig.Current.Kind;
             open.Phase = rig.Current.Phase;
             open.Attempts = rig.Current.Attempts;
+            open.Reason = note ?? open.Reason;
             _uow.RailCaptureRuns.Update(open);
             return;
         }
@@ -776,7 +1131,8 @@ public sealed class RailDesk
         open.Gap = rig.GapOpen;
         open.Phase = code switch
         {
-            "BR-77" => "done",
+            "BR-77" or "homed" or "moved" => "done",
+            "failed" => "failed",
             "BR-84" => "gap",
             "BR-85" => "fault",
             "BR-86" => "lost",
@@ -784,6 +1140,8 @@ public sealed class RailDesk
             _ => "cleared"
         };
         open.MediaAssetId = mediaId;
+        // Lượt thành công thì bỏ lý do lỗi của các lần thử trước.
+        open.Reason = open.Phase == "done" ? null : note ?? open.Reason;
         _uow.RailCaptureRuns.Update(open);
         if (open.Phase == "gap")
             gaps.Add("Khung ray " + rail.Code + " không chụp được sau số lần thử.");
@@ -938,24 +1296,25 @@ public sealed class RailDesk
             if (now <= stopped.AddMinutes(5))
                 return false;
             rig.DropStoppedWithoutImage();
-            FinishRun(open, "gap", true, now);
+            FinishRun(open, "gap", true, now, "Không nhận được ảnh sau khi dừng.");
             gaps.Add("Khung ray " + rail.Code + " không nhận được ảnh sau khi dừng.");
             return true;
         }
         if (open == null || now <= open.StartedAt.AddMinutes(5))
             return false;
         rig.DropUnfinishedJob();
-        FinishRun(open, "unknown", false, now);
+        FinishRun(open, "unknown", false, now, "Quá 5 phút chưa có kết quả từ trại.");
         return true;
     }
 
-    private void FinishRun(RailCaptureRun? open, string phase, bool gap, DateTime now)
+    private void FinishRun(RailCaptureRun? open, string phase, bool gap, DateTime now, string? reason)
     {
         if (open == null)
             return;
         open.FinishedAt = now;
         open.Phase = phase;
         open.Gap = gap;
+        open.Reason = reason ?? open.Reason;
         _uow.RailCaptureRuns.Update(open);
     }
 
@@ -982,7 +1341,8 @@ public sealed class RailDesk
                 Phase = "gap",
                 Gap = true,
                 StartedAt = openUtc,
-                FinishedAt = DateTime.UtcNow
+                FinishedAt = DateTime.UtcNow,
+                Reason = "Hết cửa sổ chụp, hộp chưa được chụp."
             }, ct);
         }
         gaps.Add("Khung ray " + rail.Code + " còn " + missed.Count + " hộp chưa chụp khi hết cửa sổ.");
@@ -1115,15 +1475,49 @@ public sealed class RailDesk
         }
     }
 
-    private static RailStatus MapStatus(CameraRail rail, int waiting)
-        => new(
+    private async Task<RailStatus> MapStatusAsync(CameraRail rail, int waiting, CancellationToken ct)
+    {
+        var device = await _uow.Devices.GetByIdAsync(rail.ControllerDeviceId, ct);
+        var run = rail.CurrentKind is null ? null : await OpenRunAsync(rail.Id, ct);
+        var seen = device?.LastSeenAt;
+        return new RailStatus(
             rail.Id, rail.Code, rail.IsHomed, rail.InError, rail.SchedulePaused,
             rail.MaxXmm, rail.MaxZmm, rail.CurrentKind, rail.CurrentBoxId, waiting,
             rail.TierCount, rail.ColumnCount, rail.SpeedMmPerSec, rail.SettleMs, rail.UseIrLamp, rail.CurrentGap,
-            rail.CaptureRetries);
+            rail.CaptureRetries,
+            rail.FarmingAreaId, rail.FarmingRowId, rail.ControllerDeviceId, rail.KioskId, rail.CameraDeviceId,
+            rail.CurrentPhase, run?.Id, rail.PositionXmm, rail.PositionZmm, rail.LastHomedAt, seen,
+            seen is DateTime last && last > DateTime.UtcNow.AddSeconds(-OnlineSeconds));
+    }
 
-    private static string Describe(RailRig rig)
-        => $"home={(rig.IsHomed ? 1 : 0)};pause={(rig.SchedulePaused ? 1 : 0)};gap={(rig.GapOpen ? 1 : 0)};job={rig.Current?.Kind ?? "-"}";
+    // 2026-11-29 20:30 (+07): BR-91 ghi giá trị cũ và mới của giới hạn, kích thước giá, ô và điểm dừng.
+    private static string Describe(CameraRail rail, RailRig rig)
+        => FormattableString.Invariant(
+            $"home={(rig.IsHomed ? 1 : 0)};pause={(rig.SchedulePaused ? 1 : 0)};gap={(rig.GapOpen ? 1 : 0)};job={rig.Current?.Kind ?? "-"};max={rig.MaxX:0.##}x{rig.MaxZ:0.##};layout={rail.TierCount}x{rail.ColumnCount}");
+
+    private static Dictionary<Guid, string> SlotMarks(RailRig rig)
+        => rig.Slots.GroupBy(x => x.BoxId).ToDictionary(x => x.Key, x => SlotMark(x.First()));
+
+    private static string SlotMark(RailSlot slot)
+        => FormattableString.Invariant(
+            $"cell={slot.Tier},{slot.Column};stop={slot.StopX:0.##},{slot.StopZ:0.##};{slot.StopStatus};on={(slot.Enabled ? 1 : 0)};paused={(slot.Paused ? 1 : 0)};reason={slot.PauseReason}");
+
+    private static string SlotChanges(Dictionary<Guid, string> before, Dictionary<Guid, string> after)
+    {
+        var changes = before.Keys.Union(after.Keys)
+            .Where(id => before.GetValueOrDefault(id) != after.GetValueOrDefault(id))
+            .Select(id => $"box {id}: {before.GetValueOrDefault(id, "-")} => {after.GetValueOrDefault(id, "-")}")
+            .ToList();
+        return changes.Count == 0 ? string.Empty : " | " + string.Join(" | ", changes);
+    }
+
+    private static string? Clip(string? value, int max)
+    {
+        var text = value?.Trim();
+        if (string.IsNullOrEmpty(text))
+            return null;
+        return text.Length <= max ? text : text[..max];
+    }
 
     private static RailRole Map(UserRole role) => role switch
     {

@@ -13,6 +13,10 @@ public class CameraRail : BaseEntity
     public Guid ControllerDeviceId { get; set; }
     public Guid? KioskId { get; set; }
     public string Code { get; set; } = string.Empty;
+    // 2026-11-29 20:30 (+07): camera gắn trên khung, và vị trí mạch báo gần nhất.
+    public Guid? CameraDeviceId { get; set; }
+    public decimal? PositionXmm { get; set; }
+    public decimal? PositionZmm { get; set; }
     public int TierCount { get; set; } = 3;
     public int ColumnCount { get; set; } = 2;
     public int SpeedMmPerSec { get; set; } = 40;
@@ -88,4 +92,6 @@ public class RailCaptureRun : BaseEntity
     public DateTime StartedAt { get; set; } = DateTime.UtcNow;
     public DateTime? FinishedAt { get; set; }
     public Guid? MediaAssetId { get; set; }
+    // 2026-11-29 20:30 (+07): lý do lỗi hoặc hụt ảnh.
+    public string? Reason { get; set; }
 }

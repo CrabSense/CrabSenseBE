@@ -768,6 +768,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("CameraDeviceId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("CaptureRetries")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -842,6 +845,14 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasPrecision(8, 2)
                         .HasColumnType("numeric(8,2)");
 
+                    b.Property<decimal?>("PositionXmm")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
+                    b.Property<decimal?>("PositionZmm")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
                     b.Property<bool>("SchedulePaused")
                         .HasColumnType("boolean");
 
@@ -865,6 +876,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CameraDeviceId");
 
                     b.HasIndex("Code")
                         .IsUnique();
@@ -4703,6 +4716,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("Reason")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
                     b.Property<DateTime>("StartedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -6744,6 +6761,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.CameraRail", b =>
                 {
+                    b.HasOne("CrabSenseBE.Domain.Entities.Device", null)
+                        .WithMany()
+                        .HasForeignKey("CameraDeviceId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("CrabSenseBE.Domain.Entities.Device", null)
                         .WithMany()
                         .HasForeignKey("ControllerDeviceId")
