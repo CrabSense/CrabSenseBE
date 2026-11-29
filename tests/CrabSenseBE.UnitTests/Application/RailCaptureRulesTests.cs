@@ -207,8 +207,49 @@ public class RailCaptureBrTests
         var sent = new DateTime(2026, 11, 28, 8, 0, 0, DateTimeKind.Utc);
         rig.RequestImmediate(RailRole.FarmManager, box, sent);
         rig.StartNext(sent.AddMinutes(5).AddSeconds(1));
-        rig.Waiting.Single().Status.Should().Be("unknown");
+        rig.Waiting.Single().Status.Should().Be("expired");
         rig.Current!.Kind.Should().Be("scheduled");
+    }
+
+    // 2026-11-30 00:55 (+07): trạng thái yêu cầu chụp ngay: đang chụp, đã hủy, hết hạn khi khung đang bận.
+    [Fact]
+    public void Br82_RequestExpiresEvenWhileTheRailIsBusy()
+    {
+        var rig = Homed();
+        var sent = new DateTime(2026, 11, 28, 8, 0, 0, DateTimeKind.Utc);
+        rig.ManualMove(RailRole.SystemAdmin);
+        rig.RequestImmediate(RailRole.FarmManager, rig.Slots[0].BoxId, sent);
+        rig.StartNext(sent.AddMinutes(6)).Code.Should().Be("BR-78");
+        rig.Waiting.Single().Status.Should().Be("expired");
+    }
+
+    [Fact]
+    public void Br81_CancelledRequestIsKept()
+    {
+        var rig = Homed();
+        var box = rig.Slots[0].BoxId;
+        rig.RequestImmediate(RailRole.FarmManager, box, DateTime.UtcNow);
+        var id = rig.Waiting.Single().Id;
+        rig.CancelAsk(RailRole.FarmManager, id).Ok.Should().BeTrue();
+        rig.Waiting.Single().Status.Should().Be("cancelled");
+        rig.CancelAsk(RailRole.FarmManager, id).Ok.Should().BeFalse();
+        rig.RequestImmediate(RailRole.FarmManager, box, DateTime.UtcNow).Code.Should().Be("BR-82");
+        rig.Waiting.Count(w => w.Status == "waiting").Should().Be(1);
+    }
+
+    [Fact]
+    public void Br77_RequestIsCapturingOnceTheCameraStopsAtTheBox()
+    {
+        var rig = Homed();
+        var box = rig.Slots[0].BoxId;
+        var now = DateTime.UtcNow;
+        rig.RequestImmediate(RailRole.FarmManager, box, now);
+        rig.StartNext(now);
+        rig.Waiting.Single().Status.Should().Be("moving");
+        rig.MarkStoppedAtBox();
+        rig.Waiting.Single().Status.Should().Be("capturing");
+        rig.AcceptImage(box);
+        rig.Waiting.Single().Status.Should().Be("done");
     }
 
     [Fact]

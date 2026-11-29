@@ -120,9 +120,50 @@ public class RailReadApiTests
             .Which.StatusCode.Should().Be(404);
 
         var view = await Desk(db, a.ManagerId).GetCaptureAsync(request);
-        view.Status.Should().Be("moving");
+        // 2026-11-30 00:55 (+07): đã dừng tại hộp thì yêu cầu là "đang chụp".
+        view.Status.Should().Be("capturing");
         view.MediaAssetId.Should().BeNull();
         (await db.RailCaptureRuns.SingleAsync(x => x.FinishedAt == null)).MediaAssetId.Should().BeNull();
+    }
+
+    // 2026-11-30 00:55 (+07): hủy thì giữ lại dòng "đã hủy"; quá 5 phút thì đọc và lưu đều là "hết hạn".
+    [Fact]
+    public async Task A_cancelled_request_stays_readable_and_an_old_one_expires()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A", boxes: 2);
+
+        var cancelled = await Desk(db, a.ManagerId).RequestCaptureAsync(a.RailId, a.Boxes[0]);
+        await Desk(db, a.ManagerId).CancelCaptureAsync(a.RailId, cancelled);
+        (await Desk(db, a.ManagerId).GetCaptureAsync(cancelled)).Status.Should().Be("cancelled");
+
+        var old = await Desk(db, a.ManagerId).RequestCaptureAsync(a.RailId, a.Boxes[1]);
+        var row = await db.RailCaptureRequests.SingleAsync(x => x.Id == old);
+        row.ExpiresAt = DateTime.UtcNow.AddSeconds(-1);
+        await db.SaveChangesAsync();
+        (await Desk(db, a.ManagerId).GetCaptureAsync(old)).Status.Should().Be("expired");
+
+        await Desk(db, a.AdminId).RunRailAsync(a.RailId);
+        (await db.RailCaptureRequests.SingleAsync(x => x.Id == old)).Status.Should().Be("expired");
+        (await db.RailCaptureRequests.SingleAsync(x => x.Id == cancelled)).Status.Should().Be("cancelled");
+        (await db.CameraRails.SingleAsync()).CurrentKind.Should().BeNull();
+    }
+
+    // 2026-11-30 01:00 (+07): danh sách chỉ gồm yêu cầu chưa kết thúc, và vẫn theo quyền khu.
+    [Fact]
+    public async Task Open_capture_requests_are_listed_until_they_end()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A", boxes: 2);
+        var first = await Desk(db, a.ManagerId).RequestCaptureAsync(a.RailId, a.Boxes[0]);
+        var second = await Desk(db, a.ManagerId).RequestCaptureAsync(a.RailId, a.Boxes[1]);
+
+        (await Desk(db, a.ManagerId).OpenCapturesAsync(a.RailId))
+            .Select(x => x.Id).Should().Equal(first, second);
+
+        await Desk(db, a.ManagerId).CancelCaptureAsync(a.RailId, first);
+        (await Desk(db, a.ManagerId).OpenCapturesAsync(a.RailId))
+            .Select(x => x.Id).Should().Equal(second);
     }
 
     [Fact]
@@ -176,6 +217,22 @@ public class RailReadApiTests
 
     private static async Task Forbidden(Func<Task> act)
         => (await act.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(403);
+
+    // 2026-11-30 00:20 (+07): chỉ quản trị hệ thống đọc dãy qua đường của khung ray.
+    [Fact]
+    public async Task Rail_rows_are_listed_per_area_for_the_platform_administrator_only()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A");
+        await Farm.AddAsync(db, "B");
+
+        var rows = await Desk(db, a.AdminId).RowsAsync(a.AreaId);
+        rows.Should().ContainSingle().Which.Code.Should().Be("DAY-A");
+
+        await Forbidden(() => Desk(db, a.FarmAdminId).RowsAsync(a.AreaId));
+        await Forbidden(() => Desk(db, a.ManagerId).RowsAsync(a.AreaId));
+        await Forbidden(() => Desk(db, a.StaffId).RowsAsync(a.AreaId));
+    }
 
     private static AppDbContext NewDb()
         => new(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);

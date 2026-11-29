@@ -42,6 +42,12 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Layouts(CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailLayoutView>>.Ok(await _desk.LayoutsAsync(ct)));
 
+    // 2026-11-30 00:20 (+07): danh sách dãy của khu cho biểu mẫu khung ray.
+    [HttpGet("rows")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> Rows([FromQuery] Guid farmingAreaId, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailRowView>>.Ok(await _desk.RowsAsync(farmingAreaId, ct)));
+
     [HttpGet("{id:guid}/slots")]
     [Authorize(Roles = LayoutReaders)]
     public async Task<IActionResult> Slots(Guid id, CancellationToken ct)
@@ -408,6 +414,12 @@ public sealed class RailsController : ControllerBase
         }
         return Ok(ApiResponse<RailReconcileReport>.Ok(report));
     }
+
+    // 2026-11-30 01:00 (+07): danh sách yêu cầu chụp chưa kết thúc.
+    [HttpGet("{id:guid}/capture-requests")]
+    [Authorize(Roles = StatusReaders)]
+    public async Task<IActionResult> OpenCaptures(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailCaptureView>>.Ok(await _desk.OpenCapturesAsync(id, ct)));
 
     [HttpGet("{id:guid}/capture-requests/{requestId:guid}")]
     public async Task<IActionResult> CaptureStatus(Guid id, Guid requestId, CancellationToken ct)

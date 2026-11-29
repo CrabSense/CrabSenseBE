@@ -128,6 +128,12 @@ public sealed record RailLayoutView(
     int Tiers,
     int Columns);
 
+// 2026-11-30 00:20 (+07): dãy trong khu, dùng cho ô chọn dãy khi đăng ký khung ray.
+public sealed record RailRowView(
+    Guid Id,
+    string Code,
+    string Name);
+
 public sealed record RailSlotView(
     Guid BoxId,
     string BoxCode,
@@ -399,6 +405,19 @@ public sealed class RailDesk
                 x.Id, x.Code, x.FarmingAreaId, x.FarmingRowId, x.TierCount, x.ColumnCount))
             .ToList();
 
+    // 2026-11-30 00:20 (+07): quản trị hệ thống không đọc được /api/farming-rows, nên khung ray
+    // có đường đọc riêng, chỉ trả mã và tên dãy.
+    public async Task<IReadOnlyList<RailRowView>> RowsAsync(Guid areaId, CancellationToken ct = default)
+    {
+        var actor = await RequireAsync(ct);
+        if (actor.Role != UserRole.SystemAdministrator)
+            throw AppException.Forbidden("BR-73");
+        return (await _uow.FarmingRows.FindAsync(x => x.FarmingAreaId == areaId, ct))
+            .OrderBy(x => x.Code)
+            .Select(x => new RailRowView(x.Id, x.Code, x.Name))
+            .ToList();
+    }
+
     public async Task<IReadOnlyList<RailSlotView>> SlotsAsync(Guid railId, CancellationToken ct = default)
     {
         var rail = await LoadRailAsync(railId, ct);
@@ -570,8 +589,27 @@ public sealed class RailDesk
                     && x.Kind == "immediate" && x.Phase == "done" && x.StartedAt >= row.RequestedAt, ct);
             mediaId = runs.OrderBy(x => x.StartedAt).FirstOrDefault()?.MediaAssetId;
         }
+        // 2026-11-30 00:55 (+07): quá hạn mà bộ chạy lịch chưa kịp ghi thì vẫn trả "hết hạn".
+        var status = row.Status == "waiting" && DateTime.UtcNow > row.ExpiresAt ? "expired" : row.Status;
         return new RailCaptureView(
-            row.Id, row.CameraRailId, row.BoxId, row.Status, row.RequestedAt, row.ExpiresAt, mediaId);
+            row.Id, row.CameraRailId, row.BoxId, status, row.RequestedAt, row.ExpiresAt, mediaId);
+    }
+
+    // 2026-11-30 01:00 (+07): các yêu cầu chụp ngay chưa kết thúc của một khung, để máy khác và lần mở sau
+    // vẫn thấy hộp đang chờ và hủy được.
+    public async Task<IReadOnlyList<RailCaptureView>> OpenCapturesAsync(Guid railId, CancellationToken ct = default)
+    {
+        var rail = await LoadRailAsync(railId, ct);
+        await RequireViewAsync(rail.FarmingAreaId, ct);
+        var now = DateTime.UtcNow;
+        var rows = await _uow.RailCaptureRequests.FindAsync(
+            x => x.CameraRailId == railId
+                && (x.Status == "moving" || x.Status == "capturing"
+                    || (x.Status == "waiting" && x.ExpiresAt >= now)), ct);
+        return rows.OrderBy(x => x.RequestedAt)
+            .Select(x => new RailCaptureView(
+                x.Id, x.CameraRailId, x.BoxId, x.Status, x.RequestedAt, x.ExpiresAt, null))
+            .ToList();
     }
 
     public Task CancelCaptureAsync(Guid railId, Guid requestId, CancellationToken ct = default)
@@ -1094,10 +1132,8 @@ public sealed class RailDesk
             _uow.RailBoxSlots.Remove(row);
 
         var asks = (await _uow.RailCaptureRequests.FindAsync(x => x.CameraRailId == rail.Id, ct)).ToList();
-        var askIds = new HashSet<Guid>();
         foreach (var ask in rig.Waiting)
         {
-            askIds.Add(ask.Id);
             var row = asks.FirstOrDefault(x => x.Id == ask.Id);
             if (row is null)
             {
@@ -1112,13 +1148,13 @@ public sealed class RailDesk
                 }, ct);
                 continue;
             }
+            // 2026-11-30 00:55 (+07): yêu cầu không đổi thì không ghi, để không đè "đã hủy" vừa được lưu nơi khác.
+            // Hai lần cùng đổi một yêu cầu thì lần sau vẫn đè. Chưa khóa đồng thời.
+            if (rig.LoadedAskStatus.GetValueOrDefault(ask.Id) == ask.Status)
+                continue;
             row.Status = ask.Status;
             _uow.RailCaptureRequests.Update(row);
         }
-        // ponytail: chỉ xóa yêu cầu đã nạp rồi bị gỡ. Yêu cầu tạo sau lúc nạp được giữ.
-        // Hai lần ghi cùng một yêu cầu đã nạp vẫn đè trạng thái. Chưa khóa đồng thời.
-        foreach (var row in asks.Where(x => rig.LoadedAskIds.Contains(x.Id) && !askIds.Contains(x.Id)))
-            _uow.RailCaptureRequests.Remove(row);
     }
 
     private async Task SameAreaBoxAsync(CameraRail rail, Guid boxId, CancellationToken ct)
@@ -1298,6 +1334,8 @@ public sealed class RailDesk
         var schedules = await _uow.RailCaptureSchedules.FindAsync(x => x.CameraRailId == rail.Id, ct);
         var runs = (await _uow.RailCaptureRuns.FindAsync(x => x.CameraRailId == rail.Id, ct)).ToList();
         var dirty = ExpireStale(rail, rig, runs, now, gaps);
+        // 2026-11-30 00:55 (+07): lưu cả khi chỉ có yêu cầu chụp hết hạn mà không có việc mới.
+        dirty |= rig.ExpireWaiting(now);
         var cluster = OpenCluster(schedules, now);
         // 2026-11-29 19:25 (+07): chỉ ghi hụt khi cửa sổ đang theo đã hết giờ thật. Trước đây sửa lịch
         // giữa chừng làm khóa đổi và ghi hụt sớm. Khóa rỗng hoặc đã gap: thì không có gì để đóng.

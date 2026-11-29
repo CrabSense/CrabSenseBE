@@ -68,7 +68,8 @@ public sealed class RailRig
     public const int DefaultWindowMinutes = 15;
     public int RoundMinutes { get; private set; } = DefaultWindowMinutes;
     public Guid? RoundLast { get; private set; }
-    public HashSet<Guid> LoadedAskIds { get; } = new();
+    // 2026-11-30 00:55 (+07): nhớ trạng thái lúc nạp, chỉ ghi lại yêu cầu chụp có đổi trạng thái.
+    public Dictionary<Guid, string> LoadedAskStatus { get; } = new();
 
     internal void Restore(
         bool homed,
@@ -93,9 +94,9 @@ public sealed class RailRig
         var asks = waiting.ToList();
         Waiting.Clear();
         Waiting.AddRange(asks);
-        LoadedAskIds.Clear();
+        LoadedAskStatus.Clear();
         foreach (var ask in asks)
-            LoadedAskIds.Add(ask.Id);
+            LoadedAskStatus[ask.Id] = ask.Status;
     }
 
     // 2026-11-29 20:15 (+07): nội suy theo đúng số tầng, số cột của giá. Trước đây cố định 3 tầng 2 cột.
@@ -263,7 +264,8 @@ public sealed class RailRig
         var ask = Waiting.FirstOrDefault(w => w.Id == askId && w.Status == "waiting");
         if (ask == null)
             return new RailDecision(false, "BR-82");
-        Waiting.Remove(ask);
+        // 2026-11-30 00:55 (+07): giữ lại yêu cầu và ghi "đã hủy" để màn hình còn xem được. Trước đây xóa hẳn.
+        ask.Status = "cancelled";
         return new RailDecision(true, "BR-81");
     }
 
@@ -400,12 +402,13 @@ public sealed class RailRig
 
     public RailDecision StartNext(DateTime now, bool scheduleOpen = true, IReadOnlyCollection<Guid>? visited = null)
     {
+        // 2026-11-30 00:55 (+07): quá 5 phút thì hết hạn kể cả khi khung đang bận hoặc chưa về gốc (BR-82).
+        ExpireWaiting(now);
         if (Current != null)
             return new RailDecision(false, "BR-78");
         if (!IsHomed || InError)
             return new RailDecision(false, "BR-74");
 
-        ExpireWaiting(now);
         var ask = Waiting.Where(w => w.Status == "waiting").OrderBy(w => w.RequestedAt).FirstOrDefault();
         if (ask != null)
         {
@@ -444,6 +447,9 @@ public sealed class RailRig
         if (Current?.BoxId == null)
             return new RailDecision(false, "BR-77");
         Current.Phase = "stopped";
+        // 2026-11-30 00:55 (+07): đã tới hộp thì yêu cầu chụp ngay chuyển sang "đang chụp".
+        if (Current.Kind == "immediate")
+            MarkAsk(Current.BoxId, "capturing");
         return new RailDecision(true, "BR-77");
     }
 
@@ -510,14 +516,17 @@ public sealed class RailRig
     {
         if (boxId is not Guid id)
             return;
-        var ask = Waiting.FirstOrDefault(w => w.BoxId == id && w.Status == "moving");
+        var ask = Waiting.FirstOrDefault(w => w.BoxId == id && w.Status is "moving" or "capturing");
         if (ask != null)
             ask.Status = status;
     }
 
-    private void ExpireWaiting(DateTime now)
+    // 2026-11-30 00:55 (+07): yêu cầu quá hạn ghi "hết hạn" (trước đây ghi "chưa rõ"). Trả về true nếu có đổi.
+    public bool ExpireWaiting(DateTime now)
     {
-        foreach (var ask in Waiting.Where(w => w.Status == "waiting" && now > w.ExpiresAt))
-            ask.Status = "unknown";
+        var late = Waiting.Where(w => w.Status == "waiting" && now > w.ExpiresAt).ToList();
+        foreach (var ask in late)
+            ask.Status = "expired";
+        return late.Count > 0;
     }
 }
