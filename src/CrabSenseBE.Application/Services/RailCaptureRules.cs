@@ -98,7 +98,7 @@ public sealed class RailRig
             LoadedAskIds.Add(ask.Id);
     }
 
-    // 2026-11-29 20:30 (+07): nội suy theo đúng số tầng, số cột của giá. Trước đây cố định 3 tầng 2 cột.
+    // 2026-11-29 20:15 (+07): nội suy theo đúng số tầng, số cột của giá. Trước đây cố định 3 tầng 2 cột.
     public static RailPoint Interpolate(
         RailPoint topLeft, RailPoint topRight, RailPoint bottomLeft, int column, int tier,
         int tiers = 3, int columns = 2)
@@ -121,7 +121,7 @@ public sealed class RailRig
         RoundLast = null;
     }
 
-    // 2026-11-29 20:30 (+07): lệnh về gốc nay là một việc gửi xuống mạch. Khung chỉ được coi là
+    // 2026-11-29 20:15 (+07): lệnh về gốc nay là một việc gửi xuống mạch. Khung chỉ được coi là
     // đã về gốc khi mạch báo xong. Việc đang chạy bị hủy, vì hiệu chuẩn được ưu tiên (BR-79).
     public RailDecision RequestHome(RailRole role)
     {
@@ -218,7 +218,7 @@ public sealed class RailRig
         var topLeft = Corner(0, 0);
         var topRight = Corner(0, columns - 1);
         var bottomLeft = Corner(tiers - 1, 0);
-        // 2026-11-29 20:30 (+07): ba ô góc phải đang hợp lệ, không dùng điểm cũ chờ kiểm tra (BR-76).
+        // 2026-11-29 20:15 (+07): ba ô góc phải đang hợp lệ, không dùng điểm cũ chờ kiểm tra (BR-76).
         if (!Usable(topLeft) || !Usable(topRight) || !Usable(bottomLeft))
             return new RailDecision(false, "BR-88");
         var points = new List<(RailSlot Slot, RailPoint Point)>();
@@ -303,7 +303,7 @@ public sealed class RailRig
         return new RailDecision(true, "BR-88");
     }
 
-    // 2026-11-29 20:30 (+07): gỡ hộp khỏi ô. Đang chạy tới hộp đó thì không gỡ.
+    // 2026-11-29 20:15 (+07): gỡ hộp khỏi ô. Đang chạy tới hộp đó thì không gỡ.
     public RailDecision RemoveSlot(RailRole role, Guid boxId)
     {
         if (role != RailRole.FarmAdmin)
@@ -460,7 +460,7 @@ public sealed class RailRig
     {
         if (Current == null)
             return new RailDecision(false, "BR-84");
-        // 2026-11-29 20:30 (+07): về gốc hoặc di chuyển tay bị lỗi thì kết thúc luôn, không thử lại
+        // 2026-11-29 20:15 (+07): về gốc hoặc di chuyển tay bị lỗi thì kết thúc luôn, không thử lại
         // và không ghi hụt ảnh.
         if (Current.BoxId == null)
         {

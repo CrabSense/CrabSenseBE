@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.UnitTests.Application;
 
-// 2026-11-29 20:30 (+07): luồng giữa máy chủ và thiết bị tại trại, và các luật cấu hình còn thiếu.
+// 2026-11-29 20:15 (+07): luồng giữa máy chủ và thiết bị tại trại, và các luật cấu hình còn thiếu.
 public class RailDeviceFlowTests
 {
     [Fact]

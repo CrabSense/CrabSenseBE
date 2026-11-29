@@ -230,7 +230,7 @@ public class RailReadApiTests
                 await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, boxRows[i].Id, 0, i);
                 await Desk(db, admin.Id).ConfirmStopAsync(railId, boxRows[i].Id, 100 + i * 40, 100);
             }
-            // 2026-11-29 20:30 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
+            // 2026-11-29 20:15 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
             var homedRail = await db.CameraRails.SingleAsync(x => x.Id == railId);
             homedRail.IsHomed = true;
             homedRail.LastHomedAt = DateTime.UtcNow;

@@ -409,7 +409,7 @@ public class RailRoundTests
         (await rig.Db.RailCaptureRuns.SingleAsync(x => x.Phase == "gap")).BoxId.Should().Be(rig.Boxes[1]);
     }
 
-    // 2026-11-29 20:30 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
+    // 2026-11-29 20:15 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
     private static async Task PutHome(AppDbContext db)
     {
         var rail = await db.CameraRails.SingleAsync(x => !x.IsHomed);

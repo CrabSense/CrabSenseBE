@@ -82,7 +82,7 @@ public sealed class RailApiTests
         Assert.Equal(seed.MediaId, view.GetProperty("mediaAssetId").GetGuid());
     }
 
-    // 2026-11-29 20:30 (+07): kiosk gửi ảnh qua HTTP, ảnh gắn vào lượt chụp và vào hàng AI.
+    // 2026-11-29 20:15 (+07): kiosk gửi ảnh qua HTTP, ảnh gắn vào lượt chụp và vào hàng AI.
     [Fact]
     public async Task Kiosk_upload_stores_the_picture_once_and_queues_it_for_ai()
     {

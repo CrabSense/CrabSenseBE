@@ -25,7 +25,7 @@ public sealed record RailStatus(
     bool UseIrLamp,
     bool Gap,
     int CaptureRetries,
-    // 2026-11-29 20:30 (+07): thêm liên kết, vị trí và tình trạng kết nối của bộ điều khiển.
+    // 2026-11-29 20:15 (+07): thêm liên kết, vị trí và tình trạng kết nối của bộ điều khiển.
     Guid FarmingAreaId,
     Guid? FarmingRowId,
     Guid ControllerDeviceId,
@@ -48,7 +48,7 @@ public sealed record RailJob(
     string? Phase,
     string? Axis,
     decimal? Distance,
-    // 2026-11-29 20:30 (+07): CrabSenseKiosk dùng RunId để không chạy trùng, và các thông số để chụp.
+    // 2026-11-29 20:15 (+07): CrabSenseKiosk dùng RunId để không chạy trùng, và các thông số để chụp.
     Guid? RunId,
     int Attempts,
     int Retries,
@@ -62,7 +62,7 @@ public sealed record RailJob(
     string? BoxCode,
     bool Homed);
 
-// 2026-11-29 20:30 (+07): một tin báo từ trại. RunId giúp bỏ tin báo của lượt cũ.
+// 2026-11-29 20:15 (+07): một tin báo từ trại. RunId giúp bỏ tin báo của lượt cũ.
 public sealed record RailReport(
     string DeviceCode,
     string Event,
@@ -192,7 +192,7 @@ public sealed class RailDesk
         return rail.Id;
     }
 
-    // 2026-11-29 20:30 (+07): sửa liên kết của khung. Đổi bộ điều khiển thì phải về gốc lại.
+    // 2026-11-29 20:15 (+07): sửa liên kết của khung. Đổi bộ điều khiển thì phải về gốc lại.
     public async Task UpdateRailAsync(
         Guid railId,
         Guid controllerId,
@@ -228,7 +228,7 @@ public sealed class RailDesk
         await _uow.SaveChangesAsync(ct);
     }
 
-    // 2026-11-29 20:30 (+07): chỉ xóa khung chưa có lịch sử chụp, ví dụ đăng ký nhầm.
+    // 2026-11-29 20:15 (+07): chỉ xóa khung chưa có lịch sử chụp, ví dụ đăng ký nhầm.
     public async Task DeleteRailAsync(Guid railId, CancellationToken ct = default)
     {
         var actor = await RequireAsync(ct);
@@ -315,7 +315,7 @@ public sealed class RailDesk
     {
         var rail = await LoadRailAsync(railId, ct);
         await SameAreaBoxAsync(rail, boxId, ct);
-        // 2026-11-29 20:30 (+07): ô phải nằm trong giá, và một hộp không nằm trên hai khung (BR-87).
+        // 2026-11-29 20:15 (+07): ô phải nằm trong giá, và một hộp không nằm trên hai khung (BR-87).
         var elsewhere = await _uow.RailBoxSlots.AnyAsync(x => x.BoxId == boxId && x.CameraRailId != railId, ct);
         await ChangeAsync(railId, platform: false, manage: true,
             (rig, role) => elsewhere || !InsideLayout(rail, tier, column)
@@ -339,7 +339,7 @@ public sealed class RailDesk
         => ChangeAsync(railId, platform: true, manage: false,
             (rig, role) => rig.ConfirmStop(role, boxId, x, z), ct);
 
-    // 2026-11-29 20:30 (+07): tạo việc về gốc cho mạch. Mạch báo "homed" thì mới tính là đã về gốc.
+    // 2026-11-29 20:15 (+07): tạo việc về gốc cho mạch. Mạch báo "homed" thì mới tính là đã về gốc.
     public Task HomeAsync(Guid railId, CancellationToken ct = default)
         => ChangeAsync(railId, platform: true, manage: false,
             (rig, role) => rig.RequestHome(role), ct);
@@ -430,7 +430,7 @@ public sealed class RailDesk
             {
                 if (tiers is < 1 or > 6 || columns is < 1 or > 8)
                     return new RailDecision(false, "BR-75");
-                // 2026-11-29 20:30 (+07): không thu nhỏ giá khi còn hộp nằm ngoài kích thước mới.
+                // 2026-11-29 20:15 (+07): không thu nhỏ giá khi còn hộp nằm ngoài kích thước mới.
                 if (rig.Slots.Any(x => x.Tier >= tiers || x.Column >= columns))
                     return new RailDecision(false, "BR-87");
                 return rig.NoteLayout(role);
@@ -447,7 +447,7 @@ public sealed class RailDesk
         var actor = await RequireAsync(ct);
         if (actor.Role != UserRole.SystemAdministrator)
             throw AppException.Forbidden("BR-73");
-        // 2026-11-29 20:30 (+07): BR-84 cho thử lại tối đa 2 lần.
+        // 2026-11-29 20:15 (+07): BR-84 cho thử lại tối đa 2 lần.
         if (speed is < 1 or > 200 || settle is < 0 or > 5000 || retries is < 0 or > RailRig.MaxRetries)
             throw AppException.BadRequest("BR-75");
         var rail = await LoadRailAsync(railId, ct);
@@ -644,7 +644,7 @@ public sealed class RailDesk
         await _uow.SaveChangesAsync(ct);
     }
 
-    // 2026-11-29 20:30 (+07): lịch sử lọc theo hộp, kết quả, khoảng thời gian; kèm mã hộp và lý do.
+    // 2026-11-29 20:15 (+07): lịch sử lọc theo hộp, kết quả, khoảng thời gian; kèm mã hộp và lý do.
     public async Task<IReadOnlyList<RailRunView>> RunsAsync(
         Guid railId, CancellationToken ct = default, RailRunFilter? filter = null)
     {
@@ -698,7 +698,7 @@ public sealed class RailDesk
         var rail = await _uow.CameraRails.FirstOrDefaultAsync(x => x.ControllerDeviceId == device.Id, ct);
         if (rail is null)
             return null;
-        // 2026-11-29 20:30 (+07): mỗi lần kiosk hỏi việc là một dấu hiệu khung còn kết nối.
+        // 2026-11-29 20:15 (+07): mỗi lần kiosk hỏi việc là một dấu hiệu khung còn kết nối.
         var heartbeat = Seen(device);
         var lease = rail.CurrentKind is not null && rail.CurrentPhase is null or "moving";
         if (lease)
@@ -765,7 +765,7 @@ public sealed class RailDesk
         string deviceCode, string evt, Guid? boxId, Guid? mediaId = null, CancellationToken ct = default)
         => ReportAsync(new RailReport(deviceCode, evt, boxId, mediaId), ct);
 
-    // 2026-11-29 20:30 (+07): thêm "homed", "moved", "position"; kiểm đúng lượt, đúng hộp; lưu vị trí và lý do.
+    // 2026-11-29 20:15 (+07): thêm "homed", "moved", "position"; kiểm đúng lượt, đúng hộp; lưu vị trí và lý do.
     public async Task ReportAsync(RailReport report, CancellationToken ct = default)
     {
         var (device, rail) = await ControllerAsync(report.DeviceCode, ct);
@@ -829,7 +829,7 @@ public sealed class RailDesk
         }
     }
 
-    // 2026-11-29 20:30 (+07): BR-86: mất liên lạc thì trại giữ ảnh và gửi bù. Ảnh bù gắn vào đúng lượt
+    // 2026-11-29 20:15 (+07): BR-86: mất liên lạc thì trại giữ ảnh và gửi bù. Ảnh bù gắn vào đúng lượt
     // đã đóng vì thiếu ảnh. Lượt bị hủy thì không nhận.
     private static bool AcceptsLateImage(string phase)
         => phase is "gap" or "lost" or "unknown" or "fault";
@@ -863,7 +863,7 @@ public sealed class RailDesk
         await _uow.SaveChangesAsync(ct);
     }
 
-    // 2026-11-29 20:30 (+07): kiểm trước khi lưu ảnh: ảnh phải thuộc lượt đang dừng đúng hộp (BR-77)
+    // 2026-11-29 20:15 (+07): kiểm trước khi lưu ảnh: ảnh phải thuộc lượt đang dừng đúng hộp (BR-77)
     // hoặc lượt đã đóng đang thiếu ảnh. Gửi lại ảnh đã nhận thì trả mã ảnh cũ.
     public async Task<RailUploadTicket> PrepareImageAsync(
         string deviceCode, Guid boxId, Guid? runId, CancellationToken ct = default)
@@ -1095,7 +1095,7 @@ public sealed class RailDesk
         var stamp = clock ?? DateTime.UtcNow;
         var open = await OpenRunAsync(rail.Id, ct);
         var note = Clip(reason, 200);
-        // 2026-11-29 20:30 (+07): việc đang chạy bị thay bằng việc khác (ví dụ về gốc) thì đóng lượt cũ.
+        // 2026-11-29 20:15 (+07): việc đang chạy bị thay bằng việc khác (ví dụ về gốc) thì đóng lượt cũ.
         if (open != null && rig.Current != null
             && (open.Kind != rig.Current.Kind || open.BoxId != rig.Current.BoxId))
         {
@@ -1490,7 +1490,7 @@ public sealed class RailDesk
             seen is DateTime last && last > DateTime.UtcNow.AddSeconds(-OnlineSeconds));
     }
 
-    // 2026-11-29 20:30 (+07): BR-91 ghi giá trị cũ và mới của giới hạn, kích thước giá, ô và điểm dừng.
+    // 2026-11-29 20:15 (+07): BR-91 ghi giá trị cũ và mới của giới hạn, kích thước giá, ô và điểm dừng.
     private static string Describe(CameraRail rail, RailRig rig)
         => FormattableString.Invariant(
             $"home={(rig.IsHomed ? 1 : 0)};pause={(rig.SchedulePaused ? 1 : 0)};gap={(rig.GapOpen ? 1 : 0)};job={rig.Current?.Kind ?? "-"};max={rig.MaxX:0.##}x{rig.MaxZ:0.##};layout={rail.TierCount}x{rail.ColumnCount}");

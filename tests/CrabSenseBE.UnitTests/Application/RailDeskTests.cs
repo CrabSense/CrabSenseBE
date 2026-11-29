@@ -181,7 +181,7 @@ public class RailDeskTests
         (await db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
     }
 
-    // 2026-11-29 20:30 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
+    // 2026-11-29 20:15 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
     private static async Task PutHome(AppDbContext db, Guid railId)
     {
         var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);

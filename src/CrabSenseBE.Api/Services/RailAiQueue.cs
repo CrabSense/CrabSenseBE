@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 namespace CrabSenseBE.Api.Services;
 
 /// <summary>
-/// 2026-11-29 20:30 (+07): ảnh khung ray đưa vào AI nhận diện cua đã lột (UC-50).
+/// 2026-11-29 20:15 (+07): ảnh khung ray đưa vào AI nhận diện cua đã lột (UC-50).
 /// Chỉ xếp hàng khi camera của khung được gán đúng một dịch vụ AI đang sẵn sàng.
 /// Không xếp được thì ảnh vẫn được giữ, lượt chụp không bị coi là lỗi.
 /// </summary>

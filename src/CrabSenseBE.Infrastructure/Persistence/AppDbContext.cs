@@ -1212,7 +1212,7 @@ public class AppDbContext : DbContext
             entity.Property(x => x.JogAxis).HasMaxLength(1);
             entity.Property(x => x.ScheduleRound).HasMaxLength(80);
             entity.Property(x => x.JogDistanceMm).HasPrecision(8, 2);
-            // 2026-11-29 20:30 (+07): vị trí khung và camera gắn trên khung.
+            // 2026-11-29 20:15 (+07): vị trí khung và camera gắn trên khung.
             entity.Property(x => x.PositionXmm).HasPrecision(8, 2);
             entity.Property(x => x.PositionZmm).HasPrecision(8, 2);
             entity.HasOne<Device>().WithMany().HasForeignKey(x => x.CameraDeviceId).OnDelete(DeleteBehavior.Restrict);

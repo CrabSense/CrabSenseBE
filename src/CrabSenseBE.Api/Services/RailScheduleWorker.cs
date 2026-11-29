@@ -12,7 +12,7 @@ public sealed class RailScheduleWorker(IServiceScopeFactory scopes, ILogger<Rail
         {
             try
             {
-                // 2026-11-29 20:30 (+07): quét 5 giây một lần để chụp ngay và hộp kế tiếp không phải chờ lâu.
+                // 2026-11-29 20:15 (+07): quét 5 giây một lần để chụp ngay và hộp kế tiếp không phải chờ lâu.
                 await Task.Delay(TimeSpan.FromSeconds(5), ct);
                 // ponytail: tắt máy hoặc bảo trì suốt cửa sổ thì không ghi bù. Bù đòi một lần quét lúc mở máy.
                 List<Guid> ids;

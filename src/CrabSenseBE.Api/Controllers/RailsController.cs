@@ -61,7 +61,7 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse<Guid>.Ok(id));
     }
 
-    // 2026-11-29 20:30 (+07): sửa liên kết, xóa khung chưa dùng, gỡ hộp khỏi ô, xác nhận đã về gốc.
+    // 2026-11-29 20:15 (+07): sửa liên kết, xóa khung chưa dùng, gỡ hộp khỏi ô, xác nhận đã về gốc.
     [HttpPut("{id:guid}")]
     [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> Update(Guid id, [FromBody] RailEditBody body, CancellationToken ct)
@@ -318,7 +318,7 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
-    // 2026-11-29 20:30 (+07): CrabSenseKiosk gửi ảnh chụp lên bằng khóa trại. Ảnh chỉ được lưu khi
+    // 2026-11-29 20:15 (+07): CrabSenseKiosk gửi ảnh chụp lên bằng khóa trại. Ảnh chỉ được lưu khi
     // thuộc lượt đang dừng đúng hộp, hoặc lượt đã đóng đang thiếu ảnh. Gửi lại không tạo ảnh trùng.
     [HttpPost("jobs/image")]
     [AllowAnonymous]
