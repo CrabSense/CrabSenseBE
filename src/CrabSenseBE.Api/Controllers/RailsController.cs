@@ -22,10 +22,25 @@ public sealed class RailsController : ControllerBase
         _configuration = configuration;
     }
 
+    // 2026-11-29 19:48 (+07): thêm quyền đọc cho quản lý trại, và hai đường đọc cấu hình ô, hộp.
+    // RailDesk còn lọc theo khu được giao.
+    private const string StatusReaders = AppRoles.Platform + "," + AppRoles.FarmManager;
+    private const string LayoutReaders = StatusReaders + "," + AppRoles.FarmManage;
+
     [HttpGet]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = StatusReaders)]
     public async Task<IActionResult> List(CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailStatus>>.Ok(await _desk.ListAsync(ct)));
+
+    [HttpGet("layouts")]
+    [Authorize(Roles = LayoutReaders)]
+    public async Task<IActionResult> Layouts(CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailLayoutView>>.Ok(await _desk.LayoutsAsync(ct)));
+
+    [HttpGet("{id:guid}/slots")]
+    [Authorize(Roles = LayoutReaders)]
+    public async Task<IActionResult> Slots(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailSlotView>>.Ok(await _desk.SlotsAsync(id, ct)));
 
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> Detail(Guid id, CancellationToken ct)
@@ -79,8 +94,8 @@ public sealed class RailsController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Capture(Guid id, [FromBody] CaptureBody body, CancellationToken ct)
     {
-        await _desk.RequestCaptureAsync(id, body.BoxId, ct);
-        return Accepted(ApiResponse.Ok());
+        var requestId = await _desk.RequestCaptureAsync(id, body.BoxId, ct);
+        return Accepted(ApiResponse<Guid>.Ok(requestId));
     }
 
     [HttpPut("{id:guid}/layout")]
@@ -242,7 +257,7 @@ public sealed class RailsController : ControllerBase
         var denied = EdgeKeyGuard.Check(Request, _configuration);
         if (denied is not null)
             return denied;
-        await _desk.ReportFromDeviceAsync(body.DeviceCode, body.Event, body.BoxId, ct);
+        await _desk.ReportFromDeviceAsync(body.DeviceCode, body.Event, body.BoxId, body.MediaAssetId, ct);
         return Ok(ApiResponse.Ok());
     }
 
@@ -285,4 +300,4 @@ public sealed record EnabledBody(bool Enabled);
 public sealed record ScheduleBody(int MinuteOfDay, string Days);
 public sealed record ScheduleEditBody(int MinuteOfDay, string Days, bool Enabled);
 public sealed record JogBody(string Axis, decimal DistanceMm);
-public sealed record RailReportBody(string DeviceCode, string Event, Guid? BoxId);
+public sealed record RailReportBody(string DeviceCode, string Event, Guid? BoxId, Guid? MediaAssetId = null);

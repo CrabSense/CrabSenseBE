@@ -62,8 +62,8 @@ public class RailDeskTests
             .Which.StatusCode.Should().Be(403);
         (await Desk(db, farmAdmin.Id).Awaiting(d => d.StatusAsync(railId)).Should().ThrowAsync<AppException>())
             .Which.StatusCode.Should().Be(403);
-        (await Desk(db, manager.Id).Awaiting(d => d.ListAsync()).Should().ThrowAsync<AppException>())
-            .Which.StatusCode.Should().Be(403);
+        // 2026-11-29 19:48 (+07): quản lý trại nay đọc được danh sách khung của khu mình.
+        (await Desk(db, manager.Id).ListAsync()).Should().ContainSingle(x => x.Id == railId);
         await Desk(db, farmAdmin.Id).SetLayoutAsync(railId, 3, 2);
         (await db.OperationLogs.AnyAsync(x => x.EntityId == railId && x.Details!.Contains("=>"))).Should().BeTrue();
     }
