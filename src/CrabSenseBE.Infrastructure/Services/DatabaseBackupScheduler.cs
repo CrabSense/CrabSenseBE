@@ -27,8 +27,17 @@ public sealed class DatabaseBackupScheduler(
     internal static DateTime? DueSlotUtc(DateTime utcNow, string frequency, string time, TimeZoneInfo zone)
     {
         if (!TimeOnly.TryParseExact(time, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var at)
-            || frequency is not ("Daily" or "Weekly")) return null;
+            || frequency is not ("Daily" or "Weekly" or "Every6Hours")) return null;
         var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utcNow, DateTimeKind.Utc), zone);
+        if (frequency == "Every6Hours")
+        {
+            // Anchor the four daily slots to BackupTime, including the previous day.
+            var anchor = DateOnly.FromDateTime(local).ToDateTime(at, DateTimeKind.Unspecified);
+            if (anchor > local) anchor = anchor.AddDays(-1);
+            var slot = anchor.AddHours(6 * Math.Floor((local - anchor).TotalHours / 6));
+            if (zone.IsInvalidTime(slot) || zone.IsAmbiguousTime(slot)) return null;
+            return TimeZoneInfo.ConvertTimeToUtc(slot, zone);
+        }
         var date = DateOnly.FromDateTime(local);
         if (frequency == "Weekly")
             date = date.AddDays(-(((int)local.DayOfWeek + 6) % 7));

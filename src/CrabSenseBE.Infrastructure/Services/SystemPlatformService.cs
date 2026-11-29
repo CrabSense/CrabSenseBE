@@ -578,8 +578,8 @@ public class SystemPlatformService : ISystemPlatformService
         if (!TimeOnly.TryParseExact(request.BackupTime, "HH:mm", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out _))
             throw AppException.BadRequest("BackupTime phải có định dạng HH:mm.");
-        if (request.Frequency is not ("Daily" or "Weekly"))
-            throw AppException.BadRequest("Frequency phải là Daily hoặc Weekly (thứ Hai).");
+        if (request.Frequency is not ("Daily" or "Weekly" or "Every6Hours"))
+            throw AppException.BadRequest("Frequency phải là Daily, Weekly (thứ Hai) hoặc Every6Hours.");
         var row = await _db.BackupScheduleSettings.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).FirstOrDefaultAsync(ct);
         if (row is null)
         {
