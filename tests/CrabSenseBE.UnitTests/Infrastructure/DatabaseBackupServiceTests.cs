@@ -134,6 +134,21 @@ public class DatabaseBackupServiceTests : IDisposable
             .Should().BeNull();
     }
 
+    [Fact]
+    public async Task Digest_RejectsChangedBytesAndMalformedManifest()
+    {
+        var path = CreateBackupFile("integrity.dump");
+        var digest = await DatabaseBackupService.ComputeDigestAsync(path, default);
+        await File.WriteAllTextAsync(path + ".sha256", digest);
+        await DatabaseBackupService.VerifyDigestIfPresentAsync(path, default);
+        await File.AppendAllTextAsync(path, "changed");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            DatabaseBackupService.VerifyDigestIfPresentAsync(path, default));
+        await File.WriteAllTextAsync(path + ".sha256", "bad");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            DatabaseBackupService.VerifyDigestIfPresentAsync(path, default));
+    }
+
     public void Dispose()
     {
         try
