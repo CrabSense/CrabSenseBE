@@ -40,8 +40,27 @@ public class AuthService : IAuthService
     public async Task<ApiResponse<LoginResponse>> LoginAsync(
         LoginRequest request, CancellationToken ct = default, string? ipAddress = null, string? userAgent = null)
     {
-        var user = await _uow.Users.FirstOrDefaultAsync(
-            u => (u.Username == request.Username || u.Email == request.Username) && u.IsActive, ct);
+        // Reject ambiguous login identifiers instead of
+        // selecting an arbitrary matching account.
+        var matchingUsers =
+            (await _uow.Users.FindAsync(
+                user =>
+                    user.Username == request.Username
+                    || user.Email == request.Username,
+                ct))
+            .Take(2)
+            .ToList();
+
+        if (matchingUsers.Count > 1)
+        {
+            throw AppException.Unauthorized(
+                "Invalid username or password.");
+        }
+
+        var user = matchingUsers.Count == 1
+            && matchingUsers[0].IsActive
+                ? matchingUsers[0]
+                : null;
 
         if (user is null || !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
         {
@@ -246,18 +265,26 @@ public class AuthService : IAuthService
                 "The account creation actor is invalid or inactive.");
         }
 
-        // Check duplicate account information after authorization.
-        if (await _uow.Users.AnyAsync(
-                u => u.Username == request.Username, ct))
-        {
-            throw AppException.Conflict("Username already taken.");
-        }
+        // Validate account identifiers after caller authorization.
+var identityGuard = new AccountIdentityGuard(_uow);
 
-        if (await _uow.Users.AnyAsync(
-                u => u.Email == request.Email, ct))
-        {
-            throw AppException.Conflict("Email already registered.");
-        }
+var username =
+    AccountIdentityGuard.NormalizeUsername(
+        request.Username);
+
+var email =
+    AccountIdentityGuard.NormalizeEmail(
+        request.Email);
+
+await identityGuard.RequireAvailableIdentifierAsync(
+    username,
+    excludedUserId: null,
+    ct: ct);
+
+await identityGuard.RequireAvailableIdentifierAsync(
+    email,
+    excludedUserId: null,
+    ct: ct);
 
 
         // WF-01 ownership and assignment validation.
@@ -382,13 +409,15 @@ public class AuthService : IAuthService
 
         var user = new AppUser
         {
-            Username = request.Username,
-            Email = request.Email,
+            Username = username,
+            Email = email,
             FullName = request.FullName,
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(
+                request.Password),
             Role = role,
             UserCode = userCode,
-            OwningFarmAdministratorId = owningFarmAdministratorId
+            OwningFarmAdministratorId =
+                owningFarmAdministratorId
         };
 
         await _uow.Users.AddAsync(user, ct);
@@ -477,33 +506,107 @@ public class AuthService : IAuthService
         return ApiResponse<UserDto>.Ok(await ToDtoAsync(user, ct));
     }
 
-    public async Task<ApiResponse<UserDto>> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default)
+    public Task<ApiResponse<UserDto>> UpdateProfileAsync(
+    Guid userId,
+    UpdateProfileRequest request,
+    CancellationToken ct = default)
+{
+    return _uow.ExecuteSerializableAsync(
+        transactionCt => UpdateProfileCoreAsync(
+            userId,
+            request,
+            transactionCt),
+        ct);
+}
+
+private async Task<ApiResponse<UserDto>> UpdateProfileCoreAsync(
+    Guid userId,
+    UpdateProfileRequest request,
+    CancellationToken ct)
+{
+    if (request is null)
     {
-        var user = await _uow.Users.GetByIdAsync(userId, ct)
-            ?? throw AppException.NotFound("User");
-
-        if (!string.IsNullOrWhiteSpace(request.Email)
-            && !string.Equals(request.Email, user.Email, StringComparison.OrdinalIgnoreCase))
-        {
-            if (await _uow.Users.AnyAsync(u => u.Email == request.Email && u.Id != userId, ct))
-                throw AppException.Conflict("Email already registered.");
-            user.Email = request.Email.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.FullName))
-            user.FullName = request.FullName.Trim();
-
-        if (request.Phone is not null)
-            user.Phone = string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim();
-
-        if (request.AvatarUrl is not null)
-            user.AvatarUrl = string.IsNullOrWhiteSpace(request.AvatarUrl) ? null : request.AvatarUrl.Trim();
-
-        user.UpdatedAt = DateTime.UtcNow;
-        _uow.Users.Update(user);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse<UserDto>.Ok(await ToDtoAsync(user, ct), "Profile updated.");
+        throw AppException.BadRequest(
+            "Request is required.");
     }
+
+    if (userId == Guid.Empty)
+    {
+        throw AppException.Unauthorized(
+            "Authentication is required.");
+    }
+
+    var user = await _uow.Users.GetByIdAsync(userId, ct);
+
+    if (user is null || !user.IsActive)
+    {
+        throw AppException.Unauthorized(
+            "The account is invalid or inactive.");
+    }
+
+    // Validate the proposed email before any profile mutation.
+    string? updatedEmail = null;
+
+    if (!string.IsNullOrWhiteSpace(request.Email))
+    {
+        var email =
+            AccountIdentityGuard.NormalizeEmail(
+                request.Email);
+
+        if (!string.Equals(
+                email,
+                user.Email,
+                StringComparison.Ordinal))
+        {
+            var identityGuard =
+                new AccountIdentityGuard(_uow);
+
+            await identityGuard.RequireAvailableIdentifierAsync(
+                email,
+                excludedUserId: user.Id,
+                ct: ct);
+
+            updatedEmail = email;
+        }
+    }
+
+    // All identifier validation has passed.
+    if (updatedEmail is not null)
+    {
+        user.Email = updatedEmail;
+    }
+
+    if (!string.IsNullOrWhiteSpace(request.FullName))
+    {
+        user.FullName = request.FullName.Trim();
+    }
+
+    if (request.Phone is not null)
+    {
+        user.Phone =
+            string.IsNullOrWhiteSpace(request.Phone)
+                ? null
+                : request.Phone.Trim();
+    }
+
+    if (request.AvatarUrl is not null)
+    {
+        user.AvatarUrl =
+            string.IsNullOrWhiteSpace(request.AvatarUrl)
+                ? null
+                : request.AvatarUrl.Trim();
+    }
+
+    user.UpdatedAt = DateTime.UtcNow;
+
+    _uow.Users.Update(user);
+
+    await _uow.SaveChangesAsync(ct);
+
+    return ApiResponse<UserDto>.Ok(
+        await ToDtoAsync(user, ct),
+        "Profile updated.");
+}
 
     public async Task<ApiResponse<NotificationPreferencesDto>> GetNotificationPreferencesAsync(
         Guid userId, CancellationToken ct = default)

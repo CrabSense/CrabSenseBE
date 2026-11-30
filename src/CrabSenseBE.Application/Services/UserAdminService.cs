@@ -21,24 +21,80 @@ public class UserAdminService : IUserAdminService
 
     public UserAdminService(IUnitOfWork uow) => _uow = uow;
 
+    /// <summary>
+/// Validates the current administrative actor against
+/// the persisted account state.
+/// </summary>
+private async Task RequireActiveAdministratorAsync(
+    UserRole callerRole,
+    Guid callerId,
+    CancellationToken ct)
+{
+    if (callerId == Guid.Empty
+        || callerRole is not (
+            UserRole.SystemAdministrator
+            or UserRole.FarmAdministrator))
+    {
+        throw AppException.Forbidden(
+            "A valid administrator is required.");
+    }
+
+    var caller = await _uow.Users.GetByIdAsync(
+        callerId,
+        ct);
+
+    if (caller is null
+        || !caller.IsActive
+        || caller.Role != callerRole)
+    {
+        throw AppException.Forbidden(
+            "The administrative actor is invalid or inactive.");
+    }
+}
+
     public async Task<ApiResponse<IEnumerable<UserDto>>> ListAsync(
         UserRole callerRole, Guid callerId, CancellationToken ct = default)
     {
+        await RequireActiveAdministratorAsync(
+            callerRole,
+            callerId,
+            ct);
+
         var users = await _uow.Users.GetAllAsync(ct);
-        var managerAssignments = (await _uow.FarmManagerAssignments.GetAllAsync(ct)).ToList();
-        var staffAssignments = (await _uow.FarmStaffAssignments.GetAllAsync(ct)).ToList();
+
+        var managerAssignments =
+            (await _uow.FarmManagerAssignments.GetAllAsync(ct))
+            .ToList();
+
+        var staffAssignments =
+            (await _uow.FarmStaffAssignments.GetAllAsync(ct))
+            .ToList();
+
         IEnumerable<AppUser> visible = users;
-        if (callerRole != UserRole.SystemAdministrator)
+
+        if (callerRole == UserRole.FarmAdministrator)
         {
-            var areaIds = await GetManagedAreaIdsAsync(callerId, ct);
+            var ownedAreaIds = await GetManagedAreaIdsAsync(
+                callerId,
+                ct);
+
             visible = users.Where(user =>
             {
                 if (!CanManageRole(callerRole, user.Role))
                     return false;
+
+                // Explicit employee ownership is mandatory.
+                // Area membership alone does not grant access.
+                if (user.OwningFarmAdministratorId != callerId)
+                    return false;
+
                 var assignedAreaIds = AreaIdsOf(
-                    user, managerAssignments, staffAssignments);
+                    user,
+                    managerAssignments,
+                    staffAssignments);
+
                 return assignedAreaIds.Count > 0
-                    && assignedAreaIds.All(areaIds.Contains);
+                    && assignedAreaIds.All(ownedAreaIds.Contains);
             });
         }
 
@@ -143,20 +199,45 @@ public class UserAdminService : IUserAdminService
         if (user.Id == callerId && !isActive)
             throw AppException.BadRequest("Không thể tự vô hiệu hoá tài khoản đang đăng nhập.");
 
-        if (user.IsActive != isActive)
+        // Prevent deactivation from leaving active Crab Lots
+        // without a valid Manager covering all required areas.
+        if (user.Role == UserRole.FarmManager
+            && user.IsActive
+            && !isActive)
         {
-            user.TokenVersion = checked(user.TokenVersion + 1);
+            var assignedAreaIds =
+                await AssignedAreaIdsAsync(user, ct);
+
+            if (assignedAreaIds.Count > 0)
+            {
+                await EnsureActiveLotsRemainManageableAsync(
+                    user.Id,
+                    new HashSet<Guid>(),
+                    assignedAreaIds,
+                    ct);
+            }
         }
+
+        // Calculate security versions before changing account state.
+        var nextTokenVersion = user.IsActive != isActive
+            ? checked(user.TokenVersion + 1)
+            : user.TokenVersion;
+
+        var nextRefreshTokenVersion = !isActive
+            ? checked(user.RefreshTokenVersion + 1)
+            : user.RefreshTokenVersion;
+
+        user.TokenVersion = nextTokenVersion;
+        user.RefreshTokenVersion = nextRefreshTokenVersion;
+
         user.IsActive = isActive;
         user.UpdatedAt = DateTime.UtcNow;
+
         if (!isActive)
         {
-            // Thu hồi phiên: token cũ hết hạn theo access token, refresh token chết ngay.
             user.RefreshToken = null;
             user.RefreshTokenHash = null;
             user.RefreshTokenExpiry = null;
-            user.RefreshTokenVersion =
-                checked(user.RefreshTokenVersion + 1);
         }
 
         _uow.Users.Update(user);
@@ -170,35 +251,88 @@ public class UserAdminService : IUserAdminService
             isActive ? "Đã kích hoạt tài khoản." : "Đã vô hiệu hoá tài khoản.");
     }
 
-    public async Task<ApiResponse> ResetPasswordAsync(
-        Guid id, string newPassword, UserRole callerRole, Guid callerId, CancellationToken ct = default)
+    public Task<ApiResponse> ResetPasswordAsync(
+    Guid id,
+    string newPassword,
+    UserRole callerRole,
+    Guid callerId,
+    CancellationToken ct = default)
+{
+    return _uow.ExecuteSerializableAsync(
+        transactionCt => ResetPasswordCoreAsync(
+            id,
+            newPassword,
+            callerRole,
+            callerId,
+            transactionCt),
+        ct);
+}
+
+private async Task<ApiResponse> ResetPasswordCoreAsync(
+    Guid id,
+    string newPassword,
+    UserRole callerRole,
+    Guid callerId,
+    CancellationToken ct)
+{
+    if (string.IsNullOrWhiteSpace(newPassword)
+        || newPassword.Length < MinPasswordLength)
     {
-        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < MinPasswordLength)
-            throw AppException.BadRequest(
-                $"Mật khẩu mới phải có ít nhất {MinPasswordLength} ký tự.");
-
-        var user = await _uow.Users.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("User");
-
-        if (!await CanManageAsync(callerRole, user, callerId, ct))
-            throw AppException.Forbidden("Bạn không có quyền quản lý tài khoản này.");
-
-        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword);
-        user.RefreshToken = null;
-        user.RefreshTokenHash = null;
-        user.RefreshTokenExpiry = null;
-        user.RefreshTokenVersion++;
-        user.TokenVersion++;
-        user.UpdatedAt = DateTime.UtcNow;
-
-        _uow.Users.Update(user);
-        await ConfigAudit.WriteAsync(
-            _uow, callerId, "ResetUserPassword",
-            "AppUser", user.Id, "Refresh token revoked", ct);
-        await _uow.SaveChangesAsync(ct);
-
-        return ApiResponse.Ok("Đã đặt lại mật khẩu.");
+        throw AppException.BadRequest(
+            $"The new password must contain at least " +
+            $"{MinPasswordLength} characters.");
     }
+
+    var user = await _uow.Users.GetByIdAsync(id, ct)
+        ?? throw AppException.NotFound("User");
+
+    if (!await CanManageAsync(
+            callerRole,
+            user,
+            callerId,
+            ct))
+    {
+        throw AppException.Forbidden(
+            "You cannot manage this account.");
+    }
+
+    // Calculate the new security versions before mutation.
+    var nextRefreshTokenVersion =
+        checked(user.RefreshTokenVersion + 1);
+
+    var nextTokenVersion =
+        checked(user.TokenVersion + 1);
+
+    var passwordHash =
+        BCrypt.Net.BCrypt.HashPassword(newPassword);
+
+    user.PasswordHash = passwordHash;
+
+    user.RefreshToken = null;
+    user.RefreshTokenHash = null;
+    user.RefreshTokenExpiry = null;
+
+    user.RefreshTokenVersion = nextRefreshTokenVersion;
+    user.TokenVersion = nextTokenVersion;
+
+    user.UpdatedAt = DateTime.UtcNow;
+
+    _uow.Users.Update(user);
+
+    await ConfigAudit.WriteAsync(
+        _uow,
+        callerId,
+        "ResetUserPassword",
+        "AppUser",
+        user.Id,
+        "Refresh token revoked",
+        ct);
+
+    await _uow.SaveChangesAsync(ct);
+
+    return ApiResponse.Ok(
+        "Đã đặt lại mật khẩu.");
+}
 
 
     public Task<ApiResponse<UserDto>> UpdateUserAsync(
@@ -241,26 +375,28 @@ public class UserAdminService : IUserAdminService
             throw AppException.BadRequest(
                 "Full name is required.");
 
-        if (string.IsNullOrWhiteSpace(request.Email))
-            throw AppException.BadRequest(
-                "Email is required.");
-
         var fullName = request.FullName.Trim();
-        var email = request.Email.Trim().ToLowerInvariant();
 
-        if (!new EmailAddressAttribute().IsValid(email))
-            throw AppException.BadRequest(
-                "Invalid email format.");
+        var email =
+            AccountIdentityGuard.NormalizeEmail(
+                request.Email);
 
-        // Check duplicate email
-        var emailExists = await _uow.Users.AnyAsync(
-            u => u.Id != id &&
-                u.Email.ToLower() == email,
-            ct);
+        // Validate changed identifiers only.
+        // Do not force unrelated profile updates to repair legacy data.
+        var emailChanged = !string.Equals(
+            email,
+            user.Email,
+            StringComparison.Ordinal);
 
-        if (emailExists)
-            throw AppException.Conflict(
-                "Email already registered.");
+        if (emailChanged)
+        {
+            var identityGuard = new AccountIdentityGuard(_uow);
+
+            await identityGuard.RequireAvailableIdentifierAsync(
+                email,
+                excludedUserId: user.Id,
+                ct: ct);
+        }
 
         // Update employee information
         user.FullName = fullName;
@@ -900,24 +1036,48 @@ return ApiResponse<UserDto>.Ok(
 
 
 
-    /// <summary>SystemAdministrator: mọi role. FarmAdministrator: chỉ Manager/Staff.</summary>
-    private async Task<bool> CanManageAsync(
-        UserRole callerRole,
-        AppUser target,
-        Guid callerId,
-        CancellationToken ct)
-    {
-        if (callerRole == UserRole.SystemAdministrator)
-            return true;
-        if (!CanManageRole(callerRole, target.Role))
-            return false;
+    /// <summary>
+/// Determines whether an active administrator can manage
+/// the specified account.
+/// Farm Administrators must satisfy both explicit employee
+/// ownership and farming area scope.
+/// </summary>
+private async Task<bool> CanManageAsync(
+    UserRole callerRole,
+    AppUser target,
+    Guid callerId,
+    CancellationToken ct)
+{
+    await RequireActiveAdministratorAsync(
+        callerRole,
+        callerId,
+        ct);
 
-        var targetAreaIds = await AssignedAreaIdsAsync(target, ct);
-        if (targetAreaIds.Count == 0)
-            return false;
-        var managedAreaIds = await GetManagedAreaIdsAsync(callerId, ct);
-        return targetAreaIds.All(managedAreaIds.Contains);
-    }
+    // Preserve existing platform administration privileges.
+    if (callerRole == UserRole.SystemAdministrator)
+        return true;
+
+    if (!CanManageRole(callerRole, target.Role))
+        return false;
+
+    // Explicit ownership is required for every employee
+    // managed by a Farm Administrator.
+    if (target.OwningFarmAdministratorId != callerId)
+        return false;
+
+    var targetAreaIds = await AssignedAreaIdsAsync(
+        target,
+        ct);
+
+    if (targetAreaIds.Count == 0)
+        return false;
+
+    var ownedAreaIds = await GetManagedAreaIdsAsync(
+        callerId,
+        ct);
+
+    return targetAreaIds.All(ownedAreaIds.Contains);
+}
 
     private async Task MoveAssignmentForRoleChangeAsync(
         AppUser user,
@@ -1116,44 +1276,74 @@ return ApiResponse<UserDto>.Ok(
     }
 
     private async Task<HashSet<Guid>> AssignedAreaIdsAsync(
-        AppUser user,
-        CancellationToken ct)
+    AppUser user,
+    CancellationToken ct)
+{
+    if (user.Role == UserRole.FarmManager)
     {
-        if (user.Role == UserRole.FarmManager)
-            return (await _uow.FarmManagerAssignments.FindAsync(
-                    item => item.ManagerUserId == user.Id, ct))
-                .Select(item => item.FarmingAreaId)
-                .ToHashSet();
-        if (user.Role == UserRole.FarmStaff)
-        {
-            var assignment = await _uow.FarmStaffAssignments.FirstOrDefaultAsync(
-                item => item.StaffUserId == user.Id, ct);
-            return assignment is null
-                ? new HashSet<Guid>()
-                : new HashSet<Guid> { assignment.FarmingAreaId };
-        }
-        return new HashSet<Guid>();
+        return (await _uow.FarmManagerAssignments.FindAsync(
+                item => item.ManagerUserId == user.Id,
+                ct))
+            .Select(item => item.FarmingAreaId)
+            .ToHashSet();
     }
 
-    private static HashSet<Guid> AreaIdsOf(
-        AppUser user,
-        IReadOnlyCollection<FarmManagerAssignment> managers,
-        IReadOnlyCollection<FarmStaffAssignment> staff)
+    if (user.Role == UserRole.FarmStaff)
     {
-        if (user.Role == UserRole.FarmManager)
-            return managers
-                .Where(item => item.ManagerUserId == user.Id)
-                .Select(item => item.FarmingAreaId)
-                .ToHashSet();
-        if (user.Role == UserRole.FarmStaff)
+        var assignments =
+            (await _uow.FarmStaffAssignments.FindAsync(
+                item => item.StaffUserId == user.Id,
+                ct))
+            .ToList();
+
+        if (assignments.Count != 1
+            || assignments[0].FarmingAreaId == Guid.Empty)
         {
-            var assignment = staff.FirstOrDefault(item => item.StaffUserId == user.Id);
-            return assignment is null
-                ? new HashSet<Guid>()
-                : new HashSet<Guid> { assignment.FarmingAreaId };
+            return new HashSet<Guid>();
         }
-        return new HashSet<Guid>();
+
+        return new HashSet<Guid>
+        {
+            assignments[0].FarmingAreaId
+        };
     }
+
+    return new HashSet<Guid>();
+}
+
+    private static HashSet<Guid> AreaIdsOf(
+    AppUser user,
+    IReadOnlyCollection<FarmManagerAssignment> managers,
+    IReadOnlyCollection<FarmStaffAssignment> staff)
+{
+    if (user.Role == UserRole.FarmManager)
+    {
+        return managers
+            .Where(item => item.ManagerUserId == user.Id)
+            .Select(item => item.FarmingAreaId)
+            .ToHashSet();
+    }
+
+    if (user.Role == UserRole.FarmStaff)
+    {
+        var assignments = staff
+            .Where(item => item.StaffUserId == user.Id)
+            .ToList();
+
+        if (assignments.Count != 1
+            || assignments[0].FarmingAreaId == Guid.Empty)
+        {
+            return new HashSet<Guid>();
+        }
+
+        return new HashSet<Guid>
+        {
+            assignments[0].FarmingAreaId
+        };
+    }
+
+    return new HashSet<Guid>();
+}
 
     private async Task<UserDto> ToDtoAsync(AppUser user, CancellationToken ct)
     {
@@ -1306,10 +1496,28 @@ return ApiResponse<UserDto>.Ok(
         }
     }
 
-    private async Task<HashSet<Guid>> GetManagedAreaIdsAsync(Guid callerId, CancellationToken ct) =>
-        (await _uow.FarmingAreas.FindAsync(
-            area => area.Administrators.Any(admin => admin.Id == callerId),
-            ct)).Select(area => area.Id).ToHashSet();
+    /// <summary>
+/// Returns farming areas exclusively owned by the
+/// specified active Farm Administrator.
+/// </summary>
+private async Task<HashSet<Guid>> GetManagedAreaIdsAsync(
+    Guid callerId,
+    CancellationToken ct)
+{
+    var areas = await _uow.FarmingAreas.FindAsync(
+        area =>
+            area.Administrators.Count == 1
+            && area.Administrators.Any(admin =>
+                admin.Id == callerId
+                && admin.Role == UserRole.FarmAdministrator
+                && admin.IsActive),
+        ct);
+
+    return areas
+        .Select(area => area.Id)
+        .Where(id => id != Guid.Empty)
+        .ToHashSet();
+}
 
     private static bool CanManageRole(UserRole caller, UserRole target) =>
         caller == UserRole.FarmAdministrator &&

@@ -125,22 +125,73 @@ public class FarmingService : IFarmingService
     public async Task<ApiResponse<NextFarmCodeDto>> GetNextAreaCodeAsync(CancellationToken ct = default)
         => ApiResponse<NextFarmCodeDto>.Ok(new NextFarmCodeDto(await PeekNextFarmCodeAsync(ct)));
 
-    public async Task<ApiResponse<FarmingAreaDto>> CreateAreaAsync(
-        CreateFarmingAreaRequest req, Guid ownerUserId, CancellationToken ct = default)
+    public Task<ApiResponse<FarmingAreaDto>> CreateAreaAsync(
+        CreateFarmingAreaRequest req,
+        Guid ownerUserId,
+        CancellationToken ct = default)
     {
-        if (ownerUserId == Guid.Empty)
-            throw AppException.BadRequest("Farm Administrator (logged-in user) is required to create an area.");
-        if (string.IsNullOrWhiteSpace(req.Name))
-            throw AppException.BadRequest("Name is required.");
-        if (req.AreaSquareMeters is < 0)
-            throw AppException.BadRequest("AreaSquareMeters must be >= 0.");
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => CreateAreaCoreAsync(
+                req,
+                ownerUserId,
+                transactionCt),
+            ct);
+    }
 
-        var administrator = await _uow.Users.GetByIdAsync(ownerUserId, ct)
-            ?? throw AppException.NotFound("Farm Administrator");
-        if (!administrator.IsActive)
-            throw AppException.BadRequest("Farm Administrator is inactive.");
-        if (administrator.Role != UserRole.FarmAdministrator)
-            throw AppException.Forbidden("Chỉ Farm Administrator được tạo khu.");
+    private async Task<ApiResponse<FarmingAreaDto>> CreateAreaCoreAsync(
+        CreateFarmingAreaRequest req,
+        Guid ownerUserId,
+        CancellationToken ct)
+    {
+        if (req is null)
+    {
+        throw AppException.BadRequest(
+            "Request is required.");
+    }
+
+    if (ownerUserId == Guid.Empty)
+    {
+        throw AppException.BadRequest(
+            "A valid Farm Administrator is required.");
+    }
+
+    // Validate the authenticated actor.
+    // The supplied owner ID must match the current account.
+    var actor = await _areas.CurrentUserAsync(ct);
+
+    if (actor is null)
+    {
+        throw AppException.Unauthorized(
+            "Authentication is required to create a farming area.");
+    }
+
+    if (actor.Role != UserRole.FarmAdministrator
+        || actor.Id != ownerUserId)
+    {
+        throw AppException.Forbidden(
+            "A Farm Administrator can only create areas "
+            + "under their own ownership.");
+    }
+
+    if (string.IsNullOrWhiteSpace(req.Name))
+    {
+        throw AppException.BadRequest(
+            "Name is required.");
+    }
+
+    if (req.AreaSquareMeters is < 0)
+    {
+        throw AppException.BadRequest(
+            "AreaSquareMeters must be >= 0.");
+    }
+
+    // Reuse the existing ownership validation.
+    var ownershipGuard = new FarmOwnershipGuard(_uow);
+
+    var administrator =
+        await ownershipGuard.RequireFarmAdministratorAsync(
+            actor.Id,
+            ct);
 
         var status = ParseFarmStatus(req.Status, FarmStatus.Active);
         var area = new FarmingArea
@@ -166,7 +217,23 @@ public class FarmingService : IFarmingService
             MapArea(area, new AreaAdministratorQuery.Person(administrator.Id, administrator.FullName)), "Created.");
     }
 
-    public async Task<ApiResponse<FarmingAreaDto>> UpdateAreaAsync(Guid id, UpdateFarmingAreaRequest req, CancellationToken ct = default)
+    public Task<ApiResponse<FarmingAreaDto>> UpdateAreaAsync(
+        Guid id,
+        UpdateFarmingAreaRequest req,
+        CancellationToken ct = default)
+    {
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => UpdateAreaCoreAsync(
+                id,
+                req,
+                transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse<FarmingAreaDto>> UpdateAreaCoreAsync(
+        Guid id,
+        UpdateFarmingAreaRequest req,
+        CancellationToken ct)
     {
         var area = await RequireAreaAsync(id, requireActive: false, ct);
         await EnsureAreaAsync(area.Id, manage: true, ct);
@@ -329,16 +396,97 @@ public class FarmingService : IFarmingService
     }
 
     /// <summary>
+/// Prevents area deletion from invalidating employee
+/// assignments or removing Crab Lot relationships.
+/// </summary>
+private async Task EnsureAreaCanBeDeletedAsync(
+    Guid farmingAreaId,
+    CancellationToken ct)
+{
+    var hasManagerAssignments =
+        await _uow.FarmManagerAssignments.AnyAsync(
+            assignment =>
+                assignment.FarmingAreaId == farmingAreaId,
+            ct);
+
+    if (hasManagerAssignments)
+    {
+        throw AppException.Conflict(
+            "Cannot delete a farming area with existing "
+            + "Farm Manager assignments. "
+            + "Remove or update the assignments first.");
+    }
+
+    var hasStaffAssignments =
+        await _uow.FarmStaffAssignments.AnyAsync(
+            assignment =>
+                assignment.FarmingAreaId == farmingAreaId,
+            ct);
+
+    if (hasStaffAssignments)
+    {
+        throw AppException.Conflict(
+            "Cannot delete a farming area with existing "
+            + "Farm Staff assignments. "
+            + "Reassign the Staff first.");
+    }
+
+    var hasCrabLotLinks =
+        await _uow.CrabLotAreas.AnyAsync(
+            link =>
+                link.FarmingAreaId == farmingAreaId,
+            ct);
+
+    if (hasCrabLotLinks)
+    {
+        throw AppException.Conflict(
+            "Cannot delete a farming area associated "
+            + "with existing Crab Lots. "
+            + "Close the area instead to preserve history.");
+    }
+}
+
+    /// <summary>
     /// Xoá khu.
     /// Mặc định: chỉ xoá được khi khu đã hết hàng (giữ nguyên hành vi cũ).
     /// cascade=true: xoá luôn cả cây con (cua → hộp → hàng) trong 1 transaction,
     /// và dọn các tham chiếu mềm còn trỏ tới chúng.
     /// </summary>
-    public async Task<ApiResponse> DeleteAreaAsync(
-        Guid id, bool cascade = false, CancellationToken ct = default)
+    public Task<ApiResponse> DeleteAreaAsync(
+        Guid id,
+        bool cascade = false,
+        CancellationToken ct = default)
     {
-        var area = await RequireAreaAsync(id, requireActive: false, ct);
-        await EnsureAreaAsync(area.Id, manage: true, ct);
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => DeleteAreaCoreAsync(
+                id,
+                cascade,
+                transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse> DeleteAreaCoreAsync(
+        Guid id,
+        bool cascade,
+        CancellationToken ct)
+    {
+        var area = await RequireAreaAsync(
+            id,
+            requireActive: false,
+            ct);
+
+        await EnsureAreaAsync(
+            area.Id,
+            manage: true,
+            ct);
+
+        // Dependency protection applies to both normal
+        // and cascade deletion.
+        await EnsureAreaCanBeDeletedAsync(
+            area.Id,
+            ct);
+
+        if (!cascade)
 
         if (!cascade)
         {

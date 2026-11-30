@@ -321,27 +321,39 @@ public class AppDbContext : DbContext
             .HasIndex(u => u.RefreshTokenHash)
             .IsUnique()
             .HasFilter("\"RefreshTokenHash\" IS NOT NULL");
-        // Một Farm Administrator quản lý nhiều khu; mỗi khu chỉ một Farm Administrator.
+        // Each farming area belongs to one Farm Administrator.
+        // Deleting an administrator must not silently remove
+        // existing farming area ownership relationships.
         modelBuilder.Entity<AppUser>()
             .HasMany(u => u.ManagedAreas)
             .WithMany(area => area.Administrators)
             .UsingEntity<Dictionary<string, object>>(
                 "FarmingAreaAdministrators",
+
                 right => right
                     .HasOne<FarmingArea>()
                     .WithMany()
                     .HasForeignKey("FarmingAreaId")
                     .OnDelete(DeleteBehavior.Cascade),
+
                 left => left
                     .HasOne<AppUser>()
                     .WithMany()
                     .HasForeignKey("UserId")
-                    .OnDelete(DeleteBehavior.Cascade),
+                    .OnDelete(DeleteBehavior.ClientNoAction),
+
                 join =>
                 {
-                    join.ToTable("FarmingAreaAdministrators", "be");
-                    join.HasKey("UserId", "FarmingAreaId");
-                    join.HasIndex("FarmingAreaId").IsUnique();
+                    join.ToTable(
+                        "FarmingAreaAdministrators",
+                        "be");
+
+                    join.HasKey(
+                        "UserId",
+                        "FarmingAreaId");
+
+                    join.HasIndex("FarmingAreaId")
+                        .IsUnique();
                 });
 
         modelBuilder.Entity<Alert>()
@@ -1049,15 +1061,15 @@ public class AppDbContext : DbContext
             .IsUnique()
             .HasFilter("\"UserCode\" IS NOT NULL");
 
-        // Employee ownership — WF-01.
-        // A Farm Administrator may own multiple Manager and Staff accounts.
-        // Legacy accounts may remain without explicit ownership.
+        // Employee ownership must not be automatically
+        // cleared when the owning administrator is deleted.
         modelBuilder.Entity<AppUser>()
             .HasOne(user => user.OwningFarmAdministrator)
             .WithMany()
-            .HasForeignKey(user => user.OwningFarmAdministratorId)
+            .HasForeignKey(user =>
+                user.OwningFarmAdministratorId)
             .IsRequired(false)
-            .OnDelete(DeleteBehavior.Restrict);
+            .OnDelete(DeleteBehavior.ClientNoAction);
         modelBuilder.Entity<AppUser>()
             .HasIndex(user => user.OwningFarmAdministratorId);
         modelBuilder.Entity<FarmManagerAssignment>()
