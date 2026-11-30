@@ -1203,7 +1203,8 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<CameraRail>(entity =>
         {
             entity.Property(x => x.Code).HasMaxLength(40);
-            entity.HasIndex(x => x.Code).IsUnique();
+            // 2026-11-30 23:39 (+07): mỗi trại đặt mã khung riêng, chỉ không trùng trong cùng một khu.
+            entity.HasIndex(x => new { x.FarmingAreaId, x.Code }).IsUnique();
             entity.HasIndex(x => x.ControllerDeviceId).IsUnique();
             entity.HasIndex(x => x.FarmingRowId).IsUnique().HasFilter("\"FarmingRowId\" IS NOT NULL");
             entity.Property(x => x.MaxXmm).HasPrecision(8, 2);

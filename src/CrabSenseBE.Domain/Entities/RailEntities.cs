@@ -13,6 +13,8 @@ public class CameraRail : BaseEntity
     public Guid ControllerDeviceId { get; set; }
     public Guid? KioskId { get; set; }
     public string Code { get; set; } = string.Empty;
+    // 2026-11-30 23:39 (+07): quản trị hệ thống cho trại dùng khung hay tạm khóa.
+    public bool IsEnabled { get; set; } = true;
     // 2026-11-29 20:15 (+07): camera gắn trên khung, và vị trí mạch báo gần nhất.
     public Guid? CameraDeviceId { get; set; }
     public decimal? PositionXmm { get; set; }

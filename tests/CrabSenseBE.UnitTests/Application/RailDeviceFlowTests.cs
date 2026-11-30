@@ -17,7 +17,7 @@ public class RailDeviceFlowTests
     public async Task Home_is_a_job_and_the_rail_is_homed_only_when_the_board_says_so()
     {
         var farm = await Farm.CreateAsync("home");
-        await farm.Admin.HomeAsync(farm.RailId);
+        await farm.FarmAdmin.HomeAsync(farm.RailId);
 
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         job.Kind.Should().Be("home");
@@ -40,8 +40,8 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("swap", homed: true);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await farm.Admin.StartNextAsync(farm.RailId);
-        await farm.Admin.HomeAsync(farm.RailId);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
+        await farm.FarmAdmin.HomeAsync(farm.RailId);
 
         var runs = await farm.Db.RailCaptureRuns.ToListAsync();
         runs.Should().ContainSingle(x => x.Kind == "immediate" && x.Phase == "cleared" && x.FinishedAt != null);
@@ -53,13 +53,13 @@ public class RailDeviceFlowTests
     public async Task Manual_move_finishes_with_moved_and_keeps_the_rail_homed()
     {
         var farm = await Farm.CreateAsync("jog", homed: true);
-        await farm.Admin.JogAsync(farm.RailId, "x", -20);
+        await farm.FarmAdmin.JogAsync(farm.RailId, "x", -20);
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         job.Axis.Should().Be("x");
         job.Distance.Should().Be(-20);
 
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "moved", RunId: job.RunId, X: 80, Z: 100));
-        var status = await farm.Admin.StatusAsync(farm.RailId);
+        var status = await farm.FarmAdmin.StatusAsync(farm.RailId);
         status.Homed.Should().BeTrue();
         status.CurrentKind.Should().BeNull();
         status.PositionX.Should().Be(80);
@@ -70,7 +70,7 @@ public class RailDeviceFlowTests
     public async Task A_failed_home_ends_without_retry_and_without_a_gap_alert()
     {
         var farm = await Farm.CreateAsync("nohome");
-        await farm.Admin.HomeAsync(farm.RailId);
+        await farm.FarmAdmin.HomeAsync(farm.RailId);
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "fail", Reason: "Không thấy mạch"));
 
         var rail = await farm.Rail();
@@ -90,7 +90,7 @@ public class RailDeviceFlowTests
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "fault", Reason: "Kẹt"));
         await farm.Device.JobForDeviceAsync(farm.DeviceCode);
 
-        await farm.Admin.SetZeroAsync(farm.RailId);
+        await farm.FarmAdmin.SetZeroAsync(farm.RailId);
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         job.Kind.Should().Be("setzero");
         (await farm.Rail()).IsHomed.Should().BeFalse();
@@ -108,11 +108,11 @@ public class RailDeviceFlowTests
     public async Task Set_zero_is_refused_while_offline_or_busy()
     {
         var farm = await Farm.CreateAsync("zeroff", homed: true);
-        await farm.Admin.Awaiting(a => a.SetZeroAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.Awaiting(a => a.SetZeroAsync(farm.RailId)).Should().ThrowAsync<AppException>();
 
         await farm.Device.JobForDeviceAsync(farm.DeviceCode);
-        await farm.Admin.JogAsync(farm.RailId, "x", 5);
-        await farm.Admin.Awaiting(a => a.SetZeroAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.JogAsync(farm.RailId, "x", 5);
+        await farm.FarmAdmin.Awaiting(a => a.SetZeroAsync(farm.RailId)).Should().ThrowAsync<AppException>();
         (await farm.Rail()).CurrentKind.Should().Be("manual");
     }
 
@@ -123,25 +123,25 @@ public class RailDeviceFlowTests
         var farm = await Farm.CreateAsync("hand", homed: true);
         await farm.Device.JobForDeviceAsync(farm.DeviceCode);
 
-        await farm.Admin.SetManualModeAsync(farm.RailId, true);
+        await farm.FarmAdmin.SetManualModeAsync(farm.RailId, true);
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         job.Kind.Should().Be("release");
         (await farm.Rail()).IsHomed.Should().BeTrue();
 
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "released", RunId: job.RunId));
-        var status = await farm.Admin.StatusAsync(farm.RailId);
+        var status = await farm.FarmAdmin.StatusAsync(farm.RailId);
         status.MotorsReleased.Should().BeTrue();
         status.Homed.Should().BeFalse();
         status.CurrentKind.Should().BeNull();
         (await farm.Db.RailCaptureRuns.SingleAsync(x => x.Kind == "release")).Phase.Should().Be("done");
-        await farm.Admin.Awaiting(a => a.HomeAsync(farm.RailId)).Should().ThrowAsync<AppException>();
-        await farm.Admin.Awaiting(a => a.JogAsync(farm.RailId, "x", 5)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.Awaiting(a => a.HomeAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.Awaiting(a => a.JogAsync(farm.RailId, "x", 5)).Should().ThrowAsync<AppException>();
 
-        await farm.Admin.SetManualModeAsync(farm.RailId, false);
+        await farm.FarmAdmin.SetManualModeAsync(farm.RailId, false);
         job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         job.Kind.Should().Be("hold");
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "locked", RunId: job.RunId));
-        status = await farm.Admin.StatusAsync(farm.RailId);
+        status = await farm.FarmAdmin.StatusAsync(farm.RailId);
         status.MotorsReleased.Should().BeFalse();
         status.Homed.Should().BeFalse();
         status.CurrentKind.Should().BeNull();
@@ -157,7 +157,7 @@ public class RailDeviceFlowTests
         (await farm.Rail()).MotorsReleased.Should().BeTrue();
         (await farm.Rail()).IsHomed.Should().BeFalse();
 
-        await farm.Admin.SetZeroAsync(farm.RailId);
+        await farm.FarmAdmin.SetZeroAsync(farm.RailId);
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "homed", RunId: job.RunId, X: 0, Z: 0));
         (await farm.Rail()).MotorsReleased.Should().BeFalse();
@@ -172,14 +172,14 @@ public class RailDeviceFlowTests
     public async Task Hand_mode_is_refused_while_offline_or_busy_and_an_old_release_is_dropped()
     {
         var farm = await Farm.CreateAsync("handold", homed: true);
-        await farm.Admin.Awaiting(a => a.SetManualModeAsync(farm.RailId, true)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.Awaiting(a => a.SetManualModeAsync(farm.RailId, true)).Should().ThrowAsync<AppException>();
 
         await farm.Device.JobForDeviceAsync(farm.DeviceCode);
-        await farm.Admin.JogAsync(farm.RailId, "x", 5);
-        await farm.Admin.Awaiting(a => a.SetManualModeAsync(farm.RailId, true)).Should().ThrowAsync<AppException>();
-        await farm.Admin.CancelAsync(farm.RailId);
+        await farm.FarmAdmin.JogAsync(farm.RailId, "x", 5);
+        await farm.FarmAdmin.Awaiting(a => a.SetManualModeAsync(farm.RailId, true)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.CancelAsync(farm.RailId);
 
-        await farm.Admin.SetManualModeAsync(farm.RailId, true);
+        await farm.FarmAdmin.SetManualModeAsync(farm.RailId, true);
         var rail = await farm.Rail();
         rail.CurrentLeasedAt = DateTime.UtcNow.AddMinutes(-1);
         await farm.Db.SaveChangesAsync();
@@ -195,11 +195,11 @@ public class RailDeviceFlowTests
     public async Task Speed_is_a_percentage_and_a_slow_move_gets_more_time()
     {
         var farm = await Farm.CreateAsync("speed", homed: true);
-        await farm.Admin.Awaiting(a => a.SetCaptureAsync(farm.RailId, 101, 300, false, 0))
+        await farm.FarmAdmin.Awaiting(a => a.SetCaptureAsync(farm.RailId, 101, 300, false, 0))
             .Should().ThrowAsync<AppException>();
-        await farm.Admin.SetCaptureAsync(farm.RailId, 1, 300, false, 0);
+        await farm.FarmAdmin.SetCaptureAsync(farm.RailId, 1, 300, false, 0);
         await farm.Device.JobForDeviceAsync(farm.DeviceCode);
-        await farm.Admin.JogAsync(farm.RailId, "z", 500);
+        await farm.FarmAdmin.JogAsync(farm.RailId, "z", 500);
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         job.SpeedPercent.Should().Be(1);
 
@@ -207,13 +207,13 @@ public class RailDeviceFlowTests
         run.StartedAt = DateTime.UtcNow.AddMinutes(-10);
         await farm.Db.SaveChangesAsync();
         // còn trong thời gian cho phép: khung vẫn bận
-        await farm.Admin.Awaiting(a => a.StartNextAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.Awaiting(a => a.StartNextAsync(farm.RailId)).Should().ThrowAsync<AppException>();
         (await farm.Rail()).CurrentKind.Should().Be("manual");
 
         run.StartedAt = DateTime.UtcNow.AddHours(-2);
         await farm.Db.SaveChangesAsync();
         // quá hạn: bỏ việc và mất gốc, nên lần gọi này báo chưa về gốc
-        await farm.Admin.Awaiting(a => a.StartNextAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.Awaiting(a => a.StartNextAsync(farm.RailId)).Should().ThrowAsync<AppException>();
         (await farm.Rail()).CurrentKind.Should().BeNull();
         (await farm.Rail()).IsHomed.Should().BeFalse();
     }
@@ -223,7 +223,7 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("unhome", homed: true);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
 
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "unhomed", Reason: "Mạch mất gốc"));
 
@@ -240,14 +240,14 @@ public class RailDeviceFlowTests
     public async Task Lost_origin_report_keeps_a_manual_move_and_a_stopped_capture()
     {
         var farm = await Farm.CreateAsync("keepjob", homed: true);
-        await farm.Admin.JogAsync(farm.RailId, "x", 5);
+        await farm.FarmAdmin.JogAsync(farm.RailId, "x", 5);
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "unhomed"));
         (await farm.Rail()).CurrentKind.Should().Be("manual");
         await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "moved", null);
 
         var other = await Farm.CreateAsync("keepshot", homed: true);
         await other.Manager.RequestCaptureAsync(other.RailId, other.Boxes[0]);
-        await other.Admin.StartNextAsync(other.RailId);
+        await other.FarmAdmin.StartNextAsync(other.RailId);
         await other.Device.ReportFromDeviceAsync(other.DeviceCode, "stopped", other.Boxes[0]);
         await other.Device.ReportAsync(new RailReport(other.DeviceCode, "unhomed"));
         var rail = await other.Rail();
@@ -266,9 +266,9 @@ public class RailDeviceFlowTests
         };
         farm.Db.Add(camera);
         await farm.Db.SaveChangesAsync();
-        await farm.Admin.UpdateRailAsync(farm.RailId, farm.ControllerId, "RAY-job", null, null, camera.Id);
+        await farm.Admin.UpdateRailAsync(farm.RailId, farm.ControllerId, "RAY-job", null, camera.Id);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
 
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         job.BoxCode.Should().Be("job-0");
@@ -285,7 +285,7 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("stale", homed: true, boxes: 2);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
 
         await farm.Device.Awaiting(d => d.ReportAsync(
                 new RailReport(farm.DeviceCode, "stopped", farm.Boxes[0], RunId: Guid.NewGuid())))
@@ -305,7 +305,7 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("shot", homed: true);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
         var run = (await farm.Db.RailCaptureRuns.SingleAsync()).Id;
 
         await farm.Device.Awaiting(d => d.PrepareImageAsync(farm.DeviceCode, farm.Boxes[0], run))
@@ -327,7 +327,7 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("late", homed: true);
         var request = await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
         var run = (await farm.Db.RailCaptureRuns.SingleAsync()).Id;
         await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "stopped", farm.Boxes[0]);
         await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "lost", farm.Boxes[0]);
@@ -350,9 +350,9 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("nolate", homed: true);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
         var run = (await farm.Db.RailCaptureRuns.SingleAsync()).Id;
-        await farm.Admin.CancelAsync(farm.RailId);
+        await farm.FarmAdmin.CancelAsync(farm.RailId);
 
         await farm.Device.Awaiting(d => d.PrepareImageAsync(farm.DeviceCode, farm.Boxes[0], run))
             .Should().ThrowAsync<AppException>();
@@ -362,7 +362,7 @@ public class RailDeviceFlowTests
     public async Task Retries_cells_layout_and_one_rail_per_box_are_enforced()
     {
         var farm = await Farm.CreateAsync("rules", boxes: 2);
-        await farm.Admin.Awaiting(d => d.SetCaptureAsync(farm.RailId, 40, 300, false, 3))
+        await farm.FarmAdmin.Awaiting(d => d.SetCaptureAsync(farm.RailId, 40, 300, false, 3))
             .Should().ThrowAsync<AppException>().WithMessage("BR-75");
         await farm.FarmAdmin.Awaiting(d => d.MoveSlotAsync(farm.RailId, farm.Boxes[0], 3, 0))
             .Should().ThrowAsync<AppException>().WithMessage("BR-87");
@@ -384,7 +384,7 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("remove", homed: true, boxes: 2);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await farm.Admin.StartNextAsync(farm.RailId);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[1]);
 
         await farm.FarmAdmin.Awaiting(d => d.RemoveSlotAsync(farm.RailId, farm.Boxes[0]))
@@ -401,8 +401,8 @@ public class RailDeviceFlowTests
     public async Task Audit_keeps_old_and_new_limits_and_stops()
     {
         var farm = await Farm.CreateAsync("audit");
-        await farm.Admin.SetLimitsAsync(farm.RailId, 900, 700);
-        await farm.Admin.ConfirmStopAsync(farm.RailId, farm.Boxes[0], 150.5m, 120);
+        await farm.FarmAdmin.SetLimitsAsync(farm.RailId, 900, 700);
+        await farm.FarmAdmin.ConfirmStopAsync(farm.RailId, farm.Boxes[0], 150.5m, 120);
 
         var details = (await farm.Db.OperationLogs.Where(x => x.EntityId == farm.RailId).ToListAsync())
             .Select(x => x.Details!).ToList();
@@ -414,16 +414,16 @@ public class RailDeviceFlowTests
     public void Corners_fill_a_two_tier_three_column_rack()
     {
         var rig = new RailRig();
-        rig.SetLimits(RailRole.SystemAdmin, 900, 600);
+        rig.SetLimits(RailRole.FarmAdmin, 900, 600);
         var cells = new[] { (0, 0), (0, 2), (1, 0), (1, 1), (1, 2) };
         var ids = cells.ToDictionary(x => x, _ => Guid.NewGuid());
         foreach (var (tier, column) in cells)
             rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = ids[(tier, column)], Tier = tier, Column = column });
-        rig.ConfirmStop(RailRole.SystemAdmin, ids[(0, 0)], 100, 400);
-        rig.ConfirmStop(RailRole.SystemAdmin, ids[(0, 2)], 500, 410);
-        rig.ConfirmStop(RailRole.SystemAdmin, ids[(1, 0)], 110, 100);
+        rig.ConfirmStop(RailRole.FarmAdmin, ids[(0, 0)], 100, 400);
+        rig.ConfirmStop(RailRole.FarmAdmin, ids[(0, 2)], 500, 410);
+        rig.ConfirmStop(RailRole.FarmAdmin, ids[(1, 0)], 110, 100);
 
-        rig.FillFromCorners(RailRole.SystemAdmin, tiers: 2, columns: 3).Ok.Should().BeTrue();
+        rig.FillFromCorners(RailRole.FarmAdmin, tiers: 2, columns: 3).Ok.Should().BeTrue();
 
         var middle = rig.Slots.Single(x => x.BoxId == ids[(1, 1)]);
         middle.StopX.Should().Be(310);
@@ -437,7 +437,7 @@ public class RailDeviceFlowTests
         foreach (var box in farm.Boxes)
         {
             await farm.Manager.RequestCaptureAsync(farm.RailId, box);
-            await farm.Admin.StartNextAsync(farm.RailId);
+            await farm.FarmAdmin.StartNextAsync(farm.RailId);
             await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "stopped", box);
             await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "image", box);
         }
@@ -462,8 +462,8 @@ public class RailDeviceFlowTests
 
         var used = await Farm.CreateAsync("used", homed: true);
         await used.Manager.RequestCaptureAsync(used.RailId, used.Boxes[0]);
-        await used.Admin.StartNextAsync(used.RailId);
-        await used.Admin.CancelAsync(used.RailId);
+        await used.FarmAdmin.StartNextAsync(used.RailId);
+        await used.FarmAdmin.CancelAsync(used.RailId);
         await used.Admin.Awaiting(d => d.DeleteRailAsync(used.RailId))
             .Should().ThrowAsync<AppException>().Where(x => x.StatusCode == 409);
     }
@@ -517,11 +517,11 @@ public class RailDeviceFlowTests
                 admin.Id, farmAdmin.Id, manager.Id, boxRows.Select(x => x.Id).ToList());
             var railId = await farm.Admin.RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
             farm = farm with { RailId = railId };
-            await farm.Admin.SetLimitsAsync(railId, 800, 600);
+            await farm.FarmAdmin.SetLimitsAsync(railId, 800, 600);
             for (var i = 0; i < boxRows.Count; i++)
             {
                 await farm.FarmAdmin.AssignSlotAsync(railId, boxRows[i].Id, 0, i);
-                await farm.Admin.ConfirmStopAsync(railId, boxRows[i].Id, 100 + i * 40, 100);
+                await farm.FarmAdmin.ConfirmStopAsync(railId, boxRows[i].Id, 100 + i * 40, 100);
             }
             if (homed)
             {

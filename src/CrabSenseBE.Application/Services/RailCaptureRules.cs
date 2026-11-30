@@ -47,6 +47,7 @@ public sealed class RailWork
 /// Luật khung ray chạy trên máy chủ, không gửi lệnh thẳng tới ESP.
 /// RailDesk nạp và ghi lại trạng thái. Restore chỉ dành cho lần nạp đó.
 /// </summary>
+// 2026-11-30 23:39 (+07): điều khiển và thiết lập khung chuyển từ quản trị hệ thống sang quản trị viên trại.
 public sealed class RailRig
 {
     public const decimal SoftMarginMm = 10m;
@@ -130,7 +131,7 @@ public sealed class RailRig
     // đã về gốc khi mạch báo xong. Việc đang chạy bị hủy, vì hiệu chuẩn được ưu tiên (BR-79).
     public RailDecision RequestHome(RailRole role)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         if (MotorsReleased)
             return new RailDecision(false, ReleasedMessage);
@@ -146,7 +147,7 @@ public sealed class RailRig
     // 2026-11-30 17:07 (+07): đặt gốc tại vị trí hiện tại, dùng sau khi mất mạng, mất điện hoặc lỗi.
     public RailDecision RequestSetZero(RailRole role)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         if (Current != null)
             return new RailDecision(false, "BR-78");
@@ -163,7 +164,7 @@ public sealed class RailRig
 
     private RailDecision RequestMotorMode(RailRole role, string kind)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         if (Current != null)
             return new RailDecision(false, "BR-78");
@@ -190,6 +191,18 @@ public sealed class RailRig
             return new RailDecision(true, "synced");
         Current = null;
         return new RailDecision(true, "locked");
+    }
+
+    // 2026-11-30 23:39 (+07): quản trị hệ thống tạm khóa khung của trại: bỏ việc đang chạy, yêu cầu đang chờ và cửa sổ lịch.
+    public void Suspend()
+    {
+        MarkAsk(Current?.BoxId, "cancelled");
+        foreach (var ask in Waiting.Where(w => w.Status == "waiting"))
+            ask.Status = "cancelled";
+        Current = null;
+        RoundKey = "";
+        RoundMinutes = DefaultWindowMinutes;
+        RoundLast = null;
     }
 
     /// <summary>Bỏ việc đang chạy mà không đụng tới gốc.</summary>
@@ -251,7 +264,7 @@ public sealed class RailRig
 
     public RailDecision SetLimits(RailRole role, decimal maxX, decimal maxZ)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         if (maxX <= SoftMarginMm * 2 || maxZ <= SoftMarginMm * 2)
             return new RailDecision(false, "BR-75");
@@ -286,7 +299,7 @@ public sealed class RailRig
 
     public RailDecision FillFromCorners(RailRole role, int tiers = 3, int columns = 2)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         var topLeft = Corner(0, 0);
         var topRight = Corner(0, columns - 1);
@@ -320,7 +333,7 @@ public sealed class RailRig
 
     public RailDecision Cancel(RailRole role)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         if (Current == null)
             return new RailDecision(false, "BR-78");
@@ -395,7 +408,7 @@ public sealed class RailRig
 
     public RailDecision ConfirmStop(RailRole role, Guid boxId, decimal x, decimal z)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         var slot = Slots.FirstOrDefault(s => s.BoxId == boxId);
         if (slot == null)
@@ -410,7 +423,7 @@ public sealed class RailRig
 
     public RailDecision ResumeSchedule(RailRole role)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         SchedulePaused = false;
         return new RailDecision(true, "BR-76");
@@ -432,7 +445,7 @@ public sealed class RailRig
 
     public RailDecision ManualMove(RailRole role)
     {
-        if (role != RailRole.SystemAdmin)
+        if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         if (MotorsReleased)
             return new RailDecision(false, ReleasedMessage);

@@ -27,33 +27,54 @@ public sealed class RailsController : ControllerBase
         _configuration = configuration;
     }
 
-    // 2026-11-29 19:48 (+07): thêm quyền đọc cho quản lý trại, và hai đường đọc cấu hình ô, hộp.
-    // RailDesk còn lọc theo khu được giao.
-    private const string StatusReaders = AppRoles.Platform + "," + AppRoles.FarmManager;
-    private const string LayoutReaders = StatusReaders + "," + AppRoles.FarmManage;
+    // 2026-11-30 23:39 (+07): quản trị hệ thống chỉ thêm, nối, cho dùng hoặc khóa, gỡ. Quản trị viên trại thiết lập và
+    // điều khiển. Quản lý trại dùng. RailDesk còn lọc theo khu được giao.
+    private const string FarmReaders = AppRoles.FarmManage + "," + AppRoles.FarmManager;
 
     [HttpGet]
-    [Authorize(Roles = StatusReaders)]
+    [Authorize(Roles = FarmReaders)]
     public async Task<IActionResult> List(CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailStatus>>.Ok(await _desk.ListAsync(ct)));
 
+    [HttpGet("platform")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> PlatformList(CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailPlatformView>>.Ok(await _desk.PlatformListAsync(ct)));
+
+    [HttpPut("{id:guid}/enabled")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> SetRailEnabled(Guid id, [FromBody] EnabledBody body, CancellationToken ct)
+    {
+        await _desk.SetRailEnabledAsync(id, body.Enabled, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPut("{id:guid}/row")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> Row(Guid id, [FromBody] RailRowBody body, CancellationToken ct)
+    {
+        await _desk.SetRowAsync(id, body.FarmingRowId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
     [HttpGet("layouts")]
-    [Authorize(Roles = LayoutReaders)]
+    [Authorize(Roles = FarmReaders)]
     public async Task<IActionResult> Layouts(CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailLayoutView>>.Ok(await _desk.LayoutsAsync(ct)));
 
     // 2026-11-30 00:20 (+07): danh sách dãy của khu cho biểu mẫu khung ray.
     [HttpGet("rows")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Rows([FromQuery] Guid farmingAreaId, CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailRowView>>.Ok(await _desk.RowsAsync(farmingAreaId, ct)));
 
     [HttpGet("{id:guid}/slots")]
-    [Authorize(Roles = LayoutReaders)]
+    [Authorize(Roles = FarmReaders)]
     public async Task<IActionResult> Slots(Guid id, CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailSlotView>>.Ok(await _desk.SlotsAsync(id, ct)));
 
     [HttpGet("{id:guid}")]
+    [Authorize(Roles = FarmReaders)]
     public async Task<IActionResult> Detail(Guid id, CancellationToken ct)
         => Ok(ApiResponse<RailStatus>.Ok(await _desk.StatusAsync(id, ct)));
 
@@ -62,8 +83,7 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Register([FromBody] RegisterRailBody body, CancellationToken ct)
     {
         var id = await _desk.RegisterAsync(
-            body.FarmingAreaId, body.ControllerDeviceId, body.Code, body.FarmingRowId, body.KioskId,
-            body.CameraDeviceId, ct);
+            body.FarmingAreaId, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct);
         return Ok(ApiResponse<Guid>.Ok(id));
     }
 
@@ -73,7 +93,7 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Update(Guid id, [FromBody] RailEditBody body, CancellationToken ct)
     {
         await _desk.UpdateRailAsync(
-            id, body.ControllerDeviceId, body.Code, body.FarmingRowId, body.KioskId, body.CameraDeviceId, ct);
+            id, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct);
         return Ok(ApiResponse.Ok());
     }
 
@@ -94,7 +114,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/homed")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Homed(Guid id, CancellationToken ct)
     {
         await _desk.MarkHomedAsync(id, ct);
@@ -102,11 +122,12 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/status")]
+    [Authorize(Roles = FarmReaders)]
     public async Task<IActionResult> Status(Guid id, CancellationToken ct)
         => Ok(ApiResponse<RailStatus>.Ok(await _desk.StatusAsync(id, ct)));
 
     [HttpPut("{id:guid}/calibration")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Calibration(Guid id, [FromBody] CalibrationBody body, CancellationToken ct)
     {
         await _desk.SetLimitsAsync(id, body.MaxX, body.MaxZ, ct);
@@ -122,7 +143,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPut("{id:guid}/stops/{boxId:guid}")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Stop(Guid id, Guid boxId, [FromBody] StopBody body, CancellationToken ct)
     {
         await _desk.ConfirmStopAsync(id, boxId, body.X, body.Z, ct);
@@ -130,7 +151,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/home")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Home(Guid id, CancellationToken ct)
     {
         await _desk.HomeAsync(id, ct);
@@ -139,7 +160,7 @@ public sealed class RailsController : ControllerBase
 
     // 2026-11-30 17:07 (+07): đặt gốc tại vị trí hiện tại.
     [HttpPost("{id:guid}/set-zero")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> SetZero(Guid id, CancellationToken ct)
     {
         await _desk.SetZeroAsync(id, ct);
@@ -148,7 +169,7 @@ public sealed class RailsController : ControllerBase
 
     // 2026-11-30 22:47 (+07): chế độ chỉnh tay: enabled = true nhả động cơ, false khóa lại.
     [HttpPost("{id:guid}/manual-mode")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> ManualMode(Guid id, [FromBody] ManualModeBody body, CancellationToken ct)
     {
         await _desk.SetManualModeAsync(id, body.Enabled, ct);
@@ -172,7 +193,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPut("{id:guid}/capture-settings")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> CaptureSettings(Guid id, [FromBody] CaptureSettingsBody body, CancellationToken ct)
     {
         await _desk.SetCaptureAsync(id, body.SpeedPercent, body.SettleMs, body.UseIrLamp, body.Retries, ct);
@@ -196,7 +217,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/stops/interpolate")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Interpolate(Guid id, CancellationToken ct)
     {
         await _desk.InterpolateAsync(id, ct);
@@ -204,7 +225,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/resume")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Resume(Guid id, CancellationToken ct)
     {
         await _desk.ResumeAsync(id, ct);
@@ -212,7 +233,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/jog")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Jog(Guid id, [FromBody] JogBody body, CancellationToken ct)
     {
         await _desk.JogAsync(id, body.Axis, body.DistanceMm, ct);
@@ -220,7 +241,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/cancel")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Cancel(Guid id, CancellationToken ct)
     {
         await _desk.CancelAsync(id, ct);
@@ -228,12 +249,12 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/next")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Next(Guid id, CancellationToken ct)
         => Ok(ApiResponse<RailStatus>.Ok(await _desk.StartNextAsync(id, ct)));
 
     [HttpPost("{id:guid}/stopped")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Stopped(Guid id, CancellationToken ct)
     {
         await _desk.MarkStoppedAsync(id, ct);
@@ -241,7 +262,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/image")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Image(
         Guid id, [FromBody] CaptureBody body, [FromServices] RailAiQueue ai, CancellationToken ct)
     {
@@ -252,7 +273,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/fail")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Fail(Guid id, CancellationToken ct)
     {
         await _desk.FailCaptureAsync(id, ct);
@@ -260,7 +281,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/fault")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Fault(Guid id, CancellationToken ct)
     {
         await _desk.MotionFaultAsync(id, ct);
@@ -268,7 +289,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/lost")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Lost(Guid id, CancellationToken ct)
     {
         await _desk.LostServerAsync(id, ct);
@@ -276,7 +297,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/schedules")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> AddSchedule(Guid id, [FromBody] ScheduleBody body, CancellationToken ct)
     {
         var scheduleId = await _desk.AddScheduleAsync(id, body.MinuteOfDay, body.Days, ct);
@@ -284,12 +305,12 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/schedules")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Schedules(Guid id, CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailScheduleView>>.Ok(await _desk.SchedulesAsync(id, ct)));
 
     [HttpPut("{id:guid}/schedules/{scheduleId:guid}")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> UpdateSchedule(Guid id, Guid scheduleId, [FromBody] ScheduleEditBody body, CancellationToken ct)
     {
         await _desk.UpdateScheduleAsync(id, scheduleId, body.MinuteOfDay, body.Days, body.Enabled, ct);
@@ -297,7 +318,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpDelete("{id:guid}/schedules/{scheduleId:guid}")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> DeleteSchedule(Guid id, Guid scheduleId, CancellationToken ct)
     {
         await _desk.DeleteScheduleAsync(id, scheduleId, ct);
@@ -305,6 +326,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpGet("{id:guid}/runs")]
+    [Authorize(Roles = FarmReaders)]
     public async Task<IActionResult> Runs(
         Guid id,
         [FromQuery] Guid? boxId,
@@ -334,11 +356,11 @@ public sealed class RailsController : ControllerBase
     // 2026-11-30 23:00 (+07): xem camera đang thấy gì khi chỉnh điểm dừng. Mỗi lần hỏi cũng là lời nhắc kiosk
     // gửi hình mới. Chưa có hình thì data để trống.
     [HttpGet("{id:guid}/preview")]
-    [Authorize(Roles = StatusReaders)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Preview(
         Guid id, [FromServices] RailPreviewStore preview, CancellationToken ct)
     {
-        await _desk.StatusAsync(id, ct);
+        await _desk.EnsureSetupAsync(id, ct);
         preview.Ask(id);
         var frame = preview.Latest(id);
         Response.Headers.CacheControl = "no-store";
@@ -459,7 +481,7 @@ public sealed class RailsController : ControllerBase
     [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> CheckStoredImages(
         [FromServices] RailImageReconciler reconciler, CancellationToken ct)
-        => Ok(ApiResponse<RailReconcileReport>.Ok(await reconciler.RunAsync(false, ct)));
+        => Ok(ApiResponse<RailReconcileReport>.Ok(WithoutFarmData(await reconciler.RunAsync(false, ct))));
 
     [HttpPost("images/reconcile")]
     [Authorize(Roles = AppRoles.Platform)]
@@ -472,16 +494,21 @@ public sealed class RailsController : ControllerBase
             if (item.MediaAssetId is Guid media)
                 await ai.TryQueueAsync(media, ct);
         }
-        return Ok(ApiResponse<RailReconcileReport>.Ok(report));
+        return Ok(ApiResponse<RailReconcileReport>.Ok(WithoutFarmData(report)));
     }
+
+    // 2026-11-30 23:39 (+07): đối soát là việc kỹ thuật, không trả mã hộp và mã ảnh của trại.
+    private static RailReconcileReport WithoutFarmData(RailReconcileReport report)
+        => report with { Items = report.Items.Select(x => x with { BoxId = null, MediaAssetId = null }).ToList() };
 
     // 2026-11-30 01:00 (+07): danh sách yêu cầu chụp chưa kết thúc.
     [HttpGet("{id:guid}/capture-requests")]
-    [Authorize(Roles = StatusReaders)]
+    [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> OpenCaptures(Guid id, CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailCaptureView>>.Ok(await _desk.OpenCapturesAsync(id, ct)));
 
     [HttpGet("{id:guid}/capture-requests/{requestId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> CaptureStatus(Guid id, Guid requestId, CancellationToken ct)
     {
         var view = await _desk.GetCaptureAsync(requestId, ct);
@@ -541,10 +568,11 @@ internal sealed class RailPictureStore(IMediaStorageService inner) : IMediaStora
 }
 
 public sealed record RegisterRailBody(
-    Guid FarmingAreaId, Guid ControllerDeviceId, string Code, Guid? FarmingRowId, Guid? KioskId,
+    Guid FarmingAreaId, Guid ControllerDeviceId, string Code, Guid? KioskId = null,
     Guid? CameraDeviceId = null);
 public sealed record RailEditBody(
-    Guid ControllerDeviceId, string Code, Guid? FarmingRowId, Guid? KioskId, Guid? CameraDeviceId);
+    Guid ControllerDeviceId, string Code, Guid? KioskId, Guid? CameraDeviceId);
+public sealed record RailRowBody(Guid? FarmingRowId);
 public sealed record CalibrationBody(decimal MaxX, decimal MaxZ);
 public sealed record SlotBody(Guid BoxId, int Tier, int Column);
 public sealed record StopBody(decimal X, decimal Z);

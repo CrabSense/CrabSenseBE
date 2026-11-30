@@ -81,14 +81,14 @@ public class RailCaptureFlowTests
     {
         var rig = new RailRig();
         rig.Home();
-        rig.SetLimits(RailRole.SystemAdmin, 800, 600).Ok.Should().BeTrue();
+        rig.SetLimits(RailRole.FarmAdmin, 800, 600).Ok.Should().BeTrue();
         var a = Guid.NewGuid();
         var b = Guid.NewGuid();
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = a, Tier = 1, Column = 1 }).Ok.Should().BeTrue();
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = b, Tier = 1, Column = 2 }).Ok.Should().BeTrue();
-        rig.ConfirmStop(RailRole.SystemAdmin, a, 120, 200);
-        rig.ConfirmStop(RailRole.SystemAdmin, b, 400, 200);
-        rig.ResumeSchedule(RailRole.SystemAdmin);
+        rig.ConfirmStop(RailRole.FarmAdmin, a, 120, 200);
+        rig.ConfirmStop(RailRole.FarmAdmin, b, 400, 200);
+        rig.ResumeSchedule(RailRole.FarmAdmin);
         return rig;
     }
 }
@@ -118,7 +118,7 @@ public class RailCaptureBusinessTests
     public void Recalibration_MarksStopsAndPausesSchedule()
     {
         var rig = HomedRig();
-        rig.SetLimits(RailRole.SystemAdmin, 900, 700).Code.Should().Be("BR-76");
+        rig.SetLimits(RailRole.FarmAdmin, 900, 700).Code.Should().Be("BR-76");
         rig.SchedulePaused.Should().BeTrue();
         rig.Slots.Should().OnlyContain(s => s.StopStatus == "needs_check");
         rig.ScheduledBoxes().Should().BeEmpty();
@@ -128,11 +128,11 @@ public class RailCaptureBusinessTests
     {
         var rig = new RailRig();
         rig.Home();
-        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        rig.SetLimits(RailRole.FarmAdmin, 800, 600);
         var box = Guid.NewGuid();
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
-        rig.ConfirmStop(RailRole.SystemAdmin, box, 120, 200);
-        rig.ResumeSchedule(RailRole.SystemAdmin);
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 120, 200);
+        rig.ResumeSchedule(RailRole.FarmAdmin);
         return rig;
     }
 }
@@ -140,19 +140,22 @@ public class RailCaptureBusinessTests
 public class RailCaptureBrTests
 {
     [Fact]
-    public void Br73_OnlySystemAdminCalibratesOrJogs()
+    // 2026-11-30 23:43 (+07): điều khiển khung là việc của quản trị viên trại, không phải quản trị hệ thống.
+    public void Br73_OnlyFarmAdminCalibratesOrJogs()
     {
         var rig = new RailRig();
         rig.SetLimits(RailRole.FarmManager, 800, 600).Code.Should().Be("BR-73");
-        rig.ManualMove(RailRole.FarmAdmin).Code.Should().Be("BR-73");
-        rig.ManualMove(RailRole.SystemAdmin).Ok.Should().BeTrue();
+        rig.SetLimits(RailRole.SystemAdmin, 800, 600).Code.Should().Be("BR-73");
+        rig.ManualMove(RailRole.SystemAdmin).Code.Should().Be("BR-73");
+        rig.ManualMove(RailRole.Staff).Code.Should().Be("BR-73");
+        rig.ManualMove(RailRole.FarmAdmin).Ok.Should().BeTrue();
     }
 
     [Fact]
     public void Br74_MoveRequiresHome()
     {
         var rig = new RailRig();
-        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        rig.SetLimits(RailRole.FarmAdmin, 800, 600);
         rig.StartNext(DateTime.UtcNow).Code.Should().Be("BR-74");
     }
 
@@ -161,12 +164,12 @@ public class RailCaptureBrTests
     {
         var rig = new RailRig();
         rig.Home();
-        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        rig.SetLimits(RailRole.FarmAdmin, 800, 600);
         var box = Guid.NewGuid();
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
-        rig.ConfirmStop(RailRole.SystemAdmin, box, 5, 200).Code.Should().Be("BR-75");
-        rig.ConfirmStop(RailRole.SystemAdmin, box, 790, 200).Code.Should().Be("BR-75");
-        rig.ConfirmStop(RailRole.SystemAdmin, box, 20, 200).Ok.Should().BeTrue();
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 5, 200).Code.Should().Be("BR-75");
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 790, 200).Code.Should().Be("BR-75");
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 20, 200).Ok.Should().BeTrue();
     }
 
     [Fact]
@@ -184,8 +187,8 @@ public class RailCaptureBrTests
     public void Br78_OneJobAtATime()
     {
         var rig = new RailRig();
-        rig.ManualMove(RailRole.SystemAdmin);
-        rig.ManualMove(RailRole.SystemAdmin).Code.Should().Be("BR-78");
+        rig.ManualMove(RailRole.FarmAdmin);
+        rig.ManualMove(RailRole.FarmAdmin).Code.Should().Be("BR-78");
     }
 
     [Fact]
@@ -217,7 +220,7 @@ public class RailCaptureBrTests
     {
         var rig = Homed();
         var sent = new DateTime(2026, 11, 28, 8, 0, 0, DateTimeKind.Utc);
-        rig.ManualMove(RailRole.SystemAdmin);
+        rig.ManualMove(RailRole.FarmAdmin);
         rig.RequestImmediate(RailRole.FarmManager, rig.Slots[0].BoxId, sent);
         rig.StartNext(sent.AddMinutes(6)).Code.Should().Be("BR-78");
         rig.Waiting.Single().Status.Should().Be("expired");
@@ -256,7 +259,7 @@ public class RailCaptureBrTests
     public void Br83_OnlyFarmManagerRequestsImmediateCapture()
     {
         var rig = Homed();
-        rig.RequestImmediate(RailRole.SystemAdmin, rig.Slots[0].BoxId, DateTime.UtcNow).Code.Should().Be("BR-83");
+        rig.RequestImmediate(RailRole.FarmAdmin, rig.Slots[0].BoxId, DateTime.UtcNow).Code.Should().Be("BR-83");
     }
 
     [Fact]
@@ -334,7 +337,7 @@ public class RailCaptureBrTests
         var rig = Homed();
         var box = rig.Slots[0].BoxId;
         rig.PauseBox(RailRole.FarmManager, box, true, "  ").Code.Should().Be("BR-89");
-        rig.PauseBox(RailRole.SystemAdmin, box, true, "lý do").Code.Should().Be("BR-89");
+        rig.PauseBox(RailRole.FarmAdmin, box, true, "lý do").Code.Should().Be("BR-89");
         rig.PauseBox(RailRole.FarmManager, box, true, "lấy mẫu").Ok.Should().BeTrue();
     }
 
@@ -342,7 +345,7 @@ public class RailCaptureBrTests
     public void Corners_FillTheMiddleStop()
     {
         var rig = new RailRig();
-        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        rig.SetLimits(RailRole.FarmAdmin, 800, 600);
         var topLeft = Guid.NewGuid();
         var topRight = Guid.NewGuid();
         var bottomLeft = Guid.NewGuid();
@@ -351,10 +354,10 @@ public class RailCaptureBrTests
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = topRight, Tier = 0, Column = 1 });
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = bottomLeft, Tier = 2, Column = 0 });
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = middle, Tier = 1, Column = 1 });
-        rig.ConfirmStop(RailRole.SystemAdmin, topLeft, 100, 400);
-        rig.ConfirmStop(RailRole.SystemAdmin, topRight, 500, 400);
-        rig.ConfirmStop(RailRole.SystemAdmin, bottomLeft, 100, 100);
-        rig.FillFromCorners(RailRole.SystemAdmin).Ok.Should().BeTrue();
+        rig.ConfirmStop(RailRole.FarmAdmin, topLeft, 100, 400);
+        rig.ConfirmStop(RailRole.FarmAdmin, topRight, 500, 400);
+        rig.ConfirmStop(RailRole.FarmAdmin, bottomLeft, 100, 100);
+        rig.FillFromCorners(RailRole.FarmAdmin).Ok.Should().BeTrue();
         var slot = rig.Slots.Single(s => s.BoxId == middle);
         slot.StopX.Should().Be(500);
         slot.StopZ.Should().Be(250);
@@ -377,11 +380,11 @@ public class RailCaptureBrTests
     {
         var rig = new RailRig();
         rig.Home();
-        rig.SetLimits(RailRole.SystemAdmin, 800, 600);
+        rig.SetLimits(RailRole.FarmAdmin, 800, 600);
         var box = Guid.NewGuid();
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
-        rig.ConfirmStop(RailRole.SystemAdmin, box, 120, 200);
-        rig.ResumeSchedule(RailRole.SystemAdmin);
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 120, 200);
+        rig.ResumeSchedule(RailRole.FarmAdmin);
         return rig;
     }
 }

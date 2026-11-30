@@ -47,7 +47,22 @@ public sealed class RailApiTests
         var staff = nameof(UserRole.FarmStaff);
 
         Assert.Equal(HttpStatusCode.OK, (await Get(manager, seed.ManagerId, "/api/rails")).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await Get(farmAdmin, seed.FarmAdminId, "/api/rails")).StatusCode);
+        // 2026-11-30 23:45 (+07): quản trị viên trại dùng khung; quản trị hệ thống chỉ thấy danh sách thiết bị.
+        var platform = nameof(UserRole.SystemAdministrator);
+        Assert.Equal(HttpStatusCode.OK, (await Get(farmAdmin, seed.FarmAdminId, "/api/rails")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(platform, seed.AdminId, "/api/rails")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Get(platform, seed.AdminId, slotsPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Get(platform, seed.AdminId, "/api/rails/platform")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await Get(farmAdmin, seed.FarmAdminId, "/api/rails/platform")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(platform, seed.AdminId, HttpMethod.Post,
+            $"/api/rails/{seed.RailId}/home")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(manager, seed.ManagerId, HttpMethod.Post,
+            $"/api/rails/{seed.RailId}/home")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await Get(farmAdmin, seed.FarmAdminId, $"/api/rails/{seed.RailId}/capture-requests")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(farmAdmin, seed.FarmAdminId, HttpMethod.Put,
+            $"/api/rails/{seed.RailId}/enabled", JsonContent.Create(new { enabled = false }))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Get(farmAdmin, seed.FarmAdminId, "/api/rails/layouts")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Get(farmAdmin, seed.FarmAdminId, slotsPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Get(staff, seed.StaffId, "/api/rails/layouts")).StatusCode);
@@ -64,7 +79,7 @@ public sealed class RailApiTests
         Assert.NotEqual(Guid.Empty, requestId);
 
         await using (var db = new AppDbContext(options))
-            await new RailDesk(new UnitOfWork(db), new FixedUser(seed.AdminId)).StartNextAsync(seed.RailId);
+            await new RailDesk(new UnitOfWork(db), new FixedUser(seed.FarmAdminId)).StartNextAsync(seed.RailId);
 
         api.Client.DefaultRequestHeaders.Add("X-Edge-Key", EdgeKey);
         foreach (var body in new object[]
@@ -125,7 +140,8 @@ public sealed class RailApiTests
                 { file, "file", "preview.jpg" }
             };
         }
-        Task<HttpResponseMessage> View() => api.SendAsync(manager, seed.ManagerId, HttpMethod.Get, previewPath);
+        var owner = nameof(UserRole.FarmAdministrator);
+        Task<HttpResponseMessage> View() => api.SendAsync(owner, seed.FarmAdminId, HttpMethod.Get, previewPath);
 
         var slots = await DataAsync(await api.SendAsync(
             manager, seed.ManagerId, HttpMethod.Get, $"/api/rails/{seed.RailId}/slots"));
@@ -133,6 +149,10 @@ public sealed class RailApiTests
 
         Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(
             nameof(UserRole.FarmStaff), seed.StaffId, HttpMethod.Get, previewPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await api.SendAsync(manager, seed.ManagerId, HttpMethod.Get, previewPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(
+            nameof(UserRole.SystemAdministrator), seed.AdminId, HttpMethod.Get, previewPath)).StatusCode);
         var noKey = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/preview", Form(jpeg));
         Assert.Equal(HttpStatusCode.Unauthorized, noKey.StatusCode);
 
@@ -205,7 +225,7 @@ public sealed class RailApiTests
             $"/api/rails/{seed.RailId}/capture-requests", JsonContent.Create(new { boxId = seed.BoxId }));
         Assert.Equal(HttpStatusCode.Accepted, asked.StatusCode);
         await using (var db = new AppDbContext(options))
-            await new RailDesk(new UnitOfWork(db), new FixedUser(seed.AdminId)).StartNextAsync(seed.RailId);
+            await new RailDesk(new UnitOfWork(db), new FixedUser(seed.FarmAdminId)).StartNextAsync(seed.RailId);
 
         MultipartFormDataContent Form(Guid runId)
         {
@@ -324,6 +344,12 @@ public sealed class RailApiTests
             JsonContent.Create(new { deviceCode = seed.DeviceCode, @event = "lost", boxId = seed.BoxId, runId }));
         Assert.Equal(HttpStatusCode.OK, lost.StatusCode);
 
+        var raw = await DataAsync(await api.SendAsync(admin, seed.AdminId, HttpMethod.Get, path));
+        Assert.All(raw.GetProperty("items").EnumerateArray(), item =>
+        {
+            Assert.Equal(JsonValueKind.Null, item.GetProperty("boxId").ValueKind);
+            Assert.Equal(JsonValueKind.Null, item.GetProperty("mediaAssetId").ValueKind);
+        });
         var listed = await States(HttpMethod.Get);
         Assert.Equal("recoverable", listed[newest]);
         Assert.Equal("duplicate", listed[older]);
@@ -401,6 +427,34 @@ public sealed class RailApiTests
         }
     }
 
+    // 2026-11-30 23:47 (+07): bộ điều khiển khung (không khai camera riêng) gán được cho dịch vụ AI; thiết bị thường thì không.
+    [Fact]
+    public async Task A_rail_controller_can_be_assigned_to_the_ai_service_as_its_camera()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        var service = new AiManagedService { Name = "molt", ModelName = "molt", Version = "1" };
+        var plain = new Device { DeviceCode = "ESP-PLAIN", DeviceType = "esp32" };
+        Guid controllerId;
+        await using (var db = new AppDbContext(options))
+        {
+            controllerId = (await db.Devices.SingleAsync(x => x.DeviceCode == seed.DeviceCode)).Id;
+            db.AddRange(service, plain);
+            await db.SaveChangesAsync();
+        }
+        await using var api = Api(options, new MemoryStorage());
+        Task<HttpResponseMessage> Assign(Guid deviceId) => api.SendAsync(
+            nameof(UserRole.SystemAdministrator), seed.AdminId, HttpMethod.Put,
+            $"/api/ai/services/{service.Id}/cameras/{deviceId}");
+
+        Assert.Equal(HttpStatusCode.OK, (await Assign(controllerId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Assign(plain.Id)).StatusCode);
+
+        await using var check = new AppDbContext(options);
+        Assert.Equal(controllerId, (await check.AiCameraAssignments.SingleAsync()).DeviceId);
+    }
+
     private static readonly byte[] Jpeg =
         [0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0xFF, 0xD9];
 
@@ -427,7 +481,7 @@ public sealed class RailApiTests
             $"/api/rails/{seed.RailId}/capture-requests", JsonContent.Create(new { boxId = seed.BoxId }));
         Assert.Equal(HttpStatusCode.Accepted, asked.StatusCode);
         await using (var db = new AppDbContext(options))
-            await new RailDesk(new UnitOfWork(db), new FixedUser(seed.AdminId)).StartNextAsync(seed.RailId);
+            await new RailDesk(new UnitOfWork(db), new FixedUser(seed.FarmAdminId)).StartNextAsync(seed.RailId);
         api.Client.DefaultRequestHeaders.Add("X-Edge-Key", EdgeKey);
         var job = await api.SendAsync(null, null, HttpMethod.Get, "/api/rails/jobs?deviceCode=" + seed.DeviceCode);
         var runId = (await DataAsync(job)).GetProperty("runId").GetGuid();
@@ -527,13 +581,13 @@ public sealed class RailApiTests
         await db.SaveChangesAsync();
 
         RailDesk Desk(Guid userId) => new(new UnitOfWork(db), new FixedUser(userId));
-        var railId = await Desk(admin.Id).RegisterAsync(area.Id, device.Id, "RAY-H", null, null);
-        await Desk(admin.Id).SetLimitsAsync(railId, 800, 600);
+        var railId = await Desk(admin.Id).RegisterAsync(area.Id, device.Id, "RAY-H");
+        await Desk(farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
-        await Desk(admin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
-        await Desk(admin.Id).HomeAsync(railId);
-        await Desk(admin.Id).MarkHomedAsync(railId);
-        await Desk(admin.Id).ResumeAsync(railId);
+        await Desk(farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
+        await Desk(farmAdmin.Id).HomeAsync(railId);
+        await Desk(farmAdmin.Id).MarkHomedAsync(railId);
+        await Desk(farmAdmin.Id).ResumeAsync(railId);
         return new Seed(admin.Id, farmAdmin.Id, manager.Id, staff.Id, railId, box.Id, media.Id, device.DeviceCode);
     }
 

@@ -20,16 +20,24 @@ public class RailReadApiTests
         var a = await Farm.AddAsync(db, "A");
         var b = await Farm.AddAsync(db, "B");
 
-        (await Desk(db, a.AdminId).ListAsync()).Select(x => x.Id).Should().Equal(a.RailId, b.RailId);
+        // 2026-11-30 23:43 (+07): quản trị hệ thống chỉ có danh sách cấp thiết bị, không đọc khung như người của trại.
+        (await Desk(db, a.AdminId).PlatformListAsync()).Select(x => x.Id).Should().Equal(a.RailId, b.RailId);
+        await Forbidden(() => Desk(db, a.AdminId).ListAsync());
+        await Forbidden(() => Desk(db, a.AdminId).LayoutsAsync());
+        await Forbidden(() => Desk(db, a.AdminId).StatusAsync(a.RailId));
+        await Forbidden(() => Desk(db, a.AdminId).SlotsAsync(a.RailId));
+        await Forbidden(() => Desk(db, a.AdminId).RunsAsync(a.RailId));
+        await Forbidden(() => Desk(db, a.FarmAdminId).PlatformListAsync());
+        await Forbidden(() => Desk(db, a.ManagerId).PlatformListAsync());
+
         (await Desk(db, a.ManagerId).ListAsync()).Select(x => x.Id).Should().Equal(a.RailId);
-        (await Desk(db, a.AdminId).LayoutsAsync()).Should().HaveCount(2);
+        (await Desk(db, a.FarmAdminId).ListAsync()).Select(x => x.Id).Should().Equal(a.RailId);
         (await Desk(db, a.ManagerId).LayoutsAsync()).Select(x => x.Id).Should().Equal(a.RailId);
         var own = (await Desk(db, b.FarmAdminId).LayoutsAsync()).Should().ContainSingle().Subject;
         own.Should().Be(new RailLayoutView(b.RailId, "RAY-B", b.AreaId, null, 3, 2));
 
-        await Forbidden(() => Desk(db, a.FarmAdminId).ListAsync());
-        await Forbidden(() => Desk(db, a.FarmAdminId).StatusAsync(a.RailId));
-        await Forbidden(() => Desk(db, a.FarmAdminId).RunsAsync(a.RailId));
+        await Forbidden(() => Desk(db, b.FarmAdminId).StatusAsync(a.RailId));
+        await Forbidden(() => Desk(db, b.FarmAdminId).RunsAsync(a.RailId));
         await Forbidden(() => Desk(db, a.StaffId).ListAsync());
         await Forbidden(() => Desk(db, a.StaffId).LayoutsAsync());
     }
@@ -42,7 +50,7 @@ public class RailReadApiTests
         var b = await Farm.AddAsync(db, "B");
         await Desk(db, a.ManagerId).PauseBoxAsync(a.RailId, a.Boxes[1], true, "đang lột");
 
-        foreach (var viewer in new[] { a.AdminId, a.FarmAdminId, a.ManagerId })
+        foreach (var viewer in new[] { a.FarmAdminId, a.ManagerId })
         {
             var slots = await Desk(db, viewer).SlotsAsync(a.RailId);
             slots.Select(x => x.BoxId).Should().Equal(a.Boxes);
@@ -202,7 +210,7 @@ public class RailReadApiTests
     private static async Task<Guid> StopAtRequestedBoxAsync(AppDbContext db, Farm farm)
     {
         var request = await Desk(db, farm.ManagerId).RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
-        await Desk(db, farm.AdminId).StartNextAsync(farm.RailId);
+        await Desk(db, farm.FarmAdminId).StartNextAsync(farm.RailId);
         await Desk(db, farm.AdminId).ReportFromDeviceAsync(farm.DeviceCode, "stopped", farm.Boxes[0]);
         return request;
     }
@@ -218,20 +226,173 @@ public class RailReadApiTests
     private static async Task Forbidden(Func<Task> act)
         => (await act.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(403);
 
-    // 2026-11-30 00:20 (+07): chỉ quản trị hệ thống đọc dãy qua đường của khung ray.
+    // 2026-11-30 23:43 (+07): chọn dãy là việc thiết lập của quản trị viên trại.
     [Fact]
-    public async Task Rail_rows_are_listed_per_area_for_the_platform_administrator_only()
+    public async Task Rail_rows_are_listed_per_area_for_that_farm_administrator_only()
     {
         await using var db = NewDb();
         var a = await Farm.AddAsync(db, "A");
-        await Farm.AddAsync(db, "B");
+        var b = await Farm.AddAsync(db, "B");
 
-        var rows = await Desk(db, a.AdminId).RowsAsync(a.AreaId);
+        var rows = await Desk(db, a.FarmAdminId).RowsAsync(a.AreaId);
         rows.Should().ContainSingle().Which.Code.Should().Be("DAY-A");
 
-        await Forbidden(() => Desk(db, a.FarmAdminId).RowsAsync(a.AreaId));
+        await Forbidden(() => Desk(db, a.AdminId).RowsAsync(a.AreaId));
+        await Forbidden(() => Desk(db, b.FarmAdminId).RowsAsync(a.AreaId));
         await Forbidden(() => Desk(db, a.ManagerId).RowsAsync(a.AreaId));
         await Forbidden(() => Desk(db, a.StaffId).RowsAsync(a.AreaId));
+    }
+
+    private static async Task Locked(Func<Task> act)
+        => (await act.Should().ThrowAsync<AppException>()).Which.Message.Should().Be(RailDesk.LockedMessage);
+
+    // 2026-11-30 23:47 (+07): quản trị hệ thống khóa khung thì trại không điều khiển, không chụp; lượt đang dở bị hủy.
+    [Fact]
+    public async Task A_disabled_rail_stops_work_until_the_platform_administrator_enables_it_again()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A", boxes: 2);
+        await Desk(db, a.ManagerId).RequestCaptureAsync(a.RailId, a.Boxes[0]);
+        await Desk(db, a.FarmAdminId).StartNextAsync(a.RailId);
+        (await Desk(db, a.ManagerId).StatusAsync(a.RailId)).CurrentKind.Should().NotBeNull();
+
+        await Forbidden(() => Desk(db, a.FarmAdminId).SetRailEnabledAsync(a.RailId, false));
+        await Forbidden(() => Desk(db, a.ManagerId).SetRailEnabledAsync(a.RailId, false));
+        await Desk(db, a.AdminId).SetRailEnabledAsync(a.RailId, false);
+
+        var locked = await Desk(db, a.ManagerId).StatusAsync(a.RailId);
+        locked.Enabled.Should().BeFalse();
+        locked.CurrentKind.Should().BeNull();
+        locked.Waiting.Should().Be(0);
+        (await db.RailCaptureRuns.CountAsync(x => x.FinishedAt == null)).Should().Be(0);
+        (await Desk(db, a.AdminId).PlatformListAsync()).Single().Enabled.Should().BeFalse();
+        await Locked(() => Desk(db, a.FarmAdminId).HomeAsync(a.RailId));
+        await Locked(() => Desk(db, a.FarmAdminId).JogAsync(a.RailId, "x", 10));
+        await Locked(() => Desk(db, a.FarmAdminId).SetCaptureAsync(a.RailId, 20, 500, true, 1));
+        await Locked(() => Desk(db, a.FarmAdminId).AddScheduleAsync(a.RailId, 480, "1111111"));
+        await Locked(() => Desk(db, a.FarmAdminId).SetRowAsync(a.RailId, null));
+        await Locked(() => Desk(db, a.FarmAdminId).EnsureSetupAsync(a.RailId));
+        await Locked(() => Desk(db, a.ManagerId).RequestCaptureAsync(a.RailId, a.Boxes[1]));
+        await Desk(db, a.AdminId).RunRailAsync(a.RailId);
+        (await db.RailCaptureRuns.CountAsync(x => x.FinishedAt == null)).Should().Be(0);
+        (await Desk(db, a.AdminId).JobForDeviceAsync(a.DeviceCode)).Should().BeNull();
+
+        await Desk(db, a.AdminId).SetRailEnabledAsync(a.RailId, true);
+
+        (await Desk(db, a.ManagerId).StatusAsync(a.RailId)).Enabled.Should().BeTrue();
+        await Desk(db, a.ManagerId).RequestCaptureAsync(a.RailId, a.Boxes[1]);
+    }
+
+    // 2026-11-30 23:47 (+07): thiết lập và chạy khung chỉ dành cho quản trị viên của đúng khu.
+    [Fact]
+    public async Task Only_the_farm_administrator_of_the_area_operates_the_rail()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A");
+        var b = await Farm.AddAsync(db, "B");
+
+        foreach (var outsider in new[] { a.AdminId, a.ManagerId, a.StaffId, b.FarmAdminId })
+        {
+            await Forbidden(() => Desk(db, outsider).HomeAsync(a.RailId));
+            await Forbidden(() => Desk(db, outsider).SetZeroAsync(a.RailId));
+            await Forbidden(() => Desk(db, outsider).JogAsync(a.RailId, "x", 10));
+            await Forbidden(() => Desk(db, outsider).SetLimitsAsync(a.RailId, 500, 500));
+            await Forbidden(() => Desk(db, outsider).SetCaptureAsync(a.RailId, 20, 500, true, 1));
+            await Forbidden(() => Desk(db, outsider).AddScheduleAsync(a.RailId, 480, "1111111"));
+            await Forbidden(() => Desk(db, outsider).SetRowAsync(a.RailId, null));
+        }
+        // Yêu cầu chụp và tạm dừng hộp là việc của quản lý trại.
+        await Forbidden(() => Desk(db, a.AdminId).RequestCaptureAsync(a.RailId, a.Boxes[0]));
+        await ((Func<Task>)(() => Desk(db, a.FarmAdminId).RequestCaptureAsync(a.RailId, a.Boxes[0])))
+            .Should().ThrowAsync<AppException>();
+        (await db.RailCaptureRuns.CountAsync()).Should().Be(0);
+    }
+
+    // 2026-11-30 23:47 (+07): dãy của khung phải thuộc đúng khu và mỗi dãy một khung.
+    [Fact]
+    public async Task The_farm_administrator_picks_the_rail_row_inside_the_area()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A");
+        var b = await Farm.AddAsync(db, "B");
+        var row = await db.FarmingRows.SingleAsync(x => x.FarmingAreaId == a.AreaId);
+        var foreign = await db.FarmingRows.SingleAsync(x => x.FarmingAreaId == b.AreaId);
+
+        await Desk(db, a.FarmAdminId).SetRowAsync(a.RailId, row.Id);
+        (await db.CameraRails.SingleAsync(x => x.Id == a.RailId)).FarmingRowId.Should().Be(row.Id);
+        await ((Func<Task>)(() => Desk(db, a.FarmAdminId).SetRowAsync(a.RailId, foreign.Id)))
+            .Should().ThrowAsync<AppException>().WithMessage("Dãy không thuộc khu này.");
+
+        var device = new Device { DeviceCode = "RailCam-A2", FarmingAreaId = a.AreaId, DeviceType = "esp32" };
+        db.Devices.Add(device);
+        await db.SaveChangesAsync();
+        var second = await Desk(db, a.AdminId).RegisterAsync(a.AreaId, device.Id, "RAY-A2");
+        await ((Func<Task>)(() => Desk(db, a.FarmAdminId).SetRowAsync(second, row.Id)))
+            .Should().ThrowAsync<AppException>().WithMessage("Dãy đã có khung ray khác.");
+
+        await Desk(db, a.FarmAdminId).SetRowAsync(a.RailId, null);
+        await Desk(db, a.FarmAdminId).SetRowAsync(second, row.Id);
+    }
+
+    // 2026-11-30 23:47 (+07): hai trại đặt trùng mã khung được; trong một khu thì không.
+    [Fact]
+    public async Task Rail_codes_are_unique_inside_one_area_only()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A");
+        var b = await Farm.AddAsync(db, "B");
+        var inB = new Device { DeviceCode = "RailCam-B2", FarmingAreaId = b.AreaId, DeviceType = "esp32" };
+        var inA = new Device { DeviceCode = "RailCam-A3", FarmingAreaId = a.AreaId, DeviceType = "esp32" };
+        db.Devices.AddRange(inB, inA);
+        await db.SaveChangesAsync();
+
+        await Desk(db, a.AdminId).RegisterAsync(b.AreaId, inB.Id, "RAY-A");
+        await ((Func<Task>)(() => Desk(db, a.AdminId).RegisterAsync(a.AreaId, inA.Id, "RAY-A")))
+            .Should().ThrowAsync<AppException>().WithMessage("Khu này đã có khung ray mang mã đó.");
+    }
+
+    // 2026-11-30 23:47 (+07): ảnh khung ray: quản lý trại xem; nhân viên chỉ xem hộp đang được giao; quản trị viên trại không xem.
+    [Fact]
+    public async Task Rail_pictures_open_for_the_manager_and_for_staff_assigned_to_that_box()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A", boxes: 2);
+        var picture = new MediaAsset
+        {
+            Category = "image", BoxId = a.Boxes[0], FileName = "r.jpg", StorageKey = "r.jpg",
+            Notes = RailDesk.RunMark(Guid.NewGuid())
+        };
+        var ordinary = new MediaAsset { Category = "image", BoxId = a.Boxes[0], FileName = "o.jpg", StorageKey = "o.jpg" };
+        db.MediaAssets.AddRange(picture, ordinary);
+        await db.SaveChangesAsync();
+        Task<bool> Sees(Guid user, MediaAsset asset)
+            => new MediaAssetAreaGuard(new UnitOfWork(db), new FixedUser(user))
+                .CanAccessAsync(asset, CancellationToken.None);
+
+        (await Sees(a.ManagerId, picture)).Should().BeTrue();
+        (await Sees(a.FarmAdminId, picture)).Should().BeFalse();
+        (await Sees(a.FarmAdminId, ordinary)).Should().BeTrue();
+        (await Sees(a.AdminId, picture)).Should().BeFalse();
+        (await Sees(a.StaffId, picture)).Should().BeFalse();
+
+        var task = new HarvestAssignment
+        {
+            AssignmentCode = "VT-1", FarmingAreaId = a.AreaId, AssignedByUserId = a.ManagerId,
+            AssignedToUserId = a.StaffId, Status = HarvestAssignmentStatus.InProgress
+        };
+        var line = new HarvestAssignmentLine { HarvestAssignmentId = task.Id, CrabId = Guid.NewGuid(), BoxId = a.Boxes[1] };
+        db.HarvestAssignments.Add(task);
+        db.HarvestAssignmentLines.Add(line);
+        await db.SaveChangesAsync();
+        (await Sees(a.StaffId, picture)).Should().BeFalse();
+
+        line.BoxId = a.Boxes[0];
+        await db.SaveChangesAsync();
+        (await Sees(a.StaffId, picture)).Should().BeTrue();
+
+        task.Status = HarvestAssignmentStatus.Completed;
+        await db.SaveChangesAsync();
+        (await Sees(a.StaffId, picture)).Should().BeFalse();
     }
 
     private static AppDbContext NewDb()
@@ -281,18 +442,18 @@ public class RailReadApiTests
             await db.SaveChangesAsync();
 
             var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
-            await Desk(db, admin.Id).SetLimitsAsync(railId, 800, 600);
+            await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
             for (var i = 0; i < boxRows.Count; i++)
             {
                 await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, boxRows[i].Id, 0, i);
-                await Desk(db, admin.Id).ConfirmStopAsync(railId, boxRows[i].Id, 100 + i * 40, 100);
+                await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, boxRows[i].Id, 100 + i * 40, 100);
             }
             // 2026-11-29 20:15 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
             var homedRail = await db.CameraRails.SingleAsync(x => x.Id == railId);
             homedRail.IsHomed = true;
             homedRail.LastHomedAt = DateTime.UtcNow;
             await db.SaveChangesAsync();
-            await Desk(db, admin.Id).ResumeAsync(railId);
+            await Desk(db, farmAdmin.Id).ResumeAsync(railId);
             return new Farm(area.Id, admin.Id, farmAdmin.Id, manager.Id, staff.Id, railId,
                 device.DeviceCode, boxRows.Select(x => x.Id).ToList());
         }

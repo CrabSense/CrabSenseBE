@@ -471,8 +471,9 @@ public class RailRoundTests
             AssignedByUserId = farmAdmin.Id
         });
         await db.SaveChangesAsync();
-        var desk = new RailDesk(new UnitOfWork(db), new FixedUser(admin.Id));
-        var railId = await desk.RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
+        var railId = await new RailDesk(new UnitOfWork(db), new FixedUser(admin.Id))
+            .RegisterAsync(area.Id, device.Id, "RAY-" + mark);
+        var desk = new RailDesk(new UnitOfWork(db), new FixedUser(farmAdmin.Id));
         await desk.SetLimitsAsync(railId, 800, 600);
         for (var i = 0; i < boxRows.Count; i++)
             await new RailDesk(new UnitOfWork(db), new FixedUser(farmAdmin.Id)).AssignSlotAsync(railId, boxRows[i].Id, 0, i);
@@ -481,7 +482,7 @@ public class RailRoundTests
         if (home)
             await PutHome(db);
         await desk.ResumeAsync(railId);
-        return new ReadyRig(db, database, admin.Id, manager.Id, railId, device.DeviceCode, boxRows.Select(x => x.Id).ToList());
+        return new ReadyRig(db, database, farmAdmin.Id, manager.Id, railId, device.DeviceCode, boxRows.Select(x => x.Id).ToList());
     }
 
     private static RailDesk Desk(ReadyRig rig, Guid userId) => new(new UnitOfWork(rig.Db), new FixedUser(userId));

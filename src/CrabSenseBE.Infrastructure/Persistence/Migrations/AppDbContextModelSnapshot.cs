@@ -820,6 +820,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<bool>("InError")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsEnabled")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsHomed")
                         .HasColumnType("boolean");
 
@@ -887,19 +890,17 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CameraDeviceId");
 
-                    b.HasIndex("Code")
-                        .IsUnique();
-
                     b.HasIndex("ControllerDeviceId")
                         .IsUnique();
-
-                    b.HasIndex("FarmingAreaId");
 
                     b.HasIndex("FarmingRowId")
                         .IsUnique()
                         .HasFilter("\"FarmingRowId\" IS NOT NULL");
 
                     b.HasIndex("KioskId");
+
+                    b.HasIndex("FarmingAreaId", "Code")
+                        .IsUnique();
 
                     b.ToTable("CameraRails", "be");
                 });
