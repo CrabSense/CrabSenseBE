@@ -159,18 +159,63 @@ internal sealed class FarmOwnershipGuard
         return employee;
     }
 
+
+/// <summary>
+/// Requires an active Manager who belongs to the specified
+/// Farm Administrator and manages the requested farming area.
+///
+/// Every existing area assignment of that Manager must also
+/// belong to the same Farm Administrator.
+/// </summary>
+public Task<AppUser> RequireOwnedManagerForAreaAsync(
+    Guid administratorId,
+    Guid managerUserId,
+    Guid farmingAreaId,
+    CancellationToken ct = default)
+{
+    return RequireOwnedManagerForAreaCoreAsync(
+        administratorId,
+        managerUserId,
+        farmingAreaId,
+        requireActive: true,
+        ct: ct);
+}
+
+/// <summary>
+/// Validates the current responsible Manager of an existing
+/// Staff assignment.
+///
+/// An inactive current Manager is allowed so that Staff can
+/// be reassigned to another valid, active Manager.
+///
+/// Ownership, role, and area membership remain mandatory.
+/// This method must not be used to authorize a new assignment.
+/// </summary>
+public Task<AppUser> RequireCurrentOwnedManagerForAreaAsync(
+    Guid administratorId,
+    Guid managerUserId,
+    Guid farmingAreaId,
+    CancellationToken ct = default)
+{
+    return RequireOwnedManagerForAreaCoreAsync(
+        administratorId,
+        managerUserId,
+        farmingAreaId,
+        requireActive: false,
+        ct: ct);
+}
+
     /// <summary>
-    /// Requires an active Manager who belongs to the specified
-    /// Farm Administrator and manages the requested farming area.
-    ///
-    /// Every existing area assignment of that Manager must also
-    /// belong to the same Farm Administrator.
+    /// Performs shared Manager ownership and area validation.
+    /// The active-account requirement depends on whether the
+    /// Manager is the current or the destination Manager.
     /// </summary>
-    public async Task<AppUser> RequireOwnedManagerForAreaAsync(
+    private async Task<AppUser> RequireOwnedManagerForAreaCoreAsync(
         Guid administratorId,
         Guid managerUserId,
         Guid farmingAreaId,
-        CancellationToken ct = default)
+        bool requireActive,
+        CancellationToken ct)
     {
         var manager = await RequireOwnedEmployeeAsync(
             administratorId,
@@ -178,7 +223,7 @@ internal sealed class FarmOwnershipGuard
             UserRole.FarmManager,
             ct);
 
-        if (!manager.IsActive)
+        if (requireActive && !manager.IsActive)
         {
             throw AppException.BadRequest(
                 "The selected Farm Manager is inactive.");
@@ -215,4 +260,5 @@ internal sealed class FarmOwnershipGuard
 
         return manager;
     }
+
 }

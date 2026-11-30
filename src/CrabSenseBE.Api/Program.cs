@@ -201,7 +201,11 @@ app.UseRateLimiter();
 if (builder.Configuration.GetValue("Https:Redirect", false))
     app.UseHttpsRedirection();
 app.UseAuthentication();
+
+app.UseMiddleware<AuthorizationCoordinationMiddleware>();
+
 app.UseAuthorization();
+
 app.MapControllers();
 app.MapGet("/health/edge-control", (IConfiguration config) => Results.Ok(new
 {

@@ -1438,4 +1438,1022 @@ public class UserAdminServiceTests
                 It.IsAny<CancellationToken>()),
             Times.Never);
     }
+
+
+    private (
+        AppUser Administrator,
+        AppUser CurrentManager,
+        AppUser TargetManager,
+        AppUser Staff,
+        FarmingArea TargetArea,
+        FarmStaffAssignment Assignment)
+        CreateValidStaffReassignmentScenario(
+            bool staffIsActive = true,
+            bool currentManagerIsActive = true)
+    {
+        var administrator = AddFarmAdministrator();
+
+        var currentManager = Add(
+            UserRole.FarmManager,
+            isActive: currentManagerIsActive);
+
+        var targetManager = Add(UserRole.FarmManager);
+
+        var staff = Add(
+            UserRole.FarmStaff,
+            isActive: staffIsActive);
+
+        var targetArea = new FarmingArea
+        {
+            Id = Guid.NewGuid(),
+            Code = "AREA-REASSIGNMENT",
+            Name = "Reassignment Area"
+        };
+
+        targetArea.Administrators.Add(administrator);
+        _areaStore.Add(targetArea);
+
+        _managerAssignments.Add(new FarmManagerAssignment
+        {
+            ManagerUserId = targetManager.Id,
+            FarmingAreaId = targetArea.Id,
+            AssignedByUserId = administrator.Id
+        });
+
+        var assignment = _staffAssignments.Single(
+            item => item.StaffUserId == staff.Id);
+
+        assignment.ManagerUserId = currentManager.Id;
+        assignment.FarmingAreaId = AreaOne.Id;
+        assignment.AssignedByUserId = administrator.Id;
+
+        return (
+            administrator,
+            currentManager,
+            targetManager,
+            staff,
+            targetArea,
+            assignment);
+    }
+
+
+    [Theory]
+    [InlineData(UserRole.SystemAdministrator)]
+    [InlineData(UserRole.FarmManager)]
+    [InlineData(UserRole.FarmStaff)]
+    public async Task UpdateStaffAssignment_RejectsNonFarmAdministrator(
+        UserRole callerRole)
+    {
+        var request = new UpdateStaffAssignmentRequest(
+            Guid.NewGuid(),
+            Guid.NewGuid());
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            Guid.NewGuid(),
+            request,
+            callerRole,
+            Guid.NewGuid());
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(403);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _users.Verify(
+            repository => repository.Update(
+                It.IsAny<AppUser>()),
+            Times.Never);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task UpdateStaffAssignment_RejectsEmptyTargetIds(
+        bool emptyAreaId,
+        bool emptyManagerId)
+    {
+        var request = new UpdateStaffAssignmentRequest(
+            emptyAreaId ? Guid.Empty : Guid.NewGuid(),
+            emptyManagerId ? Guid.Empty : Guid.NewGuid());
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            Guid.NewGuid(),
+            request,
+            UserRole.FarmAdministrator,
+            Guid.NewGuid());
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(400);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _users.Verify(
+            repository => repository.Update(
+                It.IsAny<AppUser>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateStaffAssignment_RejectsNullRequest()
+    {
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            Guid.NewGuid(),
+            null!,
+            UserRole.FarmAdministrator,
+            Guid.NewGuid());
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(400);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateStaffAssignment_RejectsInactiveAdministrator()
+    {
+        var administrator = Add(
+            UserRole.FarmAdministrator,
+            isActive: false);
+
+        var request = new UpdateStaffAssignmentRequest(
+            Guid.NewGuid(),
+            Guid.NewGuid());
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            Guid.NewGuid(),
+            request,
+            UserRole.FarmAdministrator,
+            administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(403);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _users.Verify(
+            repository => repository.Update(
+                It.IsAny<AppUser>()),
+            Times.Never);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateStaffAssignment_RejectsInvalidStaffOwnership(
+        bool legacyAccount)
+    {
+        var administrator = Add(
+            UserRole.FarmAdministrator);
+
+        var staff = Add(UserRole.FarmStaff);
+
+        staff.OwningFarmAdministratorId = legacyAccount
+            ? null
+            : Guid.NewGuid();
+
+        var originalOwner = staff.OwningFarmAdministratorId;
+
+        var request = new UpdateStaffAssignmentRequest(
+            Guid.NewGuid(),
+            Guid.NewGuid());
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(404);
+
+        staff.OwningFarmAdministratorId
+            .Should().Be(originalOwner);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _users.Verify(
+            repository => repository.Update(
+                It.IsAny<AppUser>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateStaffAssignment_RejectsStaffAsOwnManager()
+    {
+        var administrator = Add(
+            UserRole.FarmAdministrator);
+
+        var staff = Add(UserRole.FarmStaff);
+
+        staff.OwningFarmAdministratorId = administrator.Id;
+
+        var request = new UpdateStaffAssignmentRequest(
+            Guid.NewGuid(),
+            staff.Id);
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(400);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _users.Verify(
+            repository => repository.Update(
+                It.IsAny<AppUser>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task UpdateStaffAssignment_DoesNotBypassFailedTransaction()
+    {
+        _uow.Setup(unit =>
+                unit.ExecuteSerializableAsync<ApiResponse<UserDto>>(
+                    It.IsAny<Func<
+                        CancellationToken,
+                        Task<ApiResponse<UserDto>>>>(),
+                    It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException(
+                "Transaction unavailable."));
+
+        var request = new UpdateStaffAssignmentRequest(
+            Guid.NewGuid(),
+            Guid.NewGuid());
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            Guid.NewGuid(),
+            request,
+            UserRole.FarmAdministrator,
+            Guid.NewGuid());
+
+        await act.Should()
+            .ThrowAsync<InvalidOperationException>()
+            .WithMessage("Transaction unavailable.");
+
+        _uow.Verify(
+            unit => unit.ExecuteSerializableAsync<ApiResponse<UserDto>>(
+                It.IsAny<Func<
+                    CancellationToken,
+                    Task<ApiResponse<UserDto>>>>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        _users.Verify(
+            repository => repository.GetByIdAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task UpdateStaffAssignment_RejectsInvalidExistingAssignmentCount(
+        int assignmentCount)
+    {
+        var scenario = CreateValidStaffReassignmentScenario();
+
+        if (assignmentCount == 0)
+        {
+            _staffAssignments.Remove(scenario.Assignment);
+        }
+        else
+        {
+            _staffAssignments.Add(new FarmStaffAssignment
+            {
+                StaffUserId = scenario.Staff.Id,
+                ManagerUserId = scenario.TargetManager.Id,
+                FarmingAreaId = scenario.TargetArea.Id,
+                AssignedByUserId = scenario.Administrator.Id
+            });
+        }
+
+        var request = new UpdateStaffAssignmentRequest(
+            scenario.TargetArea.Id,
+            scenario.TargetManager.Id);
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(409);
+
+        _staffAssignments.Should().HaveCount(assignmentCount);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+    [Theory]
+    [InlineData("EmptyArea")]
+    [InlineData("EmptyManager")]
+    [InlineData("SelfManager")]
+    public async Task UpdateStaffAssignment_RejectsInvalidExistingAssignmentIds(
+        string failure)
+    {
+        var scenario = CreateValidStaffReassignmentScenario();
+
+        switch (failure)
+        {
+            case "EmptyArea":
+                scenario.Assignment.FarmingAreaId = Guid.Empty;
+                break;
+
+            case "EmptyManager":
+                scenario.Assignment.ManagerUserId = Guid.Empty;
+                break;
+
+            case "SelfManager":
+                scenario.Assignment.ManagerUserId = scenario.Staff.Id;
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(failure));
+        }
+
+        var originalAreaId = scenario.Assignment.FarmingAreaId;
+        var originalManagerId = scenario.Assignment.ManagerUserId;
+
+        var request = new UpdateStaffAssignmentRequest(
+            scenario.TargetArea.Id,
+            scenario.TargetManager.Id);
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(409);
+
+        scenario.Assignment.FarmingAreaId
+            .Should().Be(originalAreaId);
+
+        scenario.Assignment.ManagerUserId
+            .Should().Be(originalManagerId);
+
+        _staffAssignments.Should().ContainSingle();
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateStaffAssignment_RejectsInconsistentStaffRelationships(
+        bool hasManagerAssignment)
+    {
+        var scenario = CreateValidStaffReassignmentScenario();
+
+        if (hasManagerAssignment)
+        {
+            _managerAssignments.Add(new FarmManagerAssignment
+            {
+                ManagerUserId = scenario.Staff.Id,
+                FarmingAreaId = AreaOne.Id,
+                AssignedByUserId = scenario.Administrator.Id
+            });
+        }
+        else
+        {
+            _staffAssignments.Add(new FarmStaffAssignment
+            {
+                StaffUserId = Guid.NewGuid(),
+                ManagerUserId = scenario.Staff.Id,
+                FarmingAreaId = AreaOne.Id,
+                AssignedByUserId = scenario.Administrator.Id
+            });
+        }
+
+        var request = new UpdateStaffAssignmentRequest(
+            scenario.TargetArea.Id,
+            scenario.TargetManager.Id);
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(409);
+
+        scenario.Assignment.ManagerUserId
+            .Should().Be(scenario.CurrentManager.Id);
+
+        scenario.Assignment.FarmingAreaId
+            .Should().Be(AreaOne.Id);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+    [Theory]
+    [InlineData("ForeignArea")]
+    [InlineData("MissingManager")]
+    [InlineData("WrongManagerRole")]
+    [InlineData("ForeignManager")]
+    [InlineData("LegacyManager")]
+    [InlineData("MissingManagerMembership")]
+    [InlineData("ForeignManagerArea")]
+    public async Task UpdateStaffAssignment_RejectsInconsistentCurrentAssignment(
+        string failure)
+    {
+        var scenario = CreateValidStaffReassignmentScenario();
+
+        switch (failure)
+        {
+            case "ForeignArea":
+            {
+                var foreignAdministrator =
+                    Add(UserRole.FarmAdministrator);
+
+                AreaOne.Administrators.Clear();
+                AreaOne.Administrators.Add(foreignAdministrator);
+                break;
+            }
+
+            case "MissingManager":
+                _store.Remove(scenario.CurrentManager);
+                break;
+
+            case "WrongManagerRole":
+                scenario.CurrentManager.Role = UserRole.FarmStaff;
+                break;
+
+            case "ForeignManager":
+                scenario.CurrentManager.OwningFarmAdministratorId =
+                    Guid.NewGuid();
+                break;
+
+            case "LegacyManager":
+                scenario.CurrentManager.OwningFarmAdministratorId = null;
+                break;
+
+            case "MissingManagerMembership":
+                _managerAssignments.RemoveAll(
+                    assignment =>
+                        assignment.ManagerUserId ==
+                            scenario.CurrentManager.Id
+                        && assignment.FarmingAreaId == AreaOne.Id);
+                break;
+
+            case "ForeignManagerArea":
+            {
+                var foreignAdministrator =
+                    Add(UserRole.FarmAdministrator);
+
+                var foreignArea = new FarmingArea
+                {
+                    Id = Guid.NewGuid(),
+                    Code = "FOREIGN-CURRENT-AREA",
+                    Name = "Foreign Current Manager Area"
+                };
+
+                foreignArea.Administrators.Add(foreignAdministrator);
+                _areaStore.Add(foreignArea);
+
+                _managerAssignments.Add(new FarmManagerAssignment
+                {
+                    ManagerUserId = scenario.CurrentManager.Id,
+                    FarmingAreaId = foreignArea.Id,
+                    AssignedByUserId = foreignAdministrator.Id
+                });
+
+                break;
+            }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(failure));
+        }
+
+        var request = new UpdateStaffAssignmentRequest(
+            scenario.TargetArea.Id,
+            scenario.TargetManager.Id);
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(409);
+
+        scenario.Assignment.ManagerUserId
+            .Should().Be(scenario.CurrentManager.Id);
+
+        scenario.Assignment.FarmingAreaId
+            .Should().Be(AreaOne.Id);
+
+        scenario.Staff.OwningFarmAdministratorId
+            .Should().Be(scenario.Administrator.Id);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+    [Theory]
+    [InlineData("ForeignArea", 403)]
+    [InlineData("InactiveManager", 400)]
+    [InlineData("ForeignManager", 404)]
+    [InlineData("MissingMembership", 400)]
+    public async Task UpdateStaffAssignment_RejectsInvalidDestination(
+        string failure,
+        int expectedStatusCode)
+    {
+        var scenario = CreateValidStaffReassignmentScenario();
+
+        switch (failure)
+        {
+            case "ForeignArea":
+            {
+                var foreignAdministrator =
+                    Add(UserRole.FarmAdministrator);
+
+                scenario.TargetArea.Administrators.Clear();
+
+                scenario.TargetArea.Administrators.Add(
+                    foreignAdministrator);
+
+                break;
+            }
+
+            case "InactiveManager":
+                scenario.TargetManager.IsActive = false;
+                break;
+
+            case "ForeignManager":
+                scenario.TargetManager.OwningFarmAdministratorId =
+                    Guid.NewGuid();
+                break;
+
+            case "MissingMembership":
+                _managerAssignments.RemoveAll(
+                    assignment =>
+                        assignment.ManagerUserId ==
+                            scenario.TargetManager.Id
+                        && assignment.FarmingAreaId ==
+                            scenario.TargetArea.Id);
+                break;
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(failure));
+        }
+
+        var request = new UpdateStaffAssignmentRequest(
+            scenario.TargetArea.Id,
+            scenario.TargetManager.Id);
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(expectedStatusCode);
+
+        scenario.Assignment.ManagerUserId
+            .Should().Be(scenario.CurrentManager.Id);
+
+        scenario.Assignment.FarmingAreaId
+            .Should().Be(AreaOne.Id);
+
+        _staffAssignments.Should().ContainSingle();
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _users.Verify(
+            repository => repository.Update(
+                It.IsAny<AppUser>()),
+            Times.Never);
+    }
+
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateStaffAssignment_ValidNoOpPreservesAssignmentAndSessions(
+        bool staffIsActive)
+    {
+        var scenario = CreateValidStaffReassignmentScenario(
+            staffIsActive: staffIsActive);
+
+        scenario.Staff.TokenVersion = 5;
+        scenario.Staff.RefreshTokenVersion = 7;
+
+        var originalAssignmentId = scenario.Assignment.Id;
+        var originalCreatedAt = scenario.Assignment.CreatedAt;
+        var originalUpdatedAt = scenario.Assignment.UpdatedAt;
+        var originalAssignedBy = scenario.Assignment.AssignedByUserId;
+
+        var originalStaffUpdatedAt = scenario.Staff.UpdatedAt;
+        var originalRefreshToken = scenario.Staff.RefreshToken;
+        var originalRefreshTokenHash = scenario.Staff.RefreshTokenHash;
+        var originalRefreshTokenExpiry = scenario.Staff.RefreshTokenExpiry;
+
+        var request = new UpdateStaffAssignmentRequest(
+            scenario.Assignment.FarmingAreaId,
+            scenario.Assignment.ManagerUserId);
+
+        var result = await Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+        result.Success.Should().BeTrue();
+        result.Data.Should().NotBeNull();
+
+        result.Data!.Id.Should().Be(scenario.Staff.Id);
+
+        result.Data.FarmingAreaId
+            .Should().Be(AreaOne.Id);
+
+        result.Data.ManagerUserId
+            .Should().Be(scenario.CurrentManager.Id);
+
+        result.Data.IsActive.Should().Be(staffIsActive);
+
+        _staffAssignments.Should().ContainSingle();
+
+        scenario.Assignment.Id.Should().Be(originalAssignmentId);
+        scenario.Assignment.CreatedAt.Should().Be(originalCreatedAt);
+        scenario.Assignment.UpdatedAt.Should().Be(originalUpdatedAt);
+
+        scenario.Assignment.AssignedByUserId
+            .Should().Be(originalAssignedBy);
+
+        scenario.Staff.UpdatedAt
+            .Should().Be(originalStaffUpdatedAt);
+
+        scenario.Staff.IsActive.Should().Be(staffIsActive);
+
+        scenario.Staff.OwningFarmAdministratorId
+            .Should().Be(scenario.Administrator.Id);
+
+        scenario.Staff.TokenVersion.Should().Be(5);
+        scenario.Staff.RefreshTokenVersion.Should().Be(7);
+
+        scenario.Staff.RefreshToken
+            .Should().Be(originalRefreshToken);
+
+        scenario.Staff.RefreshTokenHash
+            .Should().Be(originalRefreshTokenHash);
+
+        scenario.Staff.RefreshTokenExpiry
+            .Should().Be(originalRefreshTokenExpiry);
+
+        Mock.Get(_uow.Object.OperationLogs).Verify(
+            repository => repository.AddAsync(
+                It.IsAny<OperationLog>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _users.Verify(
+            repository => repository.Update(
+                It.IsAny<AppUser>()),
+            Times.Never);
+    }
+
+
+    [Fact]
+    public async Task UpdateStaffAssignment_NoOpRejectsInactiveDestinationManager()
+    {
+        var scenario = CreateValidStaffReassignmentScenario(
+            currentManagerIsActive: false);
+
+        var request = new UpdateStaffAssignmentRequest(
+            scenario.Assignment.FarmingAreaId,
+            scenario.Assignment.ManagerUserId);
+
+        var act = () => Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(400);
+
+        scenario.CurrentManager.IsActive.Should().BeFalse();
+
+        scenario.Assignment.ManagerUserId
+            .Should().Be(scenario.CurrentManager.Id);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+
+[Theory]
+[InlineData(true)]
+[InlineData(false)]
+public async Task UpdateStaffAssignment_SucceedsWithInactiveCurrentManager(
+    bool staffIsActive)
+{
+    var scenario =
+        CreateValidStaffReassignmentScenario(
+            staffIsActive: staffIsActive,
+            currentManagerIsActive: false);
+
+    var originalAssignmentId =
+        scenario.Assignment.Id;
+
+    var originalCreatedAt =
+        scenario.Assignment.CreatedAt;
+
+    var originalUserCode =
+        scenario.Staff.UserCode;
+
+    scenario.Staff.TokenVersion = 5;
+    scenario.Staff.RefreshTokenVersion = 7;
+    scenario.Staff.RefreshTokenHash =
+        "existing-refresh-hash";
+
+    var request =
+        new UpdateStaffAssignmentRequest(
+            scenario.TargetArea.Id,
+            scenario.TargetManager.Id);
+
+    var result =
+        await Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            request,
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+    result.Success.Should().BeTrue();
+
+    result.Data!.FarmingAreaId
+        .Should().Be(scenario.TargetArea.Id);
+
+    result.Data.ManagerUserId
+        .Should().Be(scenario.TargetManager.Id);
+
+    result.Data.IsActive
+        .Should().Be(staffIsActive);
+
+    scenario.Assignment.Id
+        .Should().Be(originalAssignmentId);
+
+    scenario.Assignment.CreatedAt
+        .Should().Be(originalCreatedAt);
+
+    scenario.Assignment.FarmingAreaId
+        .Should().Be(scenario.TargetArea.Id);
+
+    scenario.Assignment.ManagerUserId
+        .Should().Be(scenario.TargetManager.Id);
+
+    scenario.Assignment.AssignedByUserId
+        .Should().Be(scenario.Administrator.Id);
+
+    scenario.CurrentManager.IsActive
+        .Should().BeFalse();
+
+    scenario.Staff.IsActive
+        .Should().Be(staffIsActive);
+
+    scenario.Staff.UserCode
+        .Should().Be(originalUserCode);
+
+    scenario.Staff.OwningFarmAdministratorId
+        .Should().Be(scenario.Administrator.Id);
+
+    scenario.Staff.TokenVersion
+        .Should().Be(6);
+
+    scenario.Staff.RefreshTokenVersion
+        .Should().Be(8);
+
+    scenario.Staff.RefreshToken
+        .Should().BeNull();
+
+    scenario.Staff.RefreshTokenHash
+        .Should().BeNull();
+
+    scenario.Staff.RefreshTokenExpiry
+        .Should().BeNull();
+
+    _staffAssignments.Should().ContainSingle();
+
+    Mock.Get(_uow.Object.OperationLogs).Verify(
+        repository => repository.AddAsync(
+            It.Is<OperationLog>(log =>
+                log.UserId == scenario.Administrator.Id
+                && log.Action == "UpdateStaffAssignment"
+                && log.EntityType ==
+                    nameof(FarmStaffAssignment)
+                && log.EntityId ==
+                    originalAssignmentId),
+            It.IsAny<CancellationToken>()),
+        Times.Once);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Once);
+}
+
+
+
+[Fact]
+public async Task UpdateStaffAssignment_ManagerOnlyChangeRevokesSessions()
+{
+    var scenario =
+        CreateValidStaffReassignmentScenario();
+
+    var originalAreaId =
+        scenario.Assignment.FarmingAreaId;
+
+    var originalTokenVersion =
+        scenario.Staff.TokenVersion;
+
+    var originalRefreshVersion =
+        scenario.Staff.RefreshTokenVersion;
+
+    var result =
+        await Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            new UpdateStaffAssignmentRequest(
+                originalAreaId,
+                scenario.TargetManager.Id),
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+    result.Success.Should().BeTrue();
+
+    scenario.Assignment.FarmingAreaId
+        .Should().Be(originalAreaId);
+
+    scenario.Assignment.ManagerUserId
+        .Should().Be(scenario.TargetManager.Id);
+
+    scenario.Staff.TokenVersion
+        .Should().Be(originalTokenVersion + 1);
+
+    scenario.Staff.RefreshTokenVersion
+        .Should().Be(originalRefreshVersion + 1);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Once);
+}
+
+
+
+[Fact]
+public async Task UpdateStaffAssignment_RejectsMissingAuditRepository()
+{
+    var scenario =
+        CreateValidStaffReassignmentScenario();
+
+    var originalAreaId =
+        scenario.Assignment.FarmingAreaId;
+
+    var originalManagerId =
+        scenario.Assignment.ManagerUserId;
+
+    var originalTokenVersion =
+        scenario.Staff.TokenVersion;
+
+    var originalRefreshVersion =
+        scenario.Staff.RefreshTokenVersion;
+
+    _uow.Setup(unit => unit.OperationLogs)
+        .Returns((IRepository<OperationLog>)null!);
+
+    var act = () =>
+        Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            new UpdateStaffAssignmentRequest(
+                scenario.TargetArea.Id,
+                scenario.TargetManager.Id),
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+    await act.Should()
+        .ThrowAsync<InvalidOperationException>()
+        .WithMessage(
+            "Mandatory Staff reassignment auditing is unavailable.");
+
+    scenario.Assignment.FarmingAreaId
+        .Should().Be(originalAreaId);
+
+    scenario.Assignment.ManagerUserId
+        .Should().Be(originalManagerId);
+
+    scenario.Staff.TokenVersion
+        .Should().Be(originalTokenVersion);
+
+    scenario.Staff.RefreshTokenVersion
+        .Should().Be(originalRefreshVersion);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
+
+
+
+[Fact]
+public async Task UpdateStaffAssignment_AuditFailurePreventsSuccessfulPersistence()
+{
+    var scenario =
+        CreateValidStaffReassignmentScenario();
+
+    var auditFailure =
+        new InvalidOperationException(
+            "Injected mandatory audit failure.");
+
+    Mock.Get(_uow.Object.OperationLogs)
+        .Setup(repository => repository.AddAsync(
+            It.IsAny<OperationLog>(),
+            It.IsAny<CancellationToken>()))
+        .ThrowsAsync(auditFailure);
+
+    var act = () =>
+        Create().UpdateStaffAssignmentAsync(
+            scenario.Staff.Id,
+            new UpdateStaffAssignmentRequest(
+                scenario.TargetArea.Id,
+                scenario.TargetManager.Id),
+            UserRole.FarmAdministrator,
+            scenario.Administrator.Id);
+
+    var result = await act.Should()
+        .ThrowAsync<InvalidOperationException>();
+
+    result.Which.Should().BeSameAs(auditFailure);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
+
+
+
+
 }

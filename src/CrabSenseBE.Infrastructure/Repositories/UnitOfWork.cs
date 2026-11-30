@@ -3,6 +3,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using System.Data;
 using System.Transactions;
 using Npgsql;
@@ -11,6 +12,9 @@ namespace CrabSenseBE.Infrastructure.Repositories;
 public class UnitOfWork : IUnitOfWork
 {
     private readonly AppDbContext _context;
+    // A failed transaction cleanup makes the current
+    // unit of work unsafe for further transactional use.
+    private bool _transactionCleanupFailed;
 
     public UnitOfWork(AppDbContext context)
     {
@@ -306,97 +310,232 @@ public class UnitOfWork : IUnitOfWork
     public IRepository<HarvestAssignmentLine> HarvestAssignmentLines =>
         _harvestAssignmentLines ??= new GenericRepository<HarvestAssignmentLine>(_context);
 
-    public Task<int> SaveChangesAsync(CancellationToken ct = default)
-        => _context.SaveChangesAsync(ct);
 
-    public async Task<TResult> ExecuteSerializableAsync<TResult>(
-        Func<CancellationToken, Task<TResult>> operation,
-        CancellationToken ct = default)
+public async Task<int> SaveChangesAsync(
+    CancellationToken ct = default)
+{
+    _context.EnsurePersistenceContextUsable();
+
+    _context.ThrowIfSerializablePersistenceFailed();
+
+    try
     {
-        ArgumentNullException.ThrowIfNull(operation);
+        return await _context.SaveChangesAsync(ct);
+    }
+    catch (Exception exception)
+    {
+        // Defense in depth: capture failures even if
+        // a derived context overrides SaveChangesAsync
+        // and throws before calling the base implementation.
+        _context.RecordSerializablePersistenceFailure(
+            exception);
 
-        ct.ThrowIfCancellationRequested();
+        throw;
+    }
+}
 
-        // Never silently bypass transaction protection.
-        if (!_context.Database.IsRelational())
-        {
-            throw new InvalidOperationException(
-                "Serializable operations require a relational database.");
-        }
 
-        // Prevent accidental nesting or joining a weaker transaction.
-        if (_context.Database.CurrentTransaction is not null
-            || Transaction.Current is not null)
-        {
-            throw new InvalidOperationException(
-                "Nested transactions are not supported "
-                + "for serializable operations.");
-        }
 
-        // Do not commit unrelated pending changes.
+
+public async Task<TResult> ExecuteSerializableAsync<TResult>(
+    Func<CancellationToken, Task<TResult>> operation,
+    CancellationToken ct = default)
+{
+    ArgumentNullException.ThrowIfNull(operation);
+
+    ct.ThrowIfCancellationRequested();
+
+    if (_transactionCleanupFailed)
+    {
+        throw new InvalidOperationException(
+            "The unit of work cannot execute another " +
+            "transaction after a transaction cleanup failure.");
+    }
+
+    _context.EnsurePersistenceContextUsable();
+
+    if (!_context.Database.IsRelational())
+    {
+        throw new InvalidOperationException(
+            "Serializable operations require a relational database.");
+    }
+
+    if (_context.HasActiveSerializablePersistenceScope
+        || _context.Database.CurrentTransaction is not null
+        || Transaction.Current is not null)
+    {
+        throw new InvalidOperationException(
+            "Nested transactions are not supported " +
+            "for serializable operations.");
+    }
+
+    if (_context.ChangeTracker.HasChanges())
+    {
+        throw new InvalidOperationException(
+            "A serializable operation cannot start " +
+            "with pending tracked changes.");
+    }
+
+    _context.ChangeTracker.Clear();
+
+    IDbContextTransaction? transaction = null;
+    Exception? primaryFailure = null;
+
+    var committed = false;
+    var commitAttempted = false;
+
+    _context.BeginSerializablePersistenceScope();
+
+    try
+    {
+        transaction =
+            await _context.Database.BeginTransactionAsync(
+                System.Data.IsolationLevel.Serializable,
+                ct);
+
+        var result = await operation(ct);
+
+        // A swallowed persistence failure must prevent commit.
+        _context.ThrowIfSerializablePersistenceFailed();
+
         if (_context.ChangeTracker.HasChanges())
         {
             throw new InvalidOperationException(
-                "A serializable operation cannot start "
-                + "with pending tracked changes.");
+                "The serializable operation completed " +
+                "with unsaved changes.");
         }
 
-        // Reload entities from the database inside the transaction.
-        // Do not authorize using previously tracked entity snapshots.
-        _context.ChangeTracker.Clear();
+        ct.ThrowIfCancellationRequested();
+
+        // Final rollback-only gate.
+        _context.ThrowIfSerializablePersistenceFailed();
+
+        commitAttempted = true;
+
+        await transaction.CommitAsync(ct);
+
+        committed = true;
+
+        return result;
+    }
+    catch (Exception ex)
+    {
+        primaryFailure = ex;
+
+        // A failed commit attempt may have an uncertain
+        // database outcome. Prevent unsafe context reuse.
+        if (commitAttempted && !committed)
+        {
+            _transactionCleanupFailed = true;
+        }
+
+        if (transaction is not null && !committed)
+        {
+            try
+            {
+                await transaction.RollbackAsync(
+                    CancellationToken.None);
+            }
+            catch (Exception rollbackFailure)
+            {
+                _transactionCleanupFailed = true;
+
+                RecordTransactionCleanupFailure(
+                    ex,
+                    "Rollback",
+                    rollbackFailure);
+            }
+        }
 
         try
         {
-            await using var transaction =
-                await _context.Database.BeginTransactionAsync(
-                    System.Data.IsolationLevel.Serializable,
-                    ct);
+            _context.ChangeTracker.Clear();
+        }
+        catch (Exception trackerFailure)
+        {
+            _transactionCleanupFailed = true;
 
-            try
-            {
-                var result = await operation(ct);
+            RecordTransactionCleanupFailure(
+                ex,
+                "ChangeTrackerClear",
+                trackerFailure);
+        }
 
-                // The operation must explicitly persist its changes.
-                if (_context.ChangeTracker.HasChanges())
-                {
-                    throw new InvalidOperationException(
-                        "The serializable operation completed "
-                        + "with unsaved changes.");
-                }
+        if (IsSerializableConflict(ex))
+        {
+            throw new DbUpdateConcurrencyException(
+                "The operation conflicted with a concurrent " +
+                "database transaction. Reload the data and retry.",
+                ex);
+        }
 
-                await transaction.CommitAsync(ct);
-
-                return result;
-            }
-            catch
+        throw;
+    }
+    finally
+    {
+        try
+        {
+            if (transaction is not null)
             {
                 try
                 {
-                    // Rollback must still be attempted when the
-                    // original request has been cancelled.
-                    await transaction.RollbackAsync(
-                        CancellationToken.None);
+                    await transaction.DisposeAsync();
                 }
-                finally
+                catch (Exception disposalFailure)
                 {
-                    // Do not reuse tracked entities from a failed operation.
-                    _context.ChangeTracker.Clear();
-                }
+                    _transactionCleanupFailed = true;
 
-                throw;
+                    if (primaryFailure is not null)
+                    {
+                        RecordTransactionCleanupFailure(
+                            primaryFailure,
+                            "Dispose",
+                            disposalFailure);
+                    }
+                    else if (committed)
+                    {
+                        throw new InvalidOperationException(
+                            "The transaction committed successfully, " +
+                            "but transaction disposal failed. " +
+                            "Do not retry the operation blindly.",
+                            disposalFailure);
+                    }
+                    else
+                    {
+                        throw;
+                    }
+                }
             }
         }
-        catch (Exception ex)
-            when (IsSerializableConflict(ex))
+        finally
         {
-            _context.ChangeTracker.Clear();
+            if (_transactionCleanupFailed)
+            {
+                _context.MarkPersistenceCleanupFailed();
+            }
 
-            throw new DbUpdateConcurrencyException(
-                "The operation conflicted with a concurrent "
-                + "database transaction. Reload the data and retry.",
-                ex);
+            _context.EndSerializablePersistenceScope();
         }
     }
+}
+
+
+
+
+/// <summary>
+/// Retains transaction cleanup diagnostics without
+/// replacing the primary operation exception.
+/// </summary>
+private static void RecordTransactionCleanupFailure(
+    Exception primaryFailure,
+    string phase,
+    Exception cleanupFailure)
+{
+    var key = $"CrabSense.TransactionCleanup.{phase}";
+
+    primaryFailure.Data[key] = cleanupFailure;
+}
+
 
     private static bool IsSerializableConflict(Exception exception)
     {

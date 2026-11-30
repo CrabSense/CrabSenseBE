@@ -29,4 +29,68 @@ public class FarmStaffAssignment : BaseEntity
     /// <summary>Người gán, thường là Farm Administrator.</summary>
     public Guid AssignedByUserId { get; set; }
     public AppUser? AssignedBy { get; set; }
+
+    /// <summary>
+    /// Changes the farming area and responsible Manager of
+    /// this Staff assignment while preserving its identity.
+    ///
+    /// The application service must validate authorization,
+    /// ownership, and destination membership before calling
+    /// this method.
+    /// </summary>
+    public void Reassign(
+        Guid farmingAreaId,
+        Guid managerUserId,
+        Guid assignedByUserId,
+        DateTime changedAt)
+    {
+        if (farmingAreaId == Guid.Empty)
+        {
+            throw new ArgumentException(
+                "A valid farming area is required.",
+                nameof(farmingAreaId));
+        }
+
+        if (managerUserId == Guid.Empty)
+        {
+            throw new ArgumentException(
+                "A valid responsible Manager is required.",
+                nameof(managerUserId));
+        }
+
+        if (assignedByUserId == Guid.Empty)
+        {
+            throw new ArgumentException(
+                "A valid assignment actor is required.",
+                nameof(assignedByUserId));
+        }
+
+        if (managerUserId == StaffUserId)
+        {
+            throw new ArgumentException(
+                "A Staff account cannot be its own Manager.",
+                nameof(managerUserId));
+        }
+
+        if (changedAt.Kind != DateTimeKind.Utc)
+        {
+            throw new ArgumentException(
+                "The reassignment timestamp must be UTC.",
+                nameof(changedAt));
+        }
+
+        // Preserve an unchanged assignment without modifying
+        // its timestamps or assignment actor.
+        if (FarmingAreaId == farmingAreaId
+            && ManagerUserId == managerUserId)
+        {
+            return;
+        }
+
+        FarmingAreaId = farmingAreaId;
+        ManagerUserId = managerUserId;
+        AssignedByUserId = assignedByUserId;
+        UpdatedAt = changedAt;
+    }
+
 }

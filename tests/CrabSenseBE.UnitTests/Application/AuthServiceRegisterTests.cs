@@ -535,6 +535,123 @@ public class AuthServiceRegisterTests
         _createdUser.Should().BeNull();
     }
 
+
+    [Theory]
+    [InlineData(UserRole.FarmManager, false, 400)]
+    [InlineData(UserRole.FarmStaff, true, 404)]
+    public async Task FarmAdministrator_CannotCreateStaffUnderInvalidManager(
+        UserRole managerRole,
+        bool isManagerActive,
+        int expectedStatusCode)
+    {
+        _users.Setup(r => r.GetByIdAsync(
+                _managerId,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppUser
+            {
+                Id = _managerId,
+                Role = managerRole,
+                IsActive = isManagerActive,
+                OwningFarmAdministratorId = _farmAdministratorId
+            });
+
+        var request = Request("FarmStaff") with
+        {
+            FarmingAreaId = _area.Id,
+            ManagerUserId = _managerId
+        };
+
+        var act = () => Create().RegisterAsync(
+            request,
+            UserRole.FarmAdministrator,
+            _farmAdministratorId);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(expectedStatusCode);
+
+        // Invalid Manager selection must not create
+        // an employee account or a Staff assignment.
+        _createdUser.Should().BeNull();
+        _staffAssignments.Should().BeEmpty();
+
+        _users.Verify(
+            repository => repository.AddAsync(
+                It.IsAny<AppUser>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+    [Fact]
+    public async Task FarmAdministrator_CannotCreateStaffUnderManagerWithForeignAreaAssignment()
+    {
+        var foreignAdministratorId = Guid.NewGuid();
+
+        _freeArea.Administrators.Add(new AppUser
+        {
+            Id = foreignAdministratorId,
+            Role = UserRole.FarmAdministrator,
+            IsActive = true
+        });
+
+        // The Manager already manages the valid owned Area.
+        // Add another assignment outside the Manager's ownership.
+        _managerAssignments.Add(new FarmManagerAssignment
+        {
+            ManagerUserId = _managerId,
+            FarmingAreaId = _freeArea.Id,
+            AssignedByUserId = foreignAdministratorId
+        });
+
+        var request = Request("FarmStaff") with
+        {
+            FarmingAreaId = _area.Id,
+            ManagerUserId = _managerId
+        };
+
+        var act = () => Create().RegisterAsync(
+            request,
+            UserRole.FarmAdministrator,
+            _farmAdministratorId);
+
+        (await act.Should().ThrowAsync<AppException>())
+            .Which.StatusCode.Should().Be(403);
+
+        _createdUser.Should().BeNull();
+        _staffAssignments.Should().BeEmpty();
+
+        // Existing Manager assignments must remain unchanged.
+        _managerAssignments.Should().HaveCount(2);
+
+        _managerAssignments.Should().ContainSingle(
+            assignment =>
+                assignment.ManagerUserId == _managerId
+                && assignment.FarmingAreaId == _area.Id);
+
+        _managerAssignments.Should().ContainSingle(
+            assignment =>
+                assignment.ManagerUserId == _managerId
+                && assignment.FarmingAreaId == _freeArea.Id
+                && assignment.AssignedByUserId == foreignAdministratorId);
+
+        _users.Verify(
+            repository => repository.AddAsync(
+                It.IsAny<AppUser>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
     [Fact]
     public async Task InactiveFarmAdministrator_CannotCreateEmployee()
     {

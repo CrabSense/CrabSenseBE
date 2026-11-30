@@ -51,6 +51,52 @@ public class AppUser : BaseEntity
     /// <summary>Tăng để thu hồi ngay mọi access token đã phát hành trước đó.</summary>
     public int TokenVersion { get; set; }
 
+
+    /// <summary>
+    /// Invalidates all existing sessions of a Staff account
+    /// when its farming area or responsible Manager changes.
+    ///
+    /// The caller must authorize the reassignment and persist
+    /// this change together with the assignment and audit record
+    /// within the same transaction.
+    /// </summary>
+    public void InvalidateSessionsForStaffReassignment(
+        DateTime changedAt)
+    {
+        if (Role != UserRole.FarmStaff)
+        {
+            throw new InvalidOperationException(
+                "Staff reassignment session invalidation " +
+                "requires a FarmStaff account.");
+        }
+
+        if (changedAt.Kind != DateTimeKind.Utc)
+        {
+            throw new ArgumentException(
+                "The session invalidation timestamp must be UTC.",
+                nameof(changedAt));
+        }
+
+        // Calculate both versions before mutating the account.
+        // Prevent integer overflow from restoring an older
+        // session generation or causing partial mutation.
+        var nextRefreshTokenVersion =
+            checked(RefreshTokenVersion + 1);
+
+        var nextTokenVersion =
+            checked(TokenVersion + 1);
+
+        RefreshToken = null;
+        RefreshTokenHash = null;
+        RefreshTokenExpiry = null;
+
+        RefreshTokenVersion = nextRefreshTokenVersion;
+        TokenVersion = nextTokenVersion;
+
+        UpdatedAt = changedAt;
+    }
+
+
     // Navigation
     public ICollection<OperationLog> OperationLogs { get; set; } = new List<OperationLog>();
     public ICollection<Notification> Notifications { get; set; } = new List<Notification>();

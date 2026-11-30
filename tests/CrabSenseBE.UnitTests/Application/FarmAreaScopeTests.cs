@@ -9,12 +9,215 @@ using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using System.Linq.Expressions;
 using Moq;
 
 namespace CrabSenseBE.UnitTests.Application;
 
 public sealed class FarmAreaScopeTests
 {
+
+
+private sealed class StaffReassignmentScopeFixture
+{
+    public Guid OldAreaId { get; } = Guid.NewGuid();
+
+    public Guid NewAreaId { get; } = Guid.NewGuid();
+
+    public Guid OldManagerId { get; } = Guid.NewGuid();
+
+    public Guid NewManagerId { get; } = Guid.NewGuid();
+
+    public Guid AdministratorId { get; } = Guid.NewGuid();
+
+    public AppUser Staff { get; }
+
+    public FarmStaffAssignment Assignment { get; }
+
+    public FarmingRow OldRow { get; }
+
+    public FarmingRow NewRow { get; }
+
+    public Box OldBox { get; }
+
+    public Box NewBox { get; }
+
+    public Mock<IUnitOfWork> UnitOfWork { get; } = new();
+
+    public Mock<ICurrentUserService> CurrentUser { get; } = new();
+
+    public Mock<IRepository<FarmStaffAssignment>>
+        Assignments { get; } = new();
+
+    public bool HasAssignment { get; set; } = true;
+
+    public StaffReassignmentScopeFixture()
+    {
+        Staff = new AppUser
+        {
+            Id = Guid.NewGuid(),
+            Username = "reassignment_staff",
+            Role = UserRole.FarmStaff,
+            IsActive = true,
+            OwningFarmAdministratorId = AdministratorId,
+            TokenVersion = 5,
+            RefreshTokenVersion = 7
+        };
+
+        Assignment = new FarmStaffAssignment
+        {
+            StaffUserId = Staff.Id,
+            ManagerUserId = OldManagerId,
+            FarmingAreaId = OldAreaId,
+            AssignedByUserId = AdministratorId
+        };
+
+        OldRow = new FarmingRow
+        {
+            Id = Guid.NewGuid(),
+            FarmingAreaId = OldAreaId
+        };
+
+        NewRow = new FarmingRow
+        {
+            Id = Guid.NewGuid(),
+            FarmingAreaId = NewAreaId
+        };
+
+        OldBox = new Box
+        {
+            Id = Guid.NewGuid(),
+            FarmingRowId = OldRow.Id
+        };
+
+        NewBox = new Box
+        {
+            Id = Guid.NewGuid(),
+            FarmingRowId = NewRow.Id
+        };
+
+        CurrentUser
+            .SetupGet(service => service.IsAuthenticated)
+            .Returns(true);
+
+        CurrentUser
+            .SetupGet(service => service.UserId)
+            .Returns(Staff.Id);
+
+        var users = new Mock<IRepository<AppUser>>();
+
+        users.Setup(repository => repository.GetByIdAsync(
+                Staff.Id,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Staff);
+
+        Assignments.Setup(repository =>
+                repository.FirstOrDefaultAsync(
+                    It.IsAny<Expression<
+                        Func<FarmStaffAssignment, bool>>>(),
+                    It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                Expression<Func<FarmStaffAssignment, bool>> predicate,
+                CancellationToken _) =>
+            {
+                if (!HasAssignment)
+                {
+                    return null;
+                }
+
+                var snapshot = new FarmStaffAssignment
+                {
+                    Id = Assignment.Id,
+                    StaffUserId = Assignment.StaffUserId,
+                    ManagerUserId = Assignment.ManagerUserId,
+                    FarmingAreaId = Assignment.FarmingAreaId,
+                    AssignedByUserId = Assignment.AssignedByUserId,
+                    CreatedAt = Assignment.CreatedAt,
+                    UpdatedAt = Assignment.UpdatedAt
+                };
+
+                return predicate.Compile()(snapshot)
+                    ? snapshot
+                    : null;
+            });
+
+        var rows = new Mock<IRepository<FarmingRow>>();
+
+        rows.Setup(repository => repository.GetByIdAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) =>
+                new[] { OldRow, NewRow }
+                    .SingleOrDefault(row => row.Id == id));
+
+        var boxes = new Mock<IRepository<Box>>();
+
+        boxes.Setup(repository => repository.GetByIdAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) =>
+                new[] { OldBox, NewBox }
+                    .SingleOrDefault(box => box.Id == id));
+
+        UnitOfWork.Setup(unit => unit.Users)
+            .Returns(users.Object);
+
+        UnitOfWork.Setup(unit => unit.FarmStaffAssignments)
+            .Returns(Assignments.Object);
+
+        UnitOfWork.Setup(unit => unit.FarmingRows)
+            .Returns(rows.Object);
+
+        UnitOfWork.Setup(unit => unit.Boxes)
+            .Returns(boxes.Object);
+    }
+
+    public FarmAreaScope CreateScope()
+    {
+        return new FarmAreaScope(
+            UnitOfWork.Object,
+            CurrentUser.Object);
+    }
+
+    public ReportAreaGate CreateReportGate()
+    {
+        return new ReportAreaGate(
+            UnitOfWork.Object,
+            CurrentUser.Object);
+    }
+
+    public void SimulateCommittedReassignment(
+        bool changeArea = true,
+        bool changeManager = true)
+    {
+        var targetAreaId = changeArea
+            ? NewAreaId
+            : Assignment.FarmingAreaId;
+
+        var targetManagerId = changeManager
+            ? NewManagerId
+            : Assignment.ManagerUserId;
+
+        if (Assignment.FarmingAreaId == targetAreaId
+            && Assignment.ManagerUserId == targetManagerId)
+        {
+            return;
+        }
+
+        var changedAt = DateTime.UtcNow;
+
+        Assignment.Reassign(
+            targetAreaId,
+            targetManagerId,
+            AdministratorId,
+            changedAt);
+
+        Staff.InvalidateSessionsForStaffReassignment(
+            changedAt);
+    }
+}
+
+
     [Fact]
     public async Task Injected_unauthenticated_context_is_rejected()
     {
@@ -485,4 +688,498 @@ public sealed class FarmAreaScopeTests
                 CancellationToken _) => items.Where(predicate.Compile()).ToArray());
         return repository;
     }
+
+
+    [Fact]
+    public async Task StaffReassignment_ScopeContainsOnlyDestinationArea()
+    {
+        var fixture = new StaffReassignmentScopeFixture();
+
+        var before = await fixture.CreateScope()
+            .AreaIdsAsync(CancellationToken.None);
+
+        before.Should().BeEquivalentTo(
+            new[] { fixture.OldAreaId });
+
+        fixture.SimulateCommittedReassignment();
+
+        var after = await fixture.CreateScope()
+            .AreaIdsAsync(CancellationToken.None);
+
+        after.Should().BeEquivalentTo(
+            new[] { fixture.NewAreaId });
+
+        after.Should().NotContain(fixture.OldAreaId);
+
+        fixture.Staff.TokenVersion.Should().Be(6);
+
+        fixture.Staff.RefreshTokenVersion.Should().Be(8);
+
+        fixture.Assignments.Verify(
+            repository => repository.FirstOrDefaultAsync(
+                It.IsAny<Expression<
+                    Func<FarmStaffAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()),
+            Times.Exactly(2));
+    }
+
+
+[Fact]
+public async Task StaffReassignment_ScopeReloadsAssignmentOnEachCall()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    var scope = fixture.CreateScope();
+
+    var before = await scope.AreaIdsAsync(
+        CancellationToken.None);
+
+    before.Should().BeEquivalentTo(
+        new[] { fixture.OldAreaId });
+
+    fixture.SimulateCommittedReassignment();
+
+    var after = await scope.AreaIdsAsync(
+        CancellationToken.None);
+
+    after.Should().BeEquivalentTo(
+        new[] { fixture.NewAreaId });
+
+    before.Should().BeEquivalentTo(
+        new[] { fixture.OldAreaId });
+
+    fixture.Assignments.Verify(
+        repository => repository.FirstOrDefaultAsync(
+            It.IsAny<Expression<
+                Func<FarmStaffAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()),
+        Times.Exactly(2));
+}
+
+
+[Fact]
+public async Task StaffReassignment_ManagerOnlyPreservesAreaScope()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment(
+        changeArea: false,
+        changeManager: true);
+
+    var result = await fixture.CreateScope()
+        .AreaIdsAsync(CancellationToken.None);
+
+    result.Should().BeEquivalentTo(
+        new[] { fixture.OldAreaId });
+
+    result.Should().NotContain(fixture.NewAreaId);
+
+    fixture.Assignment.ManagerUserId
+        .Should().Be(fixture.NewManagerId);
+
+    fixture.Staff.TokenVersion.Should().Be(6);
+
+    fixture.Staff.RefreshTokenVersion.Should().Be(8);
+}
+
+
+[Fact]
+public async Task StaffReassignment_NoOpPreservesAreaScopeAndVersions()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment(
+        changeArea: false,
+        changeManager: false);
+
+    var result = await fixture.CreateScope()
+        .AreaIdsAsync(CancellationToken.None);
+
+    result.Should().BeEquivalentTo(
+        new[] { fixture.OldAreaId });
+
+    fixture.Assignment.ManagerUserId
+        .Should().Be(fixture.OldManagerId);
+
+    fixture.Staff.TokenVersion.Should().Be(5);
+
+    fixture.Staff.RefreshTokenVersion.Should().Be(7);
+}
+
+
+
+[Theory]
+[InlineData(false)]
+[InlineData(true)]
+public async Task StaffReassignment_RejectsOldAreaAccess(
+    bool manage)
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    await fixture.CreateScope().EnsureAsync(
+        fixture.OldAreaId,
+        manage: false,
+        CancellationToken.None);
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () => fixture.CreateScope().EnsureAsync(
+        fixture.OldAreaId,
+        manage,
+        CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_AllowsDestinationAreaAccess()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    var before = () => fixture.CreateScope().EnsureAsync(
+        fixture.NewAreaId,
+        manage: false,
+        CancellationToken.None);
+
+    (await before.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+
+    fixture.SimulateCommittedReassignment();
+
+    var after = () => fixture.CreateScope().EnsureAsync(
+        fixture.NewAreaId,
+        manage: false,
+        CancellationToken.None);
+
+    await after.Should().NotThrowAsync();
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_DoesNotGrantAreaManagementPermission()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () => fixture.CreateScope().EnsureAsync(
+        fixture.NewAreaId,
+        manage: true,
+        CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+
+    fixture.Staff.Role.Should().Be(UserRole.FarmStaff);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_RejectsOldAreaReadAccess()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var scope = fixture.CreateScope();
+
+    var oldAreaAccess = () => scope.EnsureReadAsync(
+        fixture.OldAreaId,
+        CancellationToken.None);
+
+    (await oldAreaAccess.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+
+    var newAreaAccess = () => scope.EnsureReadAsync(
+        fixture.NewAreaId,
+        CancellationToken.None);
+
+    await newAreaAccess.Should().NotThrowAsync();
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_RejectsExplicitOldAreaSelection()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () => fixture.CreateScope().SelectionAsync(
+        fixture.OldAreaId,
+        CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_AllowsExplicitDestinationSelection()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var result = await fixture.CreateScope().SelectionAsync(
+        fixture.NewAreaId,
+        CancellationToken.None);
+
+    result.Should().BeEquivalentTo(
+        new[] { fixture.NewAreaId });
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_DefaultSelectionContainsOnlyDestination()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var result = await fixture.CreateScope().SelectionAsync(
+        requestedAreaId: null,
+        ct: CancellationToken.None);
+
+    result.Should().BeEquivalentTo(
+        new[] { fixture.NewAreaId });
+
+    result.Should().NotContain(fixture.OldAreaId);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_ReportGateRejectsOldArea()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var reportGate = fixture.CreateReportGate();
+
+    var act = () => reportGate.AreasAsync(
+        fixture.OldAreaId,
+        CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+
+    var result = await reportGate.AreasAsync(
+        null,
+        CancellationToken.None);
+
+    result.Should().BeEquivalentTo(
+        new[] { fixture.NewAreaId });
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_RejectsOldRowAccess()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    await fixture.CreateScope().EnsureRowAsync(
+        fixture.OldRow.Id,
+        manage: false,
+        CancellationToken.None);
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () => fixture.CreateScope().EnsureRowAsync(
+        fixture.OldRow.Id,
+        manage: false,
+        CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_AllowsDestinationRowAccess()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () => fixture.CreateScope().EnsureRowAsync(
+        fixture.NewRow.Id,
+        manage: false,
+        CancellationToken.None);
+
+    await act.Should().NotThrowAsync();
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_RejectsOldBoxAccess()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    await fixture.CreateScope().EnsureBoxAsync(
+        fixture.OldBox.Id,
+        manage: false,
+        CancellationToken.None);
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () => fixture.CreateScope().EnsureBoxAsync(
+        fixture.OldBox.Id,
+        manage: false,
+        CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_AllowsDestinationBoxAccess()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () => fixture.CreateScope().EnsureBoxAsync(
+        fixture.NewBox.Id,
+        manage: false,
+        CancellationToken.None);
+
+    await act.Should().NotThrowAsync();
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_RejectsFullScopeContainingOldArea()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var requiredAreaIds = new[]
+    {
+        fixture.OldAreaId,
+        fixture.NewAreaId
+    };
+
+    var act = () =>
+        fixture.CreateScope().EnsureAllAssignedAsync(
+            requiredAreaIds,
+            CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_AllowsFullScopeForDestinationOnly()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () =>
+        fixture.CreateScope().EnsureAllAssignedAsync(
+            new[] { fixture.NewAreaId },
+            CancellationToken.None);
+
+    await act.Should().NotThrowAsync();
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_InactiveStaffCannotAccessDestination()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.Staff.IsActive = false;
+
+    fixture.SimulateCommittedReassignment();
+
+    var act = () => fixture.CreateScope().EnsureAsync(
+        fixture.NewAreaId,
+        manage: false,
+        CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(401);
+
+    fixture.Staff.IsActive.Should().BeFalse();
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_UnauthenticatedStaffCannotAccessDestination()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    fixture.CurrentUser
+        .SetupGet(service => service.IsAuthenticated)
+        .Returns(false);
+
+    var act = () => fixture.CreateScope().EnsureAsync(
+        fixture.NewAreaId,
+        manage: false,
+        CancellationToken.None);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(401);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_MissingMembershipDoesNotRestoreOldAccess()
+{
+    var fixture = new StaffReassignmentScopeFixture();
+
+    fixture.SimulateCommittedReassignment();
+
+    fixture.HasAssignment = false;
+
+    var scope = fixture.CreateScope();
+
+    var allowedAreas = await scope.AreaIdsAsync(
+        CancellationToken.None);
+
+    allowedAreas.Should().BeEmpty();
+
+    var oldAreaAccess = () => scope.EnsureAsync(
+        fixture.OldAreaId,
+        manage: false,
+        CancellationToken.None);
+
+    (await oldAreaAccess.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+
+    var newAreaAccess = () => scope.EnsureAsync(
+        fixture.NewAreaId,
+        manage: false,
+        CancellationToken.None);
+
+    (await newAreaAccess.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+}
+
+
 }

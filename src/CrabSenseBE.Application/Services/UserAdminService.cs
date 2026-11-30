@@ -144,7 +144,9 @@ public class UserAdminService : IUserAdminService
             throw AppException.BadRequest("Không thể tự vô hiệu hoá tài khoản đang đăng nhập.");
 
         if (user.IsActive != isActive)
-            user.TokenVersion++;
+        {
+            user.TokenVersion = checked(user.TokenVersion + 1);
+        }
         user.IsActive = isActive;
         user.UpdatedAt = DateTime.UtcNow;
         if (!isActive)
@@ -153,7 +155,8 @@ public class UserAdminService : IUserAdminService
             user.RefreshToken = null;
             user.RefreshTokenHash = null;
             user.RefreshTokenExpiry = null;
-            user.RefreshTokenVersion++;
+            user.RefreshTokenVersion =
+                checked(user.RefreshTokenVersion + 1);
         }
 
         _uow.Users.Update(user);
@@ -601,6 +604,298 @@ public class UserAdminService : IUserAdminService
         return ApiResponse<UserDto>.Ok(
             await ToDtoAsync(manager, ct),
             "Đã cập nhật các khu được phân công cho FarmManager.");
+    }
+
+    /// <summary>
+    /// Updates the farming area and responsible Manager
+    /// of an existing FarmStaff account.
+    /// </summary>
+    public Task<ApiResponse<UserDto>> UpdateStaffAssignmentAsync(
+        Guid id,
+        UpdateStaffAssignmentRequest request,
+        UserRole callerRole,
+        Guid callerId,
+        CancellationToken ct = default)
+    {
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => UpdateStaffAssignmentCoreAsync(
+                id,
+                request,
+                callerRole,
+                callerId,
+                transactionCt),
+            ct);
+    }
+
+
+    /// <summary>
+    /// Validates a Staff reassignment request, including explicit
+    /// employee ownership and both current and destination assignments.
+    ///
+    /// All validation and persistence must remain within
+    /// the serializable transaction boundary.
+    /// </summary>
+    private async Task<ApiResponse<UserDto>>
+        UpdateStaffAssignmentCoreAsync(
+            Guid id,
+            UpdateStaffAssignmentRequest request,
+            UserRole callerRole,
+            Guid callerId,
+            CancellationToken ct)
+    {
+        // Only the owning Farm Administrator may reassign Staff.
+        if (callerRole != UserRole.FarmAdministrator)
+        {
+            throw AppException.Forbidden(
+                "Only Farm Administrators can update Staff assignments.");
+        }
+
+        if (request is null)
+        {
+            throw AppException.BadRequest(
+                "Request is required.");
+        }
+
+        if (request.FarmingAreaId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "A valid farming area is required.");
+        }
+
+        if (request.ManagerUserId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "A valid responsible Farm Manager is required.");
+        }
+
+        var ownershipGuard = new FarmOwnershipGuard(_uow);
+
+        // Validate the active Farm Administrator and the explicit
+        // ownership of the target Staff account.
+        // Inactive Staff accounts are allowed to be reassigned.
+        var staff = await ownershipGuard.RequireOwnedEmployeeAsync(
+            callerId,
+            id,
+            UserRole.FarmStaff,
+            ct);
+
+        if (request.ManagerUserId == staff.Id)
+        {
+            throw AppException.BadRequest(
+                "A FarmStaff account cannot be its own responsible Manager.");
+        }
+
+        // A valid Staff account must have exactly one assignment.
+        // Do not automatically create or repair legacy assignments.
+        var existingAssignments =
+            (await _uow.FarmStaffAssignments.FindAsync(
+                assignment => assignment.StaffUserId == staff.Id,
+                ct))
+            .ToList();
+
+        if (existingAssignments.Count != 1)
+        {
+            throw AppException.Conflict(
+                "The FarmStaff account must have exactly one "
+                + "valid existing assignment.");
+        }
+
+        var existingAssignment = existingAssignments[0];
+
+        // Reject structurally invalid existing assignments.
+        if (existingAssignment.FarmingAreaId == Guid.Empty
+            || existingAssignment.ManagerUserId == Guid.Empty
+            || existingAssignment.ManagerUserId == staff.Id)
+        {
+            throw AppException.Conflict(
+                "The existing Staff assignment is invalid.");
+        }
+
+        // A Staff account must not also have Manager assignments.
+        if (await _uow.FarmManagerAssignments.AnyAsync(
+                assignment => assignment.ManagerUserId == staff.Id,
+                ct))
+        {
+            throw AppException.Conflict(
+                "The FarmStaff account has inconsistent Manager assignments.");
+        }
+
+        // A Staff account must not act as the responsible
+        // Manager of another Staff account.
+        if (await _uow.FarmStaffAssignments.AnyAsync(
+                assignment => assignment.ManagerUserId == staff.Id,
+                ct))
+        {
+            throw AppException.Conflict(
+                "The FarmStaff account has inconsistent subordinate assignments.");
+        }
+
+        // Validate the current assignment without requiring
+        // the current Manager to be active.
+        try
+        {
+            await ownershipGuard.RequireOwnedAreasAsync(
+                callerId,
+                new[] { existingAssignment.FarmingAreaId },
+                ct);
+
+            await ownershipGuard.RequireCurrentOwnedManagerForAreaAsync(
+                callerId,
+                existingAssignment.ManagerUserId,
+                existingAssignment.FarmingAreaId,
+                ct);
+        }
+        catch (AppException ex)
+            when (ex.StatusCode is 400 or 403 or 404)
+        {
+            // Invalid existing relationships must not be silently
+            // repaired through the reassignment operation.
+            throw AppException.Conflict(
+                "The existing Staff assignment has inconsistent "
+                + "ownership or Manager membership.");
+        }
+
+        // The destination Area must belong to the same
+        // Farm Administrator who owns the Staff account.
+        await ownershipGuard.RequireOwnedAreasAsync(
+            callerId,
+            new[] { request.FarmingAreaId },
+            ct);
+
+        // The destination Manager must be active, have the
+        // FarmManager role, belong to the same owner, and
+        // manage the requested destination Area.
+        await ownershipGuard.RequireOwnedManagerForAreaAsync(
+            callerId,
+            request.ManagerUserId,
+            request.FarmingAreaId,
+            ct);
+
+        // A valid unchanged assignment is an idempotent success.
+        // Do not update timestamps, revoke tokens, or write
+        // a reassignment audit for an unchanged assignment.
+        if (existingAssignment.FarmingAreaId == request.FarmingAreaId
+            && existingAssignment.ManagerUserId == request.ManagerUserId)
+        {
+            return ApiResponse<UserDto>.Ok(
+                await ToDtoAsync(staff, ct),
+                "Staff already has this assignment.");
+        }
+
+
+var operationLogs = _uow.OperationLogs
+    ?? throw new InvalidOperationException(
+        "Mandatory Staff reassignment auditing is unavailable.");
+
+var changedAt = DateTime.UtcNow;
+
+// Capture the previous assignment before mutation.
+var previousAreaId =
+    existingAssignment.FarmingAreaId;
+
+var previousManagerId =
+    existingAssignment.ManagerUserId;
+
+var previousAssignedByUserId =
+    existingAssignment.AssignedByUserId;
+
+var auditDetails = JsonSerializer.Serialize(new
+{
+    staffUserId = staff.Id,
+    assignmentId = existingAssignment.Id,
+    owningFarmAdministratorId =
+        staff.OwningFarmAdministratorId,
+    changedByUserId = callerId,
+    changedAtUtc = changedAt,
+
+    previousAssignment = new
+    {
+        farmingAreaId = previousAreaId,
+        managerUserId = previousManagerId,
+        assignedByUserId = previousAssignedByUserId
+    },
+
+    newAssignment = new
+    {
+        farmingAreaId = request.FarmingAreaId,
+        managerUserId = request.ManagerUserId,
+        assignedByUserId = callerId
+    },
+
+    sessionsRevoked = true
+});
+
+// Revoke existing sessions and mutate the tracked assignment.
+ApplyStaffReassignmentSessionInvalidation(
+    staff,
+    changedAt);
+
+ApplyStaffAssignmentMutation(
+    existingAssignment,
+    request,
+    callerId,
+    changedAt);
+
+// The audit record is mandatory and belongs to the
+// same database transaction as the business mutation.
+await operationLogs.AddAsync(
+    new OperationLog
+    {
+        UserId = callerId,
+        Action = "UpdateStaffAssignment",
+        EntityType = nameof(FarmStaffAssignment),
+        EntityId = existingAssignment.Id,
+        Details = auditDetails
+    },
+    ct);
+
+// Persist assignment, session revocation and audit atomically.
+await _uow.SaveChangesAsync(ct);
+
+return ApiResponse<UserDto>.Ok(
+    await ToDtoAsync(staff, ct),
+    "Staff assignment updated successfully.");
+
+    }
+
+
+    /// <summary>
+    /// Applies a validated Staff reassignment to the existing
+    /// tracked assignment entity.
+    ///
+    /// This method does not authorize the operation, persist
+    /// changes, revoke sessions, or write audit records.
+    /// The caller must perform those responsibilities within
+    /// the same serializable transaction.
+    /// </summary>
+    private static void ApplyStaffAssignmentMutation(
+        FarmStaffAssignment assignment,
+        UpdateStaffAssignmentRequest request,
+        Guid callerId,
+        DateTime changedAt)
+    {
+        assignment.Reassign(
+            request.FarmingAreaId,
+            request.ManagerUserId,
+            callerId,
+            changedAt);
+    }
+
+
+    /// <summary>
+    /// Revokes the existing access and refresh sessions of
+    /// a Staff account after a validated assignment change.
+    ///
+    /// The account must already be tracked by the current
+    /// unit of work. Persistence belongs to the enclosing
+    /// serializable transaction.
+    /// </summary>
+    private static void ApplyStaffReassignmentSessionInvalidation(
+        AppUser staff,
+        DateTime changedAt)
+    {
+        staff.InvalidateSessionsForStaffReassignment(
+            changedAt);
     }
 
 

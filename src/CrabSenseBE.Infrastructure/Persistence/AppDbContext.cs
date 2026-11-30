@@ -1,12 +1,32 @@
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
+using System.Runtime.ExceptionServices;
 
 namespace CrabSenseBE.Infrastructure.Persistence;
 
 public class AppDbContext : DbContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+
+    // Transaction-scoped persistence protection.
+    //
+    // The failure state is deliberately independent of
+    // EF Core's ChangeTracker and must remain sticky
+    // until the owning serializable operation finishes.
+    private bool _serializablePersistenceScopeActive;
+
+    private ExceptionDispatchInfo?
+        _serializablePersistenceFailure;
+
+    // A context with failed transaction cleanup must
+    // not be reused for further persistence operations.
+    private bool _persistenceCleanupFailed;
+
+    internal bool HasActiveSerializablePersistenceScope =>
+        _serializablePersistenceScopeActive;
+
 
     // Auth
     public DbSet<AppUser> AppUsers => Set<AppUser>();
@@ -293,6 +313,9 @@ public class AppDbContext : DbContext
                 v => UserRoleParsing.FromStorage(v));
         modelBuilder.Entity<AppUser>()
             .Property(u => u.RefreshTokenVersion)
+            .IsConcurrencyToken();
+        modelBuilder.Entity<AppUser>()
+            .Property(u => u.TokenVersion)
             .IsConcurrencyToken();
         modelBuilder.Entity<AppUser>()
             .HasIndex(u => u.RefreshTokenHash)
@@ -1278,14 +1301,213 @@ public class AppDbContext : DbContext
         });
     }
 
-    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+
+/// <summary>
+/// Starts persistence failure tracking for a single
+/// serializable operation.
+/// </summary>
+internal void BeginSerializablePersistenceScope()
+{
+    EnsurePersistenceContextUsable();
+
+    if (_serializablePersistenceScopeActive)
     {
-        // Auto-set UpdatedAt on modified entities
-        foreach (var entry in ChangeTracker.Entries<Domain.Common.BaseEntity>())
-        {
-            if (entry.State == EntityState.Modified)
-                entry.Entity.UpdatedAt = DateTime.UtcNow;
-        }
-        return base.SaveChangesAsync(cancellationToken);
+        throw new InvalidOperationException(
+            "A serializable persistence scope is already active.");
     }
+
+    _serializablePersistenceFailure = null;
+
+    _serializablePersistenceScopeActive = true;
+}
+
+
+
+/// <summary>
+/// Records the first persistence failure within the
+/// active serializable operation.
+///
+/// Later failures must not replace the original
+/// persistence exception.
+/// </summary>
+internal void RecordSerializablePersistenceFailure(
+    Exception exception)
+{
+    ArgumentNullException.ThrowIfNull(exception);
+
+    if (!_serializablePersistenceScopeActive)
+    {
+        return;
+    }
+
+    _serializablePersistenceFailure ??=
+        ExceptionDispatchInfo.Capture(exception);
+}
+
+
+
+/// <summary>
+/// Rejects commit or further persistence when an
+/// earlier persistence attempt failed.
+///
+/// Rethrows the original exception while preserving
+/// its captured stack trace.
+/// </summary>
+internal void ThrowIfSerializablePersistenceFailed()
+{
+    if (_serializablePersistenceScopeActive)
+    {
+        _serializablePersistenceFailure?.Throw();
+    }
+}
+
+
+
+/// <summary>
+/// Ends transaction-scoped persistence tracking.
+///
+/// Only the transaction owner may end the scope,
+/// after commit or rollback cleanup has been attempted.
+/// </summary>
+internal void EndSerializablePersistenceScope()
+{
+    _serializablePersistenceScopeActive = false;
+
+    _serializablePersistenceFailure = null;
+}
+
+
+
+/// <summary>
+/// Marks the context as unsafe for further persistence
+/// after transaction cleanup has failed.
+/// </summary>
+internal void MarkPersistenceCleanupFailed()
+{
+    _persistenceCleanupFailed = true;
+}
+
+/// <summary>
+/// Rejects persistence operations on a context whose
+/// transaction cleanup did not complete successfully.
+/// </summary>
+internal void EnsurePersistenceContextUsable()
+{
+    if (_persistenceCleanupFailed)
+    {
+        throw new InvalidOperationException(
+            "The database context cannot be reused for " +
+            "persistence after a transaction cleanup failure.");
+    }
+}
+
+
+
+/// <summary>
+/// Validates that a new persistence attempt is allowed.
+/// </summary>
+private void EnsurePersistenceAllowed()
+{
+    EnsurePersistenceContextUsable();
+
+    ThrowIfSerializablePersistenceFailed();
+}
+
+
+
+public override int SaveChanges()
+{
+    return SaveChanges(
+        acceptAllChangesOnSuccess: true);
+}
+
+public override int SaveChanges(
+    bool acceptAllChangesOnSuccess)
+{
+    EnsurePersistenceAllowed();
+
+    try
+    {
+        return base.SaveChanges(
+            acceptAllChangesOnSuccess);
+    }
+    catch (Exception exception)
+    {
+        RecordSerializablePersistenceFailure(
+            exception);
+
+        throw;
+    }
+}
+
+public override Task<int> SaveChangesAsync(
+    CancellationToken cancellationToken = default)
+{
+    return SaveChangesProtectedAsync(
+        acceptAllChangesOnSuccess: true,
+        applyUpdatedAt: true,
+        cancellationToken: cancellationToken);
+}
+
+public override Task<int> SaveChangesAsync(
+    bool acceptAllChangesOnSuccess,
+    CancellationToken cancellationToken = default)
+{
+    return SaveChangesProtectedAsync(
+        acceptAllChangesOnSuccess:
+            acceptAllChangesOnSuccess,
+        applyUpdatedAt: false,
+        cancellationToken: cancellationToken);
+}
+
+/// <summary>
+/// Protects the complete asynchronous persistence
+/// operation, including application-level processing
+/// that occurs before EF Core executes database commands.
+/// </summary>
+private async Task<int> SaveChangesProtectedAsync(
+    bool acceptAllChangesOnSuccess,
+    bool applyUpdatedAt,
+    CancellationToken cancellationToken)
+{
+    EnsurePersistenceAllowed();
+
+    try
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (applyUpdatedAt)
+        {
+            ApplyAutomaticUpdatedAt();
+        }
+
+        return await base.SaveChangesAsync(
+            acceptAllChangesOnSuccess,
+            cancellationToken);
+    }
+    catch (Exception exception)
+    {
+        RecordSerializablePersistenceFailure(
+            exception);
+
+        throw;
+    }
+}
+
+/// <summary>
+/// Preserves the existing automatic timestamp behavior
+/// for the cancellation-token SaveChangesAsync overload.
+/// </summary>
+private void ApplyAutomaticUpdatedAt()
+{
+    foreach (var entry in ChangeTracker
+        .Entries<Domain.Common.BaseEntity>())
+    {
+        if (entry.State == EntityState.Modified)
+        {
+            entry.Entity.UpdatedAt = DateTime.UtcNow;
+        }
+    }
+}
+
 }

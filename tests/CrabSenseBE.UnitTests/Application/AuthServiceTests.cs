@@ -259,6 +259,336 @@ public class AuthServiceTests
             .Which.StatusCode.Should().Be(401);
     }
 
+
+[Theory]
+[InlineData(false)]
+[InlineData(true)]
+public async Task StaffReassignment_RejectsPreviouslyIssuedRefreshToken(
+    bool useLegacyPlaintext)
+{
+    const string oldRefreshToken = "old-staff-refresh";
+
+    var user = new AppUser
+    {
+        Id = Guid.NewGuid(),
+        Username = "reassigned-staff",
+        Email = "staff@example.test",
+        Role = UserRole.FarmStaff,
+        IsActive = true,
+        OwningFarmAdministratorId = Guid.NewGuid(),
+
+        RefreshToken = useLegacyPlaintext
+            ? oldRefreshToken
+            : null,
+
+        RefreshTokenHash = useLegacyPlaintext
+            ? null
+            : Hash(oldRefreshToken),
+
+        RefreshTokenExpiry =
+            DateTime.UtcNow.AddDays(1),
+
+        RefreshTokenVersion = 7,
+        TokenVersion = 5
+    };
+
+    var users = new Mock<IRepository<AppUser>>();
+
+    users.Setup(repo => repo.FirstOrDefaultAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<AppUser, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            System.Linq.Expressions.Expression<
+                Func<AppUser, bool>> predicate,
+            CancellationToken _) =>
+            new[] { user }
+                .AsQueryable()
+                .FirstOrDefault(predicate));
+
+    _uowMock.Setup(unit => unit.Users)
+        .Returns(users.Object);
+
+    user.InvalidateSessionsForStaffReassignment(
+        DateTime.UtcNow);
+
+    var service = CreateService();
+
+    var act = () => service.RefreshTokenAsync(
+        new RefreshTokenRequest(oldRefreshToken));
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(401);
+
+    user.RefreshToken.Should().BeNull();
+    user.RefreshTokenHash.Should().BeNull();
+    user.RefreshTokenExpiry.Should().BeNull();
+
+    user.TokenVersion.Should().Be(6);
+    user.RefreshTokenVersion.Should().Be(8);
+
+    users.Verify(repo => repo.Update(
+        It.IsAny<AppUser>()),
+        Times.Never);
+
+    _uowMock.Verify(unit => unit.SaveChangesAsync(
+        It.IsAny<CancellationToken>()),
+        Times.Never);
+
+    _jwtMock.Verify(jwt => jwt.GenerateAccessToken(
+        It.IsAny<AppUser>()),
+        Times.Never);
+
+    _jwtMock.Verify(jwt => jwt.GenerateRefreshToken(),
+        Times.Never);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_LoginCreatesNewSessionWithoutRestoringOldTokens()
+{
+    const string password = "StaffPassword123!";
+    const string oldRefreshToken = "old-staff-refresh";
+    const string newRefreshToken = "new-staff-refresh";
+
+    var user = new AppUser
+    {
+        Id = Guid.NewGuid(),
+        Username = "reassigned-staff",
+        Email = "staff@example.test",
+        FullName = "Test Staff",
+        PasswordHash =
+            BCrypt.Net.BCrypt.HashPassword(password),
+
+        Role = UserRole.FarmStaff,
+        IsActive = true,
+        OwningFarmAdministratorId = Guid.NewGuid(),
+
+        RefreshTokenHash = Hash(oldRefreshToken),
+        RefreshTokenExpiry =
+            DateTime.UtcNow.AddDays(1),
+
+        RefreshTokenVersion = 7,
+        TokenVersion = 5
+    };
+
+    var originalOwnerId =
+        user.OwningFarmAdministratorId;
+
+    var originalPasswordHash = user.PasswordHash;
+
+    var users = new Mock<IRepository<AppUser>>();
+
+    users.Setup(repo => repo.FirstOrDefaultAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<AppUser, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            System.Linq.Expressions.Expression<
+                Func<AppUser, bool>> predicate,
+            CancellationToken _) =>
+            new[] { user }
+                .AsQueryable()
+                .FirstOrDefault(predicate));
+
+    var logs = new Mock<IRepository<OperationLog>>();
+
+    logs.Setup(repo => repo.AddAsync(
+            It.IsAny<OperationLog>(),
+            It.IsAny<CancellationToken>()))
+        .Returns(Task.CompletedTask);
+
+    _uowMock.Setup(unit => unit.Users)
+        .Returns(users.Object);
+
+    _uowMock.Setup(unit => unit.OperationLogs)
+        .Returns(logs.Object);
+
+    _uowMock.Setup(unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(1);
+
+    var issuedTokenVersion = -1;
+
+    _jwtMock.Setup(jwt => jwt.GenerateAccessToken(
+            It.IsAny<AppUser>()))
+        .Callback<AppUser>(account =>
+        {
+            issuedTokenVersion = account.TokenVersion;
+        })
+        .Returns(new AccessTokenResult(
+            "new-access-token",
+            DateTime.UtcNow.AddMinutes(30)));
+
+    _jwtMock.Setup(jwt => jwt.GenerateRefreshToken())
+        .Returns(newRefreshToken);
+
+    user.InvalidateSessionsForStaffReassignment(
+        DateTime.UtcNow);
+
+    var service = CreateService();
+
+    var login = await service.LoginAsync(
+        new LoginRequest(user.Username, password));
+
+    login.Success.Should().BeTrue();
+    login.Data.Should().NotBeNull();
+
+    login.Data!.AccessToken
+        .Should().Be("new-access-token");
+
+    login.Data.RefreshToken
+        .Should().Be(newRefreshToken);
+
+    issuedTokenVersion.Should().Be(6);
+
+    user.TokenVersion.Should().Be(6);
+    user.RefreshTokenVersion.Should().Be(9);
+
+    user.RefreshToken.Should().BeNull();
+
+    user.RefreshTokenHash
+        .Should().Be(Hash(newRefreshToken));
+
+    user.RefreshTokenHash
+        .Should().NotBe(Hash(oldRefreshToken));
+
+    user.RefreshTokenExpiry.Should().NotBeNull();
+
+    user.RefreshTokenExpiry!.Value
+        .Should().BeAfter(DateTime.UtcNow);
+
+    user.OwningFarmAdministratorId
+        .Should().Be(originalOwnerId);
+
+    user.PasswordHash.Should().Be(originalPasswordHash);
+    user.Role.Should().Be(UserRole.FarmStaff);
+    user.IsActive.Should().BeTrue();
+
+    var replay = () => service.RefreshTokenAsync(
+        new RefreshTokenRequest(oldRefreshToken));
+
+    (await replay.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(401);
+
+    _jwtMock.Verify(jwt => jwt.GenerateAccessToken(
+        It.IsAny<AppUser>()),
+        Times.Once);
+
+    _jwtMock.Verify(jwt => jwt.GenerateRefreshToken(),
+        Times.Once);
+
+    _uowMock.Verify(unit => unit.SaveChangesAsync(
+        It.IsAny<CancellationToken>()),
+        Times.Once);
+
+    user.RefreshTokenVersion.Should().Be(9);
+    user.TokenVersion.Should().Be(6);
+
+    user.RefreshTokenHash
+        .Should().Be(Hash(newRefreshToken));
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_InactiveStaffCannotCreateNewSession()
+{
+    const string password = "StaffPassword123!";
+
+    var user = new AppUser
+    {
+        Id = Guid.NewGuid(),
+        Username = "inactive-staff",
+        Email = "inactive@example.test",
+        Role = UserRole.FarmStaff,
+        IsActive = false,
+        OwningFarmAdministratorId = Guid.NewGuid(),
+
+        PasswordHash =
+            BCrypt.Net.BCrypt.HashPassword(password),
+
+        RefreshTokenHash = Hash("old-refresh"),
+
+        RefreshTokenExpiry =
+            DateTime.UtcNow.AddDays(1),
+
+        RefreshTokenVersion = 7,
+        TokenVersion = 5
+    };
+
+    var users = new Mock<IRepository<AppUser>>();
+
+    users.Setup(repo => repo.FirstOrDefaultAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<AppUser, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            System.Linq.Expressions.Expression<
+                Func<AppUser, bool>> predicate,
+            CancellationToken _) =>
+            new[] { user }
+                .AsQueryable()
+                .FirstOrDefault(predicate));
+
+    var logs = new Mock<IRepository<OperationLog>>();
+
+    logs.Setup(repo => repo.AddAsync(
+            It.IsAny<OperationLog>(),
+            It.IsAny<CancellationToken>()))
+        .Returns(Task.CompletedTask);
+
+    _uowMock.Setup(unit => unit.Users)
+        .Returns(users.Object);
+
+    _uowMock.Setup(unit => unit.OperationLogs)
+        .Returns(logs.Object);
+
+    _uowMock.Setup(unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(1);
+
+    user.InvalidateSessionsForStaffReassignment(
+        DateTime.UtcNow);
+
+    var service = CreateService();
+
+    var login = () => service.LoginAsync(
+        new LoginRequest(user.Username, password));
+
+    (await login.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(401);
+
+    var refresh = () => service.RefreshTokenAsync(
+        new RefreshTokenRequest("old-refresh"));
+
+    (await refresh.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(401);
+
+    user.IsActive.Should().BeFalse();
+    user.Role.Should().Be(UserRole.FarmStaff);
+
+    user.TokenVersion.Should().Be(6);
+    user.RefreshTokenVersion.Should().Be(8);
+
+    user.RefreshToken.Should().BeNull();
+    user.RefreshTokenHash.Should().BeNull();
+    user.RefreshTokenExpiry.Should().BeNull();
+
+    users.Verify(repo => repo.Update(
+        It.IsAny<AppUser>()),
+        Times.Never);
+
+    _jwtMock.Verify(jwt => jwt.GenerateAccessToken(
+        It.IsAny<AppUser>()),
+        Times.Never);
+
+    _jwtMock.Verify(jwt => jwt.GenerateRefreshToken(),
+        Times.Never);
+}
+
+
     [Fact]
     public async Task Login_succeeds_again_only_after_account_is_reactivated()
     {
