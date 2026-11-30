@@ -137,9 +137,36 @@ public sealed class RailRig
         return new RailDecision(true, "BR-74");
     }
 
+    // 2026-11-30 17:07 (+07): đặt gốc tại vị trí hiện tại, dùng sau khi mất mạng, mất điện hoặc lỗi.
+    public RailDecision RequestSetZero(RailRole role)
+    {
+        if (role != RailRole.SystemAdmin)
+            return new RailDecision(false, "BR-73");
+        if (Current != null)
+            return new RailDecision(false, "BR-78");
+        IsHomed = false;
+        RoundLast = null;
+        Current = new RailWork { Kind = "setzero" };
+        return new RailDecision(true, "BR-74");
+    }
+
+    // 2026-11-30 17:07 (+07): mạch báo đã mất gốc. Lượt chụp chưa tới hộp bị bỏ vì không còn tọa độ đúng.
+    // Lượt đã dừng đúng hộp vẫn chờ ảnh. Việc chạy tay và đặt gốc giữ nguyên.
+    public RailDecision LoseOrigin()
+    {
+        IsHomed = false;
+        RoundLast = null;
+        if (Current is { BoxId: not null } && Current.Phase != "stopped")
+        {
+            MarkAsk(Current.BoxId, "failed");
+            Current = null;
+        }
+        return new RailDecision(true, "unhomed");
+    }
+
     public RailDecision FinishHome()
     {
-        if (Current?.Kind != "home")
+        if (Current?.Kind is not ("home" or "setzero"))
             return new RailDecision(false, "BR-78");
         Home();
         return new RailDecision(true, "homed");

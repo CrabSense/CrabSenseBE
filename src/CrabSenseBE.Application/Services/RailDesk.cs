@@ -353,6 +353,16 @@ public sealed class RailDesk
         => ChangeAsync(railId, platform: true, manage: false,
             (rig, role) => rig.RequestHome(role), ct);
 
+    // 2026-11-30 17:07 (+07): gửi việc "đặt gốc" xuống mạch. Chỉ nhận khi khung đang kết nối, để lệnh không
+    // nằm chờ rồi đặt gốc muộn ở một vị trí khác.
+    public async Task SetZeroAsync(Guid railId, CancellationToken ct = default)
+    {
+        if (!(await StatusAsync(railId, ct)).Online)
+            throw AppException.Conflict("Khung ray đang mất kết nối, chưa đặt gốc được.");
+        await ChangeAsync(railId, platform: true, manage: false,
+            (rig, role) => rig.RequestSetZero(role), ct);
+    }
+
     /// <summary>Quản trị hệ thống xác nhận khung đã về gốc khi không có tin báo từ mạch.</summary>
     public Task MarkHomedAsync(Guid railId, CancellationToken ct = default)
         => ChangeAsync(railId, platform: true, manage: false,
@@ -848,6 +858,7 @@ public sealed class RailDesk
             "lost" => rig.KioskLostServer(),
             "homed" => rig.FinishHome(),
             "moved" => rig.FinishManual(),
+            "unhomed" => rig.LoseOrigin(),
             _ => throw AppException.BadRequest("BR-77")
         };
         if (!decision.Ok && decision.Code is not ("BR-84" or "BR-85"))
@@ -1232,6 +1243,7 @@ public sealed class RailDesk
             "BR-84" => "gap",
             "BR-85" => "fault",
             "BR-86" => "lost",
+            "unhomed" => "failed",
             "unknown" => "unknown",
             _ => "cleared"
         };

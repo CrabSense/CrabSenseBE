@@ -137,6 +137,15 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
+    // 2026-11-30 17:07 (+07): đặt gốc tại vị trí hiện tại.
+    [HttpPost("{id:guid}/set-zero")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> SetZero(Guid id, CancellationToken ct)
+    {
+        await _desk.SetZeroAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
     [HttpPost("{id:guid}/capture-requests")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Capture(Guid id, [FromBody] CaptureBody body, CancellationToken ct)

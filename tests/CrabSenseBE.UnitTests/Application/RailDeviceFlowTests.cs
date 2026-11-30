@@ -82,6 +82,77 @@ public class RailDeviceFlowTests
         (await farm.Db.Alerts.CountAsync()).Should().Be(0);
     }
 
+    // 2026-11-30 17:07 (+07): đặt gốc và báo mất gốc.
+    [Fact]
+    public async Task Set_zero_is_a_job_that_homes_the_rail_and_clears_the_error()
+    {
+        var farm = await Farm.CreateAsync("zero", homed: true);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "fault", Reason: "Kẹt"));
+        await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+
+        await farm.Admin.SetZeroAsync(farm.RailId);
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.Kind.Should().Be("setzero");
+        (await farm.Rail()).IsHomed.Should().BeFalse();
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "homed", RunId: job.RunId, X: 0, Z: 0));
+        var rail = await farm.Rail();
+        rail.IsHomed.Should().BeTrue();
+        rail.InError.Should().BeFalse();
+        rail.CurrentKind.Should().BeNull();
+        rail.LastHomedAt.Should().NotBeNull();
+        (await farm.Db.RailCaptureRuns.SingleAsync(x => x.Kind == "setzero")).Phase.Should().Be("done");
+    }
+
+    [Fact]
+    public async Task Set_zero_is_refused_while_offline_or_busy()
+    {
+        var farm = await Farm.CreateAsync("zeroff", homed: true);
+        await farm.Admin.Awaiting(a => a.SetZeroAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+
+        await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+        await farm.Admin.JogAsync(farm.RailId, "x", 5);
+        await farm.Admin.Awaiting(a => a.SetZeroAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        (await farm.Rail()).CurrentKind.Should().Be("manual");
+    }
+
+    [Fact]
+    public async Task Lost_origin_report_unhomes_the_rail_and_drops_a_capture_still_moving()
+    {
+        var farm = await Farm.CreateAsync("unhome", homed: true);
+        await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
+        await farm.Admin.StartNextAsync(farm.RailId);
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "unhomed", Reason: "Mạch mất gốc"));
+
+        var rail = await farm.Rail();
+        rail.IsHomed.Should().BeFalse();
+        rail.CurrentKind.Should().BeNull();
+        var run = await farm.Db.RailCaptureRuns.SingleAsync();
+        run.Phase.Should().Be("failed");
+        run.Reason.Should().Be("Mạch mất gốc");
+        (await farm.Db.RailCaptureRequests.SingleAsync()).Status.Should().Be("failed");
+    }
+
+    [Fact]
+    public async Task Lost_origin_report_keeps_a_manual_move_and_a_stopped_capture()
+    {
+        var farm = await Farm.CreateAsync("keepjob", homed: true);
+        await farm.Admin.JogAsync(farm.RailId, "x", 5);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "unhomed"));
+        (await farm.Rail()).CurrentKind.Should().Be("manual");
+        await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "moved", null);
+
+        var other = await Farm.CreateAsync("keepshot", homed: true);
+        await other.Manager.RequestCaptureAsync(other.RailId, other.Boxes[0]);
+        await other.Admin.StartNextAsync(other.RailId);
+        await other.Device.ReportFromDeviceAsync(other.DeviceCode, "stopped", other.Boxes[0]);
+        await other.Device.ReportAsync(new RailReport(other.DeviceCode, "unhomed"));
+        var rail = await other.Rail();
+        rail.IsHomed.Should().BeFalse();
+        rail.CurrentPhase.Should().Be("stopped");
+    }
+
     [Fact]
     public async Task Job_carries_what_the_kiosk_needs()
     {
