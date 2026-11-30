@@ -1209,6 +1209,8 @@ public class AppDbContext : DbContext
             entity.Property(x => x.MaxXmm).HasPrecision(8, 2);
             entity.Property(x => x.MaxZmm).HasPrecision(8, 2);
             entity.Property(x => x.CaptureRetries).HasDefaultValue(2);
+            // 2026-11-30 22:47 (+07): tốc độ phần trăm, dữ liệu cũ mặc định 20 %.
+            entity.Property(x => x.SpeedPercent).HasDefaultValue(20);
             entity.Property(x => x.JogAxis).HasMaxLength(1);
             entity.Property(x => x.ScheduleRound).HasMaxLength(80);
             entity.Property(x => x.JogDistanceMm).HasPrecision(8, 2);

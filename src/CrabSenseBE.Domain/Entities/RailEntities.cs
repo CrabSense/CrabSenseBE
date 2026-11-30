@@ -19,7 +19,11 @@ public class CameraRail : BaseEntity
     public decimal? PositionZmm { get; set; }
     public int TierCount { get; set; } = 3;
     public int ColumnCount { get; set; } = 2;
+    // 2026-11-30 22:47 (+07): tốc độ đặt theo phần trăm mức tối đa của từng trục. Cột mm/s cũ giữ lại để lùi bản được.
     public int SpeedMmPerSec { get; set; } = 40;
+    public int SpeedPercent { get; set; } = 20;
+    // 2026-11-30 22:47 (+07): mạch báo đang chỉnh tay (động cơ nhả lực).
+    public bool MotorsReleased { get; set; }
     public int SettleMs { get; set; } = 300;
     public bool UseIrLamp { get; set; }
     public int CaptureRetries { get; set; } = 2;

@@ -20,7 +20,7 @@ public sealed record RailStatus(
     int Waiting,
     int Tiers,
     int Columns,
-    int SpeedMmPerSec,
+    int SpeedPercent,
     int SettleMs,
     bool UseIrLamp,
     bool Gap,
@@ -37,7 +37,8 @@ public sealed record RailStatus(
     decimal? PositionZ,
     DateTime? LastHomedAt,
     DateTime? LastSeenAt,
-    bool Online);
+    bool Online,
+    bool MotorsReleased);
 
 public sealed record RailJob(
     Guid RailId,
@@ -52,7 +53,7 @@ public sealed record RailJob(
     Guid? RunId,
     int Attempts,
     int Retries,
-    int SpeedMmPerSec,
+    int SpeedPercent,
     int SettleMs,
     bool UseIrLamp,
     decimal MaxX,
@@ -144,7 +145,9 @@ public sealed record RailSlotView(
     string? PauseReason,
     decimal? StopX,
     decimal? StopZ,
-    string StopStatus);
+    string StopStatus,
+    // 2026-11-30 23:00 (+07): mã các con cua đang ở hộp. Đúng một con thì ảnh chụp được gắn với con đó.
+    IReadOnlyList<string> CrabCodes);
 
 /// <summary>
 /// Ghi luật khung ray vào khu, hộp và bộ điều khiển đang có.
@@ -155,6 +158,7 @@ public sealed class RailDesk
     /// <summary>Kiosk hỏi việc đều đặn. Quá số giây này không hỏi thì coi là mất kết nối.</summary>
     public const int OnlineSeconds = 30;
     private const int HeartbeatSeconds = 10;
+    private static readonly TimeSpan ReleaseTtl = TimeSpan.FromSeconds(30);
     private const int DefaultRunTake = 200;
     private const int MaxRunTake = 500;
 
@@ -363,6 +367,15 @@ public sealed class RailDesk
             (rig, role) => rig.RequestSetZero(role), ct);
     }
 
+    // 2026-11-30 22:47 (+07): bật, tắt chế độ chỉnh tay. Chỉ nhận khi khung đang kết nối, để động cơ không nhả muộn.
+    public async Task SetManualModeAsync(Guid railId, bool enabled, CancellationToken ct = default)
+    {
+        if (!(await StatusAsync(railId, ct)).Online)
+            throw AppException.Conflict("Khung ray đang mất kết nối, chưa đổi chế độ động cơ được.");
+        await ChangeAsync(railId, platform: true, manage: false,
+            (rig, role) => enabled ? rig.RequestRelease(role) : rig.RequestHold(role), ct);
+    }
+
     /// <summary>Quản trị hệ thống xác nhận khung đã về gốc khi không có tin báo từ mạch.</summary>
     public Task MarkHomedAsync(Guid railId, CancellationToken ct = default)
         => ChangeAsync(railId, platform: true, manage: false,
@@ -436,12 +449,20 @@ public sealed class RailDesk
         var boxIds = slots.Select(x => x.BoxId).ToList();
         var codes = (await _uow.Boxes.FindAsync(x => boxIds.Contains(x.Id), ct))
             .ToDictionary(x => x.Id, x => x.Code);
+        // 2026-11-30 23:00 (+07): cùng cách tìm cua như khi gắn ảnh chụp.
+        var crabs = (await _uow.Crabs.FindAsync(x => x.BoxId != null && boxIds.Contains(x.BoxId.Value), ct))
+            .ToLookup(x => x.BoxId!.Value, x => x.Code);
         return slots.OrderBy(x => x.Tier).ThenBy(x => x.Column)
             .Select(x => new RailSlotView(
                 x.BoxId, codes.GetValueOrDefault(x.BoxId, string.Empty), x.Tier, x.Column,
-                x.Enabled, x.Paused, x.PauseReason, x.StopXmm, x.StopZmm, x.StopStatus))
+                x.Enabled, x.Paused, x.PauseReason, x.StopXmm, x.StopZmm, x.StopStatus,
+                crabs[x.BoxId].OrderBy(code => code, StringComparer.Ordinal).ToList()))
             .ToList();
     }
+
+    /// <summary>Khung ray mà mạch này điều khiển (dùng cho hình xem trực tiếp).</summary>
+    public async Task<Guid> RailOfDeviceAsync(string deviceCode, CancellationToken ct = default)
+        => (await ControllerAsync(deviceCode, ct)).Rail.Id;
 
     public async Task MoveSlotAsync(Guid railId, Guid boxId, int tier, int column, CancellationToken ct = default)
     {
@@ -480,11 +501,11 @@ public sealed class RailDesk
         if (actor.Role != UserRole.SystemAdministrator)
             throw AppException.Forbidden("BR-73");
         // 2026-11-29 20:15 (+07): BR-84 cho thử lại tối đa 2 lần.
-        if (speed is < 1 or > 200 || settle is < 0 or > 5000 || retries is < 0 or > RailRig.MaxRetries)
+        if (speed is < 1 or > 100 || settle is < 0 or > 5000 || retries is < 0 or > RailRig.MaxRetries)
             throw AppException.BadRequest("BR-75");
         var rail = await LoadRailAsync(railId, ct);
-        var before = $"{rail.SpeedMmPerSec},{rail.SettleMs},{rail.UseIrLamp},{rail.CaptureRetries}";
-        rail.SpeedMmPerSec = speed;
+        var before = $"{rail.SpeedPercent},{rail.SettleMs},{rail.UseIrLamp},{rail.CaptureRetries}";
+        rail.SpeedPercent = speed;
         rail.SettleMs = settle;
         rail.UseIrLamp = ir;
         rail.CaptureRetries = retries;
@@ -751,6 +772,18 @@ public sealed class RailDesk
             return null;
         // 2026-11-29 20:15 (+07): mỗi lần kiosk hỏi việc là một dấu hiệu khung còn kết nối.
         var heartbeat = Seen(device);
+        // 2026-11-30 22:47 (+07): lệnh nhả động cơ để quá lâu thì bỏ, không để động cơ nhả bất ngờ.
+        if (rail.CurrentKind == "release" && rail.CurrentLeasedAt is DateTime asked
+            && asked < DateTime.UtcNow - ReleaseTtl)
+        {
+            var stale = await LoadRigAsync(rail, ct);
+            stale.AbandonCurrent();
+            await SaveRigAsync(rail, stale, ct);
+            await SyncRunAsync(rail, stale, "unknown", null, new List<string>(), ct,
+                reason: "Kiosk không nhận lệnh kịp, đã bỏ lệnh nhả động cơ.");
+            await _uow.SaveChangesAsync(ct);
+            return null;
+        }
         var lease = rail.CurrentKind is not null && rail.CurrentPhase is null or "moving";
         if (lease)
         {
@@ -781,7 +814,7 @@ public sealed class RailDesk
             rail.CurrentKind == "manual" ? rail.JogAxis : null,
             rail.CurrentKind == "manual" ? rail.JogDistanceMm : null,
             run?.Id, rail.CurrentAttempts, Math.Clamp(rail.CaptureRetries, 0, RailRig.MaxRetries),
-            rail.SpeedMmPerSec, rail.SettleMs, rail.UseIrLamp, rail.MaxXmm, rail.MaxZmm,
+            rail.SpeedPercent, rail.SettleMs, rail.UseIrLamp, rail.MaxXmm, rail.MaxZmm,
             camera?.SnapshotUrl, camera?.StreamUrl, boxCode, rail.IsHomed,
             rail.CurrentLeasedAt is DateTime issued
                 ? new DateTimeOffset(DateTime.SpecifyKind(issued, DateTimeKind.Utc)).ToUnixTimeMilliseconds()
@@ -859,6 +892,8 @@ public sealed class RailDesk
             "homed" => rig.FinishHome(),
             "moved" => rig.FinishManual(),
             "unhomed" => rig.LoseOrigin(),
+            "released" => rig.NoteReleased(),
+            "locked" => rig.NoteLocked(),
             _ => throw AppException.BadRequest("BR-77")
         };
         if (!decision.Ok && decision.Code is not ("BR-84" or "BR-85"))
@@ -1068,6 +1103,7 @@ public sealed class RailDesk
                 Status = x.Status
             }));
         rig.CaptureRetries = Math.Clamp(rail.CaptureRetries, 0, RailRig.MaxRetries);
+        rig.MotorsReleased = rail.MotorsReleased;
         rig.LoadRound(rail.ScheduleRound);
         return rig;
     }
@@ -1076,6 +1112,7 @@ public sealed class RailDesk
     {
         rail.IsHomed = rig.IsHomed;
         rail.InError = rig.InError;
+        rail.MotorsReleased = rig.MotorsReleased;
         rail.SchedulePaused = rig.SchedulePaused;
         rail.MaxXmm = rig.MaxX;
         rail.MaxZmm = rig.MaxZ;
@@ -1238,7 +1275,7 @@ public sealed class RailDesk
         open.Gap = rig.GapOpen;
         open.Phase = code switch
         {
-            "BR-77" or "homed" or "moved" => "done",
+            "BR-77" or "homed" or "moved" or "released" or "locked" => "done",
             "failed" => "failed",
             "BR-84" => "gap",
             "BR-85" => "fault",
@@ -1410,11 +1447,26 @@ public sealed class RailDesk
             gaps.Add("Khung ray " + rail.Code + " không nhận được ảnh sau khi dừng.");
             return true;
         }
-        if (open == null || now <= open.StartedAt.AddMinutes(5))
+        if (open != null && rig.Current.Kind == "release" && now > open.StartedAt + ReleaseTtl)
+        {
+            rig.AbandonCurrent();
+            FinishRun(open, "unknown", false, now, "Kiosk không nhận lệnh kịp, đã bỏ lệnh nhả động cơ.");
+            return true;
+        }
+        if (open == null || now <= open.StartedAt + MoveAllowance(rail))
             return false;
         rig.DropUnfinishedJob();
-        FinishRun(open, "unknown", false, now, "Quá 5 phút chưa có kết quả từ trại.");
+        FinishRun(open, "unknown", false, now, "Quá thời gian cho phép mà chưa có kết quả từ trại.");
         return true;
+    }
+
+    // 2026-11-30 22:47 (+07): tốc độ rất thấp thì một lượt chạy hết hành trình lâu hơn 5 phút.
+    // 100 % là khoảng 200 mm/s ở trục ngang và 40 mm/s ở trục đứng; nhân đôi để dư cho khung hiệu chỉnh khác.
+    private static TimeSpan MoveAllowance(CameraRail rail)
+    {
+        var percent = Math.Clamp(rail.SpeedPercent, 1, 100);
+        var travel = Math.Max((double)rail.MaxXmm / (2.0 * percent), (double)rail.MaxZmm / (0.4 * percent));
+        return TimeSpan.FromSeconds(Math.Max(300, 2 * travel + 60));
     }
 
     private void FinishRun(RailCaptureRun? open, string phase, bool gap, DateTime now, string? reason)
@@ -1593,11 +1645,12 @@ public sealed class RailDesk
         return new RailStatus(
             rail.Id, rail.Code, rail.IsHomed, rail.InError, rail.SchedulePaused,
             rail.MaxXmm, rail.MaxZmm, rail.CurrentKind, rail.CurrentBoxId, waiting,
-            rail.TierCount, rail.ColumnCount, rail.SpeedMmPerSec, rail.SettleMs, rail.UseIrLamp, rail.CurrentGap,
+            rail.TierCount, rail.ColumnCount, rail.SpeedPercent, rail.SettleMs, rail.UseIrLamp, rail.CurrentGap,
             rail.CaptureRetries,
             rail.FarmingAreaId, rail.FarmingRowId, rail.ControllerDeviceId, rail.KioskId, rail.CameraDeviceId,
             rail.CurrentPhase, run?.Id, rail.PositionXmm, rail.PositionZmm, rail.LastHomedAt, seen,
-            seen is DateTime last && last > DateTime.UtcNow.AddSeconds(-OnlineSeconds));
+            seen is DateTime last && last > DateTime.UtcNow.AddSeconds(-OnlineSeconds),
+            rail.MotorsReleased);
     }
 
     // 2026-11-29 20:15 (+07): BR-91 ghi giá trị cũ và mới của giới hạn, kích thước giá, ô và điểm dừng.

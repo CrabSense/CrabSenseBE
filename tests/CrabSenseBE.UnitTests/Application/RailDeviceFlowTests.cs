@@ -116,6 +116,108 @@ public class RailDeviceFlowTests
         (await farm.Rail()).CurrentKind.Should().Be("manual");
     }
 
+    // 2026-11-30 22:52 (+07): chỉnh tay, tốc độ phần trăm.
+    [Fact]
+    public async Task Hand_mode_releases_only_when_the_board_says_so_and_blocks_motion()
+    {
+        var farm = await Farm.CreateAsync("hand", homed: true);
+        await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+
+        await farm.Admin.SetManualModeAsync(farm.RailId, true);
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.Kind.Should().Be("release");
+        (await farm.Rail()).IsHomed.Should().BeTrue();
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "released", RunId: job.RunId));
+        var status = await farm.Admin.StatusAsync(farm.RailId);
+        status.MotorsReleased.Should().BeTrue();
+        status.Homed.Should().BeFalse();
+        status.CurrentKind.Should().BeNull();
+        (await farm.Db.RailCaptureRuns.SingleAsync(x => x.Kind == "release")).Phase.Should().Be("done");
+        await farm.Admin.Awaiting(a => a.HomeAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await farm.Admin.Awaiting(a => a.JogAsync(farm.RailId, "x", 5)).Should().ThrowAsync<AppException>();
+
+        await farm.Admin.SetManualModeAsync(farm.RailId, false);
+        job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.Kind.Should().Be("hold");
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "locked", RunId: job.RunId));
+        status = await farm.Admin.StatusAsync(farm.RailId);
+        status.MotorsReleased.Should().BeFalse();
+        status.Homed.Should().BeFalse();
+        status.CurrentKind.Should().BeNull();
+        (await farm.Db.RailCaptureRuns.SingleAsync(x => x.Kind == "hold")).Phase.Should().Be("done");
+    }
+
+    [Fact]
+    public async Task Set_zero_ends_hand_mode_and_board_reports_keep_the_mode_in_step()
+    {
+        var farm = await Farm.CreateAsync("handzero", homed: true);
+        await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "released"));
+        (await farm.Rail()).MotorsReleased.Should().BeTrue();
+        (await farm.Rail()).IsHomed.Should().BeFalse();
+
+        await farm.Admin.SetZeroAsync(farm.RailId);
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "homed", RunId: job.RunId, X: 0, Z: 0));
+        (await farm.Rail()).MotorsReleased.Should().BeFalse();
+        (await farm.Rail()).IsHomed.Should().BeTrue();
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "released"));
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "locked"));
+        (await farm.Rail()).MotorsReleased.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Hand_mode_is_refused_while_offline_or_busy_and_an_old_release_is_dropped()
+    {
+        var farm = await Farm.CreateAsync("handold", homed: true);
+        await farm.Admin.Awaiting(a => a.SetManualModeAsync(farm.RailId, true)).Should().ThrowAsync<AppException>();
+
+        await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+        await farm.Admin.JogAsync(farm.RailId, "x", 5);
+        await farm.Admin.Awaiting(a => a.SetManualModeAsync(farm.RailId, true)).Should().ThrowAsync<AppException>();
+        await farm.Admin.CancelAsync(farm.RailId);
+
+        await farm.Admin.SetManualModeAsync(farm.RailId, true);
+        var rail = await farm.Rail();
+        rail.CurrentLeasedAt = DateTime.UtcNow.AddMinutes(-1);
+        await farm.Db.SaveChangesAsync();
+
+        (await farm.Device.JobForDeviceAsync(farm.DeviceCode)).Should().BeNull();
+        rail = await farm.Rail();
+        rail.CurrentKind.Should().BeNull();
+        rail.IsHomed.Should().BeTrue();
+        rail.MotorsReleased.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Speed_is_a_percentage_and_a_slow_move_gets_more_time()
+    {
+        var farm = await Farm.CreateAsync("speed", homed: true);
+        await farm.Admin.Awaiting(a => a.SetCaptureAsync(farm.RailId, 101, 300, false, 0))
+            .Should().ThrowAsync<AppException>();
+        await farm.Admin.SetCaptureAsync(farm.RailId, 1, 300, false, 0);
+        await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+        await farm.Admin.JogAsync(farm.RailId, "z", 500);
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.SpeedPercent.Should().Be(1);
+
+        var run = await farm.Db.RailCaptureRuns.SingleAsync(x => x.FinishedAt == null);
+        run.StartedAt = DateTime.UtcNow.AddMinutes(-10);
+        await farm.Db.SaveChangesAsync();
+        // còn trong thời gian cho phép: khung vẫn bận
+        await farm.Admin.Awaiting(a => a.StartNextAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        (await farm.Rail()).CurrentKind.Should().Be("manual");
+
+        run.StartedAt = DateTime.UtcNow.AddHours(-2);
+        await farm.Db.SaveChangesAsync();
+        // quá hạn: bỏ việc và mất gốc, nên lần gọi này báo chưa về gốc
+        await farm.Admin.Awaiting(a => a.StartNextAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        (await farm.Rail()).CurrentKind.Should().BeNull();
+        (await farm.Rail()).IsHomed.Should().BeFalse();
+    }
+
     [Fact]
     public async Task Lost_origin_report_unhomes_the_rail_and_drops_a_capture_still_moving()
     {

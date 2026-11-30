@@ -845,6 +845,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasPrecision(8, 2)
                         .HasColumnType("numeric(8,2)");
 
+                    b.Property<bool>("MotorsReleased")
+                        .HasColumnType("boolean");
+
                     b.Property<decimal?>("PositionXmm")
                         .HasPrecision(8, 2)
                         .HasColumnType("numeric(8,2)");
@@ -865,6 +868,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<int>("SpeedMmPerSec")
                         .HasColumnType("integer");
+
+                    b.Property<int>("SpeedPercent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(20);
 
                     b.Property<int>("TierCount")
                         .HasColumnType("integer");

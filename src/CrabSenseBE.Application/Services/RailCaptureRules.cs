@@ -58,6 +58,9 @@ public sealed class RailRig
     public bool InError { get; private set; }
     public bool SchedulePaused { get; private set; }
     public bool GapOpen { get; private set; }
+    // 2026-11-30 22:47 (+07): đang chỉnh tay (động cơ nhả lực) theo tin báo từ mạch.
+    public bool MotorsReleased { get; set; }
+    public const string ReleasedMessage = "Khung đang chỉnh tay. Khóa động cơ trước khi điều khiển.";
     public decimal MaxX { get; private set; }
     public decimal MaxZ { get; private set; }
     public RailWork? Current { get; private set; }
@@ -117,6 +120,7 @@ public sealed class RailRig
         MarkAsk(Current?.BoxId, "cancelled");
         IsHomed = true;
         InError = false;
+        MotorsReleased = false;
         GapOpen = false;
         Current = null;
         RoundLast = null;
@@ -128,6 +132,8 @@ public sealed class RailRig
     {
         if (role != RailRole.SystemAdmin)
             return new RailDecision(false, "BR-73");
+        if (MotorsReleased)
+            return new RailDecision(false, ReleasedMessage);
         if (Current?.Kind == "home")
             return new RailDecision(true, "BR-74");
         MarkAsk(Current?.BoxId, "cancelled");
@@ -149,6 +155,45 @@ public sealed class RailRig
         Current = new RailWork { Kind = "setzero" };
         return new RailDecision(true, "BR-74");
     }
+
+    // 2026-11-30 22:47 (+07): chỉnh tay. Nhả động cơ chỉ khi khung đang rảnh. Gốc chỉ mất khi mạch báo đã nhả.
+    public RailDecision RequestRelease(RailRole role) => RequestMotorMode(role, "release");
+
+    public RailDecision RequestHold(RailRole role) => RequestMotorMode(role, "hold");
+
+    private RailDecision RequestMotorMode(RailRole role, string kind)
+    {
+        if (role != RailRole.SystemAdmin)
+            return new RailDecision(false, "BR-73");
+        if (Current != null)
+            return new RailDecision(false, "BR-78");
+        Current = new RailWork { Kind = kind };
+        return new RailDecision(true, "BR-74");
+    }
+
+    /// <summary>Mạch đang nhả động cơ: vị trí không còn đúng, lượt chụp dở bị bỏ.</summary>
+    public RailDecision NoteReleased()
+    {
+        MotorsReleased = true;
+        var asked = Current?.Kind == "release";
+        if (asked)
+            Current = null;
+        LoseOrigin();
+        return new RailDecision(true, asked ? "released" : "unhomed");
+    }
+
+    /// <summary>Mạch đã giữ lực trở lại. Vẫn chưa có gốc cho tới khi đặt gốc.</summary>
+    public RailDecision NoteLocked()
+    {
+        MotorsReleased = false;
+        if (Current?.Kind != "hold")
+            return new RailDecision(true, "synced");
+        Current = null;
+        return new RailDecision(true, "locked");
+    }
+
+    /// <summary>Bỏ việc đang chạy mà không đụng tới gốc.</summary>
+    public void AbandonCurrent() => Current = null;
 
     // 2026-11-30 17:07 (+07): mạch báo đã mất gốc. Lượt chụp chưa tới hộp bị bỏ vì không còn tọa độ đúng.
     // Lượt đã dừng đúng hộp vẫn chờ ảnh. Việc chạy tay và đặt gốc giữ nguyên.
@@ -389,6 +434,8 @@ public sealed class RailRig
     {
         if (role != RailRole.SystemAdmin)
             return new RailDecision(false, "BR-73");
+        if (MotorsReleased)
+            return new RailDecision(false, ReleasedMessage);
         if (Current != null)
             return new RailDecision(false, "BR-78");
         Current = new RailWork { Kind = "manual" };

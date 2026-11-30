@@ -30,6 +30,7 @@ public sealed class RailApiTests
             services.AddScoped(_ => new AppDbContext(options));
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             services.AddScoped<RailDesk>();
+            services.AddSingleton<RailPreviewStore>();
             services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
             services.AddLogging();
             services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
@@ -82,6 +83,85 @@ public sealed class RailApiTests
         Assert.Equal(seed.MediaId, view.GetProperty("mediaAssetId").GetGuid());
     }
 
+    // 2026-11-30 23:00 (+07): xem camera trực tiếp qua kiosk, và danh sách ô kèm mã cua.
+    [Fact]
+    public async Task Preview_goes_through_the_kiosk_and_slots_list_the_crab_in_each_box()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        var now = DateTime.UtcNow;
+        var store = new RailPreviewStore(() => now);
+        await using (var db = new AppDbContext(options))
+        {
+            db.Crabs.Add(new Crab { BoxId = seed.BoxId, Code = "CRAB-0007" });
+            await db.SaveChangesAsync();
+        }
+        await using var api = PermissionApiFactory.Create(services =>
+        {
+            services.AddScoped(_ => new AppDbContext(options));
+            services.AddScoped<IUnitOfWork, UnitOfWork>();
+            services.AddScoped<RailDesk>();
+            services.AddSingleton<RailPreviewStore>();
+            services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
+            services.AddSingleton(store);
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["EdgeSync:ApiKey"] = EdgeKey })
+                .Build());
+        });
+        var manager = nameof(UserRole.FarmManager);
+        var previewPath = $"/api/rails/{seed.RailId}/preview";
+        var jobsPath = "/api/rails/jobs?deviceCode=" + seed.DeviceCode;
+        byte[] jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 0xFF, 0xD9];
+
+        MultipartFormDataContent Form(byte[] bytes)
+        {
+            var file = new ByteArrayContent(bytes);
+            file.Headers.ContentType = new("image/jpeg");
+            return new MultipartFormDataContent
+            {
+                { new StringContent(seed.DeviceCode), "deviceCode" },
+                { file, "file", "preview.jpg" }
+            };
+        }
+        Task<HttpResponseMessage> View() => api.SendAsync(manager, seed.ManagerId, HttpMethod.Get, previewPath);
+
+        var slots = await DataAsync(await api.SendAsync(
+            manager, seed.ManagerId, HttpMethod.Get, $"/api/rails/{seed.RailId}/slots"));
+        Assert.Equal("CRAB-0007", slots[0].GetProperty("crabCodes")[0].GetString());
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(
+            nameof(UserRole.FarmStaff), seed.StaffId, HttpMethod.Get, previewPath)).StatusCode);
+        var noKey = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/preview", Form(jpeg));
+        Assert.Equal(HttpStatusCode.Unauthorized, noKey.StatusCode);
+
+        api.Client.DefaultRequestHeaders.Add("X-Edge-Key", EdgeKey);
+        var idle = await api.SendAsync(null, null, HttpMethod.Get, jobsPath);
+        Assert.False(idle.Headers.Contains(RailPreviewStore.WantedHeader));
+
+        var first = await View();
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.DoesNotContain("jpegBase64", await first.Content.ReadAsStringAsync());
+        var asked = await api.SendAsync(null, null, HttpMethod.Get, jobsPath);
+        Assert.True(asked.Headers.Contains(RailPreviewStore.WantedHeader));
+
+        var bad = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/preview", Form([1, 2, 3, 4, 5]));
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        var sent = await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/preview", Form(jpeg));
+        Assert.Equal(HttpStatusCode.OK, sent.StatusCode);
+        var frame = await DataAsync(await View());
+        Assert.Equal(jpeg, Convert.FromBase64String(frame.GetProperty("jpegBase64").GetString()!));
+
+        // Không còn ai xem thì hình bị bỏ và kiosk không bị nhắc nữa.
+        now += RailPreviewStore.WantedFor + TimeSpan.FromSeconds(1);
+        var later = await api.SendAsync(null, null, HttpMethod.Get, jobsPath);
+        Assert.False(later.Headers.Contains(RailPreviewStore.WantedHeader));
+        Assert.Null(store.Latest(seed.RailId));
+        await using var check = new AppDbContext(options);
+        Assert.Empty(await check.MediaAssets.Where(x => x.Notes != null && x.Notes.StartsWith("rail-run:")).ToListAsync());
+    }
+
     // 2026-11-29 20:15 (+07): kiosk gửi ảnh qua HTTP, ảnh gắn vào lượt chụp và vào hàng AI.
     [Fact]
     public async Task Kiosk_upload_stores_the_picture_once_and_queues_it_for_ai()
@@ -112,6 +192,7 @@ public sealed class RailApiTests
             services.AddScoped(_ => new AppDbContext(options));
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             services.AddScoped<RailDesk>();
+            services.AddSingleton<RailPreviewStore>();
             services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
             services.AddSingleton<IMediaStorageService>(storage);
             services.AddLogging();
@@ -329,6 +410,7 @@ public sealed class RailApiTests
             services.AddScoped(_ => new AppDbContext(options));
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             services.AddScoped<RailDesk>();
+            services.AddSingleton<RailPreviewStore>();
             services.AddScoped<RailImageReconciler>();
             services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
             services.AddSingleton<IMediaStorageService>(storage);

@@ -146,6 +146,15 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
+    // 2026-11-30 22:47 (+07): chế độ chỉnh tay: enabled = true nhả động cơ, false khóa lại.
+    [HttpPost("{id:guid}/manual-mode")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> ManualMode(Guid id, [FromBody] ManualModeBody body, CancellationToken ct)
+    {
+        await _desk.SetManualModeAsync(id, body.Enabled, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
     [HttpPost("{id:guid}/capture-requests")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Capture(Guid id, [FromBody] CaptureBody body, CancellationToken ct)
@@ -166,7 +175,7 @@ public sealed class RailsController : ControllerBase
     [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> CaptureSettings(Guid id, [FromBody] CaptureSettingsBody body, CancellationToken ct)
     {
-        await _desk.SetCaptureAsync(id, body.SpeedMmPerSec, body.SettleMs, body.UseIrLamp, body.Retries, ct);
+        await _desk.SetCaptureAsync(id, body.SpeedPercent, body.SettleMs, body.UseIrLamp, body.Retries, ct);
         return Ok(ApiResponse.Ok());
     }
 
@@ -309,12 +318,54 @@ public sealed class RailsController : ControllerBase
 
     [HttpGet("jobs")]
     [AllowAnonymous]
-    public async Task<IActionResult> Job([FromQuery] string deviceCode, CancellationToken ct)
+    public async Task<IActionResult> Job(
+        [FromQuery] string deviceCode, [FromServices] RailPreviewStore preview, CancellationToken ct)
     {
         var denied = EdgeKeyGuard.Check(Request, _configuration);
         if (denied is not null)
             return denied;
-        return Ok(ApiResponse<RailJob?>.Ok(await _desk.JobForDeviceAsync(deviceCode, ct)));
+        var job = await _desk.JobForDeviceAsync(deviceCode, ct);
+        // 2026-11-30 23:00 (+07): có người đang xem camera của khung này thì nhắc kiosk gửi hình.
+        if (preview.AnyWanted && preview.Wanted(await _desk.RailOfDeviceAsync(deviceCode, ct)))
+            Response.Headers[RailPreviewStore.WantedHeader] = "1";
+        return Ok(ApiResponse<RailJob?>.Ok(job));
+    }
+
+    // 2026-11-30 23:00 (+07): xem camera đang thấy gì khi chỉnh điểm dừng. Mỗi lần hỏi cũng là lời nhắc kiosk
+    // gửi hình mới. Chưa có hình thì data để trống.
+    [HttpGet("{id:guid}/preview")]
+    [Authorize(Roles = StatusReaders)]
+    public async Task<IActionResult> Preview(
+        Guid id, [FromServices] RailPreviewStore preview, CancellationToken ct)
+    {
+        await _desk.StatusAsync(id, ct);
+        preview.Ask(id);
+        var frame = preview.Latest(id);
+        Response.Headers.CacheControl = "no-store";
+        return Ok(ApiResponse<RailPreviewView?>.Ok(frame is null
+            ? null
+            : new RailPreviewView(frame.TakenAt, Convert.ToBase64String(frame.Jpeg))));
+    }
+
+    [HttpPost("jobs/preview")]
+    [AllowAnonymous]
+    [RequestSizeLimit(RailPreviewStore.MaxBytes + 64 * 1024)]
+    public async Task<IActionResult> PreviewFrame(
+        [FromForm] RailPreviewForm form, [FromServices] RailPreviewStore preview, CancellationToken ct)
+    {
+        var denied = EdgeKeyGuard.Check(Request, _configuration);
+        if (denied is not null)
+            return denied;
+        if (form.File is not { Length: > 0 and <= RailPreviewStore.MaxBytes })
+            return BadRequest(ApiResponse.Fail("Thiếu tệp ảnh hoặc ảnh quá lớn."));
+        var rail = await _desk.RailOfDeviceAsync(form.DeviceCode, ct);
+        await using var buffer = new MemoryStream();
+        await form.File.CopyToAsync(buffer, ct);
+        var bytes = buffer.ToArray();
+        if (!RailPreviewStore.IsJpeg(bytes))
+            return BadRequest(ApiResponse.Fail("Hình xem trực tiếp phải là ảnh JPEG."));
+        preview.Put(rail, bytes);
+        return Ok(ApiResponse.Ok());
     }
 
     [HttpPost("jobs/report")]
@@ -500,7 +551,14 @@ public sealed record StopBody(decimal X, decimal Z);
 public sealed record CaptureBody(Guid BoxId, Guid? MediaAssetId);
 public sealed record PauseBody(bool Paused, string? Reason);
 public sealed record LayoutBody(int Tiers, int Columns);
-public sealed record CaptureSettingsBody(int SpeedMmPerSec, int SettleMs, bool UseIrLamp, int Retries);
+public sealed record CaptureSettingsBody(int SpeedPercent, int SettleMs, bool UseIrLamp, int Retries);
+public sealed record ManualModeBody(bool Enabled);
+public sealed record RailPreviewView(DateTime TakenAt, string JpegBase64);
+public sealed class RailPreviewForm
+{
+    public string DeviceCode { get; set; } = string.Empty;
+    public IFormFile? File { get; set; }
+}
 public sealed record MoveBody(int Tier, int Column);
 public sealed record EnabledBody(bool Enabled);
 public sealed record ScheduleBody(int MinuteOfDay, string Days);
