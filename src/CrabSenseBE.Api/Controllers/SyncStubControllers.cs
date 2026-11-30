@@ -12,6 +12,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using CrabSenseBE.Api.Authentication;
 
 namespace CrabSenseBE.Api.Controllers;
 
@@ -83,7 +84,32 @@ public class SyncQueueStubController : ControllerBase
             {
                 // Acquire before any inbox/domain reads, using the existing per-item transaction.
                 if (_db.Database.IsNpgsql())
-                    await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(437190, 3)", HttpContext.RequestAborted);
+            {
+                await _db.Database.ExecuteSqlRawAsync(
+                    "SELECT pg_advisory_xact_lock(437190, 3)",
+                    HttpContext.RequestAborted);
+
+                if (_db.ChangeTracker.HasChanges())
+                {
+                    throw new InvalidOperationException(
+                        "Sync authorization cannot discard "
+                        + "pending tracked changes.");
+                }
+
+                _db.ChangeTracker.Clear();
+
+                var currentActorId =
+                    await LiveAccountGuard.RequireAsync(
+                        HttpContext.User,
+                        _db,
+                        HttpContext.RequestAborted);
+
+                if (currentActorId != actor.Id)
+                {
+                    throw AppException.Unauthorized(
+                        "The current Sync actor is invalid.");
+                }
+            }
                 var existing = await _db.SyncInboxItems
                     .FromSqlInterpolated($"""
                         SELECT * FROM be."SyncInboxItems"
@@ -128,13 +154,19 @@ public class SyncQueueStubController : ControllerBase
                 if (existing?.Status == "processed")
                 {
                     processed.Add(key);
-                    await transaction.CommitAsync(HttpContext.RequestAborted);
+                    await ValidateSyncCommitAsync();
+
+                    await transaction.CommitAsync(
+                        HttpContext.RequestAborted);
                     continue;
                 }
                 if (existing?.Status == "conflict")
                 {
                     conflicts.Add(key);
-                    await transaction.CommitAsync(HttpContext.RequestAborted);
+                    await ValidateSyncCommitAsync();
+
+                    await transaction.CommitAsync(
+                        HttpContext.RequestAborted);
                     continue;
                 }
                 if (existing is not null && existing.Status != "failed")
@@ -180,18 +212,35 @@ public class SyncQueueStubController : ControllerBase
                     failedInbox.ErrorMessage = error;
                     failedInbox.ProcessedAt = null;
                     await _db.SaveChangesAsync(HttpContext.RequestAborted);
-                    await transaction.CommitAsync(HttpContext.RequestAborted);
+                    await ValidateSyncCommitAsync();
+
+                    await transaction.CommitAsync(
+                        HttpContext.RequestAborted);
                 }
                 else
                 {
                     await _db.SaveChangesAsync(HttpContext.RequestAborted);
-                    await transaction.CommitAsync(HttpContext.RequestAborted);
+                    await ValidateSyncCommitAsync();
+
+                    await transaction.CommitAsync(
+                        HttpContext.RequestAborted);
                 }
             }
             catch (OperationCanceledException)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
                 _db.ChangeTracker.Clear();
+                throw;
+            }
+
+            catch (AppException ex)
+                when (ex.StatusCode == 401)
+            {
+                await transaction.RollbackAsync(
+                    CancellationToken.None);
+
+                _db.ChangeTracker.Clear();
+
                 throw;
             }
             catch (Exception)
@@ -228,6 +277,27 @@ public class SyncQueueStubController : ControllerBase
             conflicts = conflicts.Select(key => new { idempotencyKey = key, reason = "Server conflict or idempotency key reused; pull latest state before retrying with a new key." })
         }, "Batch accepted"));
     }
+
+    /// <summary>
+/// Revalidates the authenticated account before
+/// completing a PostgreSQL Sync item transaction.
+/// </summary>
+private async Task ValidateSyncCommitAsync()
+{
+    var ct = HttpContext.RequestAborted;
+
+    ct.ThrowIfCancellationRequested();
+
+    if (!_db.Database.IsNpgsql())
+    {
+        return;
+    }
+
+    await LiveAccountGuard.RequireAsync(
+        HttpContext.User,
+        _db,
+        ct);
+}
 
     private static SyncInboxItem NewInboxItem(
         SyncBatchItem item,

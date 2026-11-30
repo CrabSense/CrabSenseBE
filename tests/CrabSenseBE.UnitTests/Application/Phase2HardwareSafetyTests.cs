@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -415,20 +416,7 @@ public sealed class Phase2HardwareSafetyTests
         var userId = Guid.NewGuid();
         var areaId = Guid.NewGuid();
         var uow = new Mock<IUnitOfWork>();
-        uow.SetupGet(x => x.Users).Returns(Repository(new AppUser
-        {
-            Id = userId,
-            IsActive = true,
-            Role = UserRole.FarmManager
-        }).Object);
-        uow.SetupGet(x => x.FarmManagerAssignments).Returns(Repository(
-            new FarmManagerAssignment
-            {
-                ManagerUserId = userId,
-                FarmingAreaId = areaId
-            }).Object);
-        uow.SetupGet(x => x.FarmingAreas).Returns(Repository(
-            new FarmingArea { Id = areaId, Name = "A" }).Object);
+        uow.SetupSingleAreaManager(userId, areaId);
         uow.SetupGet(x => x.WaterAnalysisRuns)
             .Returns(Repository<WaterAnalysisRun>().Object);
         var current = new Mock<ICurrentUserService>();
@@ -862,11 +850,7 @@ public sealed class Phase2HardwareSafetyTests
             CurrentStep = 1, StartedAt = now.AddMinutes(-2), LastStepAt = now.AddMinutes(-2)
         };
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(x => x.Users).Returns(Repository(new AppUser
-            { Id = user, IsActive = true, Role = UserRole.FarmManager }).Object);
-        uow.Setup(x => x.FarmManagerAssignments).Returns(Repository(new FarmManagerAssignment
-            { ManagerUserId = user, FarmingAreaId = area }).Object);
-        uow.Setup(x => x.FarmingAreas).Returns(Repository(new FarmingArea { Id = area, Name = "A" }).Object);
+        uow.SetupSingleAreaManager(user, area);
         uow.Setup(x => x.WaterAnalysisRuns).Returns(Repository(completed, failed, active).Object);
         uow.Setup(x => x.Devices).Returns(Repository(new Device
             { FarmingAreaId = area, DeviceType = "esp32", DeviceCode = "esp-a", Status = DeviceStatus.Online }).Object);
@@ -895,10 +879,7 @@ public sealed class Phase2HardwareSafetyTests
         };
         var user = Guid.NewGuid();
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(x => x.Users).Returns(Repository(new AppUser
-            { Id = user, IsActive = true, Role = UserRole.FarmManager }).Object);
-        uow.Setup(x => x.FarmManagerAssignments).Returns(Repository(new FarmManagerAssignment
-            { ManagerUserId = user, FarmingAreaId = area }).Object);
+        uow.SetupSingleAreaManager(user, area);
         uow.Setup(x => x.AiDetections).Returns(Repository(old).Object);
         uow.Setup(x => x.FarmingRows).Returns(Repository(row).Object);
         uow.Setup(x => x.Boxes).Returns(Repository(box).Object);

@@ -5,6 +5,7 @@ using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -15,7 +16,20 @@ public class FarmingServiceFilterTests
     private readonly Mock<CrabSenseBE.Application.Interfaces.IBoxQrService> _qr = new();
     private readonly Mock<IPublicImageStorage> _images = new();
 
-    private FarmingService Create() => new(_uow.Object, _qr.Object, _images.Object);
+
+    private FarmingService Create()
+    {
+        _uow.SetupSerializableExecution<
+            ApiResponse<FarmingAreaDto>>();
+
+        _uow.SetupSerializableExecution<ApiResponse>();
+
+        return new FarmingService(
+            _uow.Object,
+            _qr.Object,
+            _images.Object);
+    }
+
 
     [Fact]
     public async Task GetAreas_FiltersBySearchAndActive()
@@ -335,20 +349,90 @@ public class FarmingServiceFilterTests
         StubEmptyCrabsAndAlerts();
     }
 
-    [Fact]
-    public async Task DeleteArea_WhenHasRows_ThrowsConflict()
-    {
-        var id = Guid.NewGuid();
-        var areaRepo = new Mock<IRepository<FarmingArea>>();
-        areaRepo.Setup(r => r.GetByIdAsync(id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmingArea { Id = id, Name = "A" });
-        var rowRepo = new Mock<IRepository<FarmingRow>>();
-        rowRepo.Setup(r => r.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<FarmingRow, bool>>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-        _uow.Setup(u => u.FarmingAreas).Returns(areaRepo.Object);
-        _uow.Setup(u => u.FarmingRows).Returns(rowRepo.Object);
 
-        var ex = await Assert.ThrowsAsync<AppException>(() => Create().DeleteAreaAsync(id));
-        ex.StatusCode.Should().Be(409);
-    }
+[Fact]
+public async Task DeleteArea_WhenHasRows_ThrowsConflict()
+{
+    var id = Guid.NewGuid();
+
+    var areaRepo = new Mock<IRepository<FarmingArea>>();
+
+    areaRepo.Setup(r => r.GetByIdAsync(
+            id,
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(new FarmingArea
+        {
+            Id = id,
+            Name = "A"
+        });
+
+    var rowRepo = new Mock<IRepository<FarmingRow>>();
+
+    rowRepo.Setup(r => r.AnyAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<FarmingRow, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(true);
+
+    var managerRepo =
+        new Mock<IRepository<FarmManagerAssignment>>();
+
+    managerRepo.Setup(r => r.AnyAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<FarmManagerAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(false);
+
+    var staffRepo =
+        new Mock<IRepository<FarmStaffAssignment>>();
+
+    staffRepo.Setup(r => r.AnyAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<FarmStaffAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(false);
+
+    _uow.Setup(u => u.FarmingAreas)
+        .Returns(areaRepo.Object);
+
+    _uow.Setup(u => u.FarmingRows)
+        .Returns(rowRepo.Object);
+
+    _uow.Setup(u => u.FarmManagerAssignments)
+        .Returns(managerRepo.Object);
+
+    _uow.Setup(u => u.FarmStaffAssignments)
+        .Returns(staffRepo.Object);
+
+    // Return an empty repository for Crab Lot area links.
+    // This scenario isolates the existing-row restriction.
+    var crabLotAreaRepo = new Mock<IRepository<CrabLotArea>>();
+
+    crabLotAreaRepo.Setup(r => r.AnyAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<CrabLotArea, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(false);
+
+    _uow.Setup(u => u.CrabLotAreas)
+        .Returns(crabLotAreaRepo.Object);
+
+    var ex = await Assert.ThrowsAsync<AppException>(
+        () => Create().DeleteAreaAsync(id));
+
+    ex.StatusCode.Should().Be(409);
+
+    ex.Message.Should().Contain(
+        "Cannot delete area that still has rows");
+
+    areaRepo.Verify(
+        r => r.Remove(It.IsAny<FarmingArea>()),
+        Times.Never);
+
+    _uow.Verify(
+        u => u.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
+
 }

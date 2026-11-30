@@ -199,22 +199,30 @@ private async Task RequireActiveAdministratorAsync(
         if (user.Id == callerId && !isActive)
             throw AppException.BadRequest("Không thể tự vô hiệu hoá tài khoản đang đăng nhập.");
 
-        // Prevent deactivation from leaving active Crab Lots
-        // without a valid Manager covering all required areas.
-        if (user.Role == UserRole.FarmManager
-            && user.IsActive
-            && !isActive)
+        // Apply deactivation protection before changing
+        // account state, security versions or refresh tokens.
+        if (user.IsActive && !isActive)
         {
-            var assignedAreaIds =
-                await AssignedAreaIdsAsync(user, ct);
-
-            if (assignedAreaIds.Count > 0)
+            if (user.Role == UserRole.FarmAdministrator)
             {
-                await EnsureActiveLotsRemainManageableAsync(
+                await EnsureFarmAdministratorCanBeDeactivatedAsync(
                     user.Id,
-                    new HashSet<Guid>(),
-                    assignedAreaIds,
                     ct);
+            }
+            else if (user.Role == UserRole.FarmManager)
+            {
+                // Preserve the existing Manager coverage protection.
+                var assignedAreaIds =
+                    await AssignedAreaIdsAsync(user, ct);
+
+                if (assignedAreaIds.Count > 0)
+                {
+                    await EnsureActiveLotsRemainManageableAsync(
+                        user.Id,
+                        new HashSet<Guid>(),
+                        assignedAreaIds,
+                        ct);
+                }
             }
         }
 
@@ -1389,6 +1397,84 @@ private async Task<bool> CanManageAsync(
 
         return userCode;
     }
+
+    /// <summary>
+/// Prevents Farm Administrator deactivation when
+/// farming areas associated with the administrator
+/// still contain open, non-cancelled Crab Lots.
+///
+/// Deactivation must not silently invalidate the
+/// operational scope required to manage those lots.
+/// </summary>
+private async Task EnsureFarmAdministratorCanBeDeactivatedAsync(
+    Guid farmAdministratorId,
+    CancellationToken ct)
+{
+    ct.ThrowIfCancellationRequested();
+
+    // Include every area associated with this administrator.
+    // Do not exclude inconsistent legacy ownership records
+    // when evaluating the consequences of deactivation.
+    var associatedAreas =
+        await _uow.FarmingAreas.FindAsync(
+            area => area.Administrators.Any(
+                admin => admin.Id == farmAdministratorId),
+            ct);
+
+    var associatedAreaIds = associatedAreas
+        .Select(area => area.Id)
+        .ToHashSet();
+
+    if (associatedAreaIds.Count == 0)
+    {
+        return;
+    }
+
+    // Find Crab Lots associated with any affected area.
+    var lotLinks = await _uow.CrabLotAreas.FindAsync(
+        link => associatedAreaIds.Contains(
+            link.FarmingAreaId),
+        ct);
+
+    var impactedLotIds = lotLinks
+        .Select(link => link.CrabLotId)
+        .ToHashSet();
+
+    if (impactedLotIds.Count == 0)
+    {
+        return;
+    }
+
+    // Completed and Closed are independent business states.
+    // A completed lot remains protected until it is closed.
+    var impactedLots = await _uow.CrabLots.FindAsync(
+        lot =>
+            impactedLotIds.Contains(lot.Id)
+            && lot.ClosedAt == null,
+        ct);
+
+    var blockingLot = impactedLots
+        .Where(lot =>
+            impactedLotIds.Contains(lot.Id)
+            && lot.ClosedAt is null
+            && !string.Equals(
+                lot.Status,
+                "Cancelled",
+                StringComparison.OrdinalIgnoreCase))
+        .OrderBy(lot => lot.LotCode)
+        .ThenBy(lot => lot.Id)
+        .FirstOrDefault();
+
+    if (blockingLot is not null)
+    {
+        throw AppException.Conflict(
+            $"Cannot deactivate the Farm Administrator "
+            + $"because Crab Lot '{blockingLot.LotCode}' "
+            + "is still open. "
+            + "Complete the applicable lot closure "
+            + "or cancellation workflow first.");
+    }
+}
 
     private async Task EnsureActiveLotsRemainManageableAsync(
         Guid managerId,

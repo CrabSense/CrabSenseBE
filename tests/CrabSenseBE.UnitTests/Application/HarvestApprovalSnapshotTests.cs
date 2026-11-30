@@ -11,6 +11,8 @@ using CrabSenseBE.Infrastructure.Persistence;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -266,37 +268,64 @@ public sealed class HarvestApprovalSnapshotTests
         var current = new Mock<ICurrentUserService>();
         current.SetupGet(service => service.IsAuthenticated).Returns(true);
         current.SetupGet(service => service.UserId).Returns(() => activeUser);
-        var users = new List<AppUser>
+
+var administrator =
+    CreateAdministrator(Guid.NewGuid());
+
+var manager = CreateManager(
+    managerId,
+    administrator.Id);
+
+manager.Username = "fm";
+manager.FullName = "FM";
+
+var staff = new AppUser
+{
+    Id = staffId,
+    Username = "fs",
+    FullName = "FS",
+    Role = UserRole.FarmStaff,
+    IsActive = true,
+    OwningFarmAdministratorId = administrator.Id
+};
+
+var area = CreateOwnedArea(
+    areaId,
+    administrator);
+
+area.Code = "AREA";
+area.Name = "Khu A";
+
+uow.SetupAuthorizationGraph(
+    users: new[]
+    {
+        administrator,
+        manager,
+        staff
+    },
+
+    areas: new[] { area },
+
+    managers: new[]
+    {
+        CreateManagerAssignment(
+            managerId,
+            areaId,
+            administrator.Id)
+    },
+
+    staff: new[]
+    {
+        new FarmStaffAssignment
         {
-            new() { Id = managerId, Username = "fm", FullName = "FM", Role = UserRole.FarmManager, IsActive = true },
-            new() { Id = staffId, Username = "fs", FullName = "FS", Role = UserRole.FarmStaff, IsActive = true }
-        };
-        uow.Setup(unit => unit.Users).Returns(Repo(
-            users, user => user.Id).Object);
-        var staffAssignments = new Mock<IRepository<FarmStaffAssignment>>();
-        staffAssignments.Setup(repo => repo.FirstOrDefaultAsync(
-                It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment
-            {
-                StaffUserId = staffId,
-                ManagerUserId = managerId,
-                FarmingAreaId = areaId
-            });
-        var managerAssignments = new Mock<IRepository<FarmManagerAssignment>>();
-        managerAssignments.Setup(repo => repo.FindAsync(
-                It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FarmManagerAssignment
-                {
-                    ManagerUserId = managerId,
-                    FarmingAreaId = areaId
-                }
-            });
-        uow.Setup(unit => unit.FarmStaffAssignments).Returns(staffAssignments.Object);
-        uow.Setup(unit => unit.FarmManagerAssignments).Returns(managerAssignments.Object);
+            Id = Guid.NewGuid(),
+            StaffUserId = staffId,
+            ManagerUserId = managerId,
+            FarmingAreaId = areaId,
+            AssignedByUserId = administrator.Id
+        }
+    });
+
         uow.Setup(unit => unit.HarvestVouchers).Returns(
             Repo(new List<HarvestVoucher> { voucher }, item => item.Id).Object);
         uow.Setup(unit => unit.HarvestLines).Returns(
@@ -305,11 +334,7 @@ public sealed class HarvestApprovalSnapshotTests
             Repo(approvedLines, item => item.Id).Object);
         uow.Setup(unit => unit.Crabs).Returns(
             Repo(crabs, item => item.Id).Object);
-        uow.Setup(unit => unit.FarmingAreas).Returns(
-            Repo(new List<FarmingArea>
-            {
-                new() { Id = areaId, Code = "AREA", Name = "Khu A" }
-            }, item => item.Id).Object);
+
         uow.Setup(unit => unit.FarmingRows).Returns(
             Repo(new List<FarmingRow>
             {

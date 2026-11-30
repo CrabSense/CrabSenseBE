@@ -8,6 +8,8 @@ using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -29,81 +31,103 @@ public sealed class HarvestAssignmentServiceTests
             Times.Once);
     }
 
-    [Fact]
-    public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
+
+[Fact]
+public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
+{
+    var managerId = Guid.NewGuid();
+    var staffId = Guid.NewGuid();
+    var areaId = Guid.NewGuid();
+
+    var administrator =
+        CreateAdministrator(Guid.NewGuid());
+
+    var manager = new AppUser
     {
-        var managerId = Guid.NewGuid();
-        var staffId = Guid.NewGuid();
-        var areaId = Guid.NewGuid();
+        Id = managerId,
+        Role = UserRole.FarmManager,
+        IsActive = true,
+        FullName = "Manager",
+        OwningFarmAdministratorId = administrator.Id
+    };
 
-        var manager = new AppUser
+    var staff = new AppUser
+    {
+        Id = staffId,
+        Role = UserRole.FarmStaff,
+        IsActive = true,
+        FullName = "Staff",
+        OwningFarmAdministratorId = administrator.Id
+    };
+
+    var crab = new Crab
+    {
+        Id = Guid.NewGuid(),
+        Code = "CRAB-MOLT",
+        Status = CrabStatus.Molting,
+        StockedAt = DateTime.UtcNow.AddDays(-10)
+    };
+
+    var currentUser = new Mock<ICurrentUserService>();
+
+    currentUser.Setup(x => x.UserId)
+        .Returns(managerId);
+
+    currentUser.Setup(x => x.IsAuthenticated)
+        .Returns(true);
+
+    var unitOfWork = new Mock<IUnitOfWork>();
+
+    unitOfWork.SetupAuthorizationGraph(
+        users: new[]
         {
-            Id = managerId,
-            Role = UserRole.FarmManager,
-            IsActive = true,
-            FullName = "Manager"
-        };
-
-        var staff = new AppUser
+            administrator,
+            manager,
+            staff
+        },
+        areas: new[]
         {
-            Id = staffId,
-            Role = UserRole.FarmStaff,
-            IsActive = true,
-            FullName = "Staff"
-        };
-
-        var crab = new Crab
+            CreateOwnedArea(areaId, administrator)
+        },
+        managers: new[]
         {
-            Id = Guid.NewGuid(),
-            Code = "CRAB-MOLT",
-            Status = CrabStatus.Molting,
-            StockedAt = DateTime.UtcNow.AddDays(-10)
-        };
+            CreateManagerAssignment(
+                managerId,
+                areaId,
+                administrator.Id)
+        },
+        staff: new[]
+        {
+            new FarmStaffAssignment
+            {
+                Id = Guid.NewGuid(),
+                StaffUserId = staffId,
+                ManagerUserId = managerId,
+                FarmingAreaId = areaId,
+                AssignedByUserId = administrator.Id
+            }
+        });
 
-        var currentUser = new Mock<ICurrentUserService>();
-        currentUser.Setup(x => x.UserId).Returns(managerId);
-        currentUser.Setup(x => x.IsAuthenticated).Returns(true);
+    unitOfWork.Setup(x => x.Crabs)
+        .Returns(CreateRepository(
+            new List<Crab> { crab }).Object);
 
-        var unitOfWork = new Mock<IUnitOfWork>();
-        unitOfWork.Setup(x => x.Users)
-            .Returns(CreateRepository(new List<AppUser> { manager, staff }).Object);
-        unitOfWork.Setup(x => x.FarmManagerAssignments)
-            .Returns(CreateRepository(
-            [
-                new FarmManagerAssignment
-                {
-                    ManagerUserId = managerId,
-                    FarmingAreaId = areaId,
-                    AssignedByUserId = managerId
-                }
-            ]).Object);
-        unitOfWork.Setup(x => x.FarmStaffAssignments)
-            .Returns(CreateRepository(
-            [
-                new FarmStaffAssignment
-                {
-                    StaffUserId = staffId,
-                    ManagerUserId = managerId,
-                    FarmingAreaId = areaId,
-                    AssignedByUserId = managerId
-                }
-            ]).Object);
-        unitOfWork.Setup(x => x.Crabs)
-            .Returns(CreateRepository(new List<Crab> { crab }).Object);
-
-        var service = new HarvestAssignmentService(
+    var service = new HarvestAssignmentService(
+        unitOfWork.Object,
+        currentUser.Object,
+        new HarvestRecorder(
             unitOfWork.Object,
-            currentUser.Object,
-            new HarvestRecorder(unitOfWork.Object, currentUser.Object));
+            currentUser.Object));
 
-        var request = new CreateHarvestAssignmentRequest(
-            areaId,
-            staffId,
-            [crab.Id]);
+    var request = new CreateHarvestAssignmentRequest(
+        areaId,
+        staffId,
+        [crab.Id]);
 
-        await Assert.ThrowsAsync<AppException>(() =>
-            service.CreateAssignmentAsync(request));
-    }
+    await Assert.ThrowsAsync<AppException>(() =>
+        service.CreateAssignmentAsync(request));
+}
+
 
     [Fact]
     public async Task SubmitResults_SavesOutcomesWithoutCreatingVoucherOrChangingCrabStatus()
@@ -1364,10 +1388,70 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
             var crabStatusHistories = new List<CrabStatusHistory>();
             var boxStatusHistories = new List<BoxStatusHistory>();
 
-            UnitOfWork.Setup(x => x.Users)
-                .Returns(CreateRepository([staff, new AppUser { Id = _managerId, Role = UserRole.FarmManager, IsActive = true, FullName = "Test Manager" }, new AppUser { Id = _replacementId, Role = UserRole.FarmStaff, IsActive = true, FullName = "Replacement" }]).Object);
-            UnitOfWork.Setup(x => x.FarmManagerAssignments)
-                .Returns(CreateRepository([new FarmManagerAssignment { ManagerUserId = _managerId, FarmingAreaId = areaId, AssignedByUserId = _managerId }]).Object);
+
+        var administrator =
+            CreateAdministrator(_administratorId);
+
+        var originalManager =
+            CreateManager(_managerId, _administratorId);
+
+        originalManager.FullName = "Test Manager";
+
+        var destinationManager =
+            CreateManager(
+                DestinationManagerId,
+                _administratorId);
+
+        destinationManager.FullName = "Destination Manager";
+
+        var replacementStaff = new AppUser
+        {
+            Id = _replacementId,
+            Role = UserRole.FarmStaff,
+            IsActive = true,
+            FullName = "Replacement",
+            OwningFarmAdministratorId = _administratorId
+        };
+
+        var authorizationUsers = new List<AppUser>
+        {
+            staff,
+            administrator,
+            originalManager,
+            destinationManager,
+            replacementStaff
+        };
+
+        UnitOfWork.Setup(x => x.Users)
+            .Returns(CreateRepository(authorizationUsers).Object);
+
+        var managerAssignments =
+            new List<FarmManagerAssignment>
+            {
+                CreateManagerAssignment(
+                    _managerId,
+                    areaId,
+                    _administratorId),
+
+                CreateManagerAssignment(
+                    _managerId,
+                    DestinationAreaId,
+                    _administratorId),
+
+                CreateManagerAssignment(
+                    DestinationManagerId,
+                    areaId,
+                    _administratorId),
+
+                CreateManagerAssignment(
+                    DestinationManagerId,
+                    DestinationAreaId,
+                    _administratorId)
+            };
+
+        UnitOfWork.Setup(x => x.FarmManagerAssignments)
+            .Returns(CreateRepository(managerAssignments).Object);
+
 
             StaffMembership = new FarmStaffAssignment
             {
@@ -1409,16 +1493,29 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
                 .Returns(CreateRepository(boxes).Object);
             UnitOfWork.Setup(x => x.FarmingRows)
                 .Returns(CreateRepository(rows).Object);
-            UnitOfWork.Setup(x => x.FarmingAreas)
-                .Returns(CreateRepository(
-                [
-                    new FarmingArea
-                    {
-                        Id = areaId,
-                        Code = "AREA-1",
-                        Name = "Area 1"
-                    }
-                ]).Object);
+
+var originalArea =
+    CreateOwnedArea(areaId, administrator);
+
+originalArea.Code = "AREA-1";
+originalArea.Name = "Area 1";
+
+var destinationArea =
+    CreateOwnedArea(
+        DestinationAreaId,
+        administrator);
+
+destinationArea.Code = "AREA-2";
+destinationArea.Name = "Area 2";
+
+UnitOfWork.Setup(x => x.FarmingAreas)
+    .Returns(CreateRepository(
+        new List<FarmingArea>
+        {
+            originalArea,
+            destinationArea
+        }).Object);
+
 
             UnitOfWork.Setup(x => x.CrabHarvestHistories)
                 .Returns(CreateRepository(harvestHistories).Object);

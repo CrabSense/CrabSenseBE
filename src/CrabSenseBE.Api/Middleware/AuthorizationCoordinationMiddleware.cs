@@ -165,12 +165,39 @@ public sealed class AuthorizationCoordinationMiddleware
                 "Access token has been revoked.");
         }
 
-        // Keep the coordination transaction open until
-        // the downstream HTTP operation has completed.
-        await _next(context);
+
+        // Bind Staff authorization to the business DbContext.
+        //
+        // The separate coordination transaction remains useful
+        // for request-level ordering, but Staff business commits
+        // must also independently protect the authorization state.
+        var protectStaffCommit =
+            role == UserRole.FarmStaff;
+
+        if (protectStaffCommit)
+        {
+            db.BeginStaffCommitAuthorization(
+                userId,
+                role,
+                tokenVersion);
+        }
+
+        try
+        {
+            // Preserve existing business transaction ownership.
+            await _next(context);
+        }
+        finally
+        {
+            if (protectStaffCommit)
+            {
+                db.EndStaffCommitAuthorization();
+            }
+        }
 
         // The coordination transaction owns no business writes.
         // Disposing it releases the transaction-level lock.
+
     }
 
     private static bool IsMutation(string method)

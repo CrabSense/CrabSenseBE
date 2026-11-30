@@ -2,12 +2,22 @@ using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
 using System.Runtime.ExceptionServices;
+using CrabSenseBE.Application.Common;
 
 namespace CrabSenseBE.Infrastructure.Persistence;
 
 public class AppDbContext : DbContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+    protected override void OnConfiguring(
+        DbContextOptionsBuilder optionsBuilder)
+    {
+        base.OnConfiguring(optionsBuilder);
+
+        optionsBuilder.AddInterceptors(
+            AuthorizationTransactionInterceptor.Instance);
+    }
 
 
     // Transaction-scoped persistence protection.
@@ -23,6 +33,107 @@ public class AppDbContext : DbContext
     // A context with failed transaction cleanup must
     // not be reused for further persistence operations.
     private bool _persistenceCleanupFailed;
+
+
+    // Request-bound Staff authorization protection.
+    internal sealed record StaffAuthorizationSnapshot(
+        Guid UserId,
+        string Role,
+        int TokenVersion);
+
+    internal StaffAuthorizationSnapshot?
+        StaffCommitAuthorization { get; private set; }
+
+    private bool _staffCommitAuthorizationFailed;
+
+    private AutoTransactionBehavior?
+        _previousAutoTransactionBehavior;
+
+    /// <summary>
+    /// Binds validated Staff authorization to the current
+    /// database context for the duration of the request.
+    /// </summary>
+    public void BeginStaffCommitAuthorization(
+        Guid userId,
+        UserRole role,
+        int tokenVersion)
+    {
+        if (!Database.IsNpgsql())
+        {
+            throw new InvalidOperationException(
+                "Staff commit authorization requires PostgreSQL.");
+        }
+
+        if (userId == Guid.Empty
+            || role != UserRole.FarmStaff
+            || tokenVersion < 0)
+        {
+            throw new InvalidOperationException(
+                "The Staff authorization snapshot is invalid.");
+        }
+
+        if (StaffCommitAuthorization is not null)
+        {
+            throw new InvalidOperationException(
+                "Staff commit authorization is already active.");
+        }
+
+        EnsurePersistenceContextUsable();
+
+        _previousAutoTransactionBehavior =
+            Database.AutoTransactionBehavior;
+
+        // Ensure implicit SaveChanges operations also use
+        // a transaction and pass through the commit interceptor.
+        Database.AutoTransactionBehavior =
+            AutoTransactionBehavior.Always;
+
+        _staffCommitAuthorizationFailed = false;
+
+        StaffCommitAuthorization = new StaffAuthorizationSnapshot(
+            userId,
+            role.ToString(),
+            tokenVersion);
+    }
+
+    internal void EnsureStaffCommitAuthorizationUsable()
+    {
+        if (_staffCommitAuthorizationFailed)
+        {
+            throw AppException.Unauthorized(
+                "The Staff authorization scope is no longer valid.");
+        }
+    }
+
+    internal void MarkStaffCommitAuthorizationFailed()
+    {
+        _staffCommitAuthorizationFailed = true;
+    }
+
+    /// <summary>
+    /// Releases the request-bound authorization state.
+    /// The request must not reuse a failed business transaction.
+    /// </summary>
+    public void EndStaffCommitAuthorization()
+    {
+        if (_previousAutoTransactionBehavior.HasValue)
+        {
+            Database.AutoTransactionBehavior =
+                _previousAutoTransactionBehavior.Value;
+        }
+
+        if (_staffCommitAuthorizationFailed)
+        {
+            MarkPersistenceCleanupFailed();
+        }
+
+        StaffCommitAuthorization = null;
+
+        _previousAutoTransactionBehavior = null;
+
+        _staffCommitAuthorizationFailed = false;
+    }
+
 
     internal bool HasActiveSerializablePersistenceScope =>
         _serializablePersistenceScopeActive;
@@ -1421,6 +1532,8 @@ internal void EnsurePersistenceContextUsable()
 private void EnsurePersistenceAllowed()
 {
     EnsurePersistenceContextUsable();
+
+    EnsureStaffCommitAuthorizationUsable();
 
     ThrowIfSerializablePersistenceFailed();
 }

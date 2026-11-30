@@ -6,6 +6,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -123,15 +124,9 @@ public class UserAdminServiceTests
                         group => (IReadOnlyCollection<Guid>)group.Select(row => row.FarmingAreaId).ToList()));
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
-        _uow.Setup(u => u.ExecuteSerializableAsync<ApiResponse<UserDto>>(
-                It.IsAny<Func<
-                    CancellationToken,
-                    Task<ApiResponse<UserDto>>>>(),
-                It.IsAny<CancellationToken>()))
-            .Returns((
-                Func<CancellationToken, Task<ApiResponse<UserDto>>> operation,
-                CancellationToken ct) =>
-                    operation(ct));
+        _uow.SetupSerializableExecution<ApiResponse<UserDto>>();
+
+        _uow.SetupSerializableExecution<ApiResponse>();
     }
 
     private UserAdminService Create() => new(_uow.Object);
@@ -198,21 +193,33 @@ public class UserAdminServiceTests
         return administrator;
     }
 
-    [Fact]
-    public async Task SystemAdministrator_SeesEveryRole()
-    {
+
+[Fact]
+public async Task SystemAdministrator_SeesEveryRole()
+{
+    var systemAdministrator =
         Add(UserRole.SystemAdministrator);
-        var farmAdministrator = AddFarmAdministrator();
-        Add(UserRole.FarmManager);
-        Add(UserRole.FarmStaff);
 
-        var result = await Create().ListAsync(UserRole.SystemAdministrator, Guid.NewGuid());
+    var farmAdministrator =
+        AddFarmAdministrator();
 
-        var users = result.Data!;
-        users.Should().HaveCount(4);
-        users.Single(user => user.Id == farmAdministrator.Id)
-            .FarmingAreaIds.Should().Contain(AreaOne.Id);
-    }
+    Add(UserRole.FarmManager);
+    Add(UserRole.FarmStaff);
+
+    var result = await Create().ListAsync(
+        UserRole.SystemAdministrator,
+        systemAdministrator.Id);
+
+    var users = result.Data!;
+
+    users.Should().HaveCount(4);
+
+    users.Single(
+            user => user.Id == farmAdministrator.Id)
+        .FarmingAreaIds
+        .Should().Contain(AreaOne.Id);
+}
+
 
     [Fact]
     public async Task FarmAdministrator_SeesOnlyManagerAndStaff()
@@ -249,17 +256,32 @@ public class UserAdminServiceTests
             new[] { nameof(UserRole.FarmManager), nameof(UserRole.FarmStaff) });
     }
 
-    [Fact]
-    public async Task FarmAdministrator_CannotDisableSystemAdministrator()
-    {
-        var target = Add(UserRole.SystemAdministrator);
 
-        var act = () => Create().SetActiveAsync(
-            target.Id, false, UserRole.FarmAdministrator, Guid.NewGuid());
+[Fact]
+public async Task FarmAdministrator_CannotDisableSystemAdministrator()
+{
+    var administrator = AddFarmAdministrator();
 
-        await act.Should().ThrowAsync<AppException>();
-        target.IsActive.Should().BeTrue();
-    }
+    var target = Add(
+        UserRole.SystemAdministrator);
+
+    var act = () => Create().SetActiveAsync(
+        target.Id,
+        false,
+        UserRole.FarmAdministrator,
+        administrator.Id);
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
+
+    target.IsActive.Should().BeTrue();
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
+
 
     [Fact]
     public async Task DisablingAUser_RevokesRefreshTokenSessions()
@@ -690,17 +712,27 @@ public class UserAdminServiceTests
         administrator.TokenVersion.Should().Be(0);
     }
 
-    [Fact]
-    public async Task Legacy_single_area_manager_keeps_singular_compatibility_field()
-    {
-        var manager = Add(UserRole.FarmManager);
 
-        var result = await Create().GetByIdAsync(
-            manager.Id, UserRole.SystemAdministrator, Guid.NewGuid());
+[Fact]
+public async Task Legacy_single_area_manager_keeps_singular_compatibility_field()
+{
+    var systemAdministrator =
+        Add(UserRole.SystemAdministrator);
 
-        result.Data!.FarmingAreaId.Should().Be(AreaOne.Id);
-        result.Data.FarmingAreaIds.Should().Equal(AreaOne.Id);
-    }
+    var manager = Add(UserRole.FarmManager);
+
+    var result = await Create().GetByIdAsync(
+        manager.Id,
+        UserRole.SystemAdministrator,
+        systemAdministrator.Id);
+
+    result.Data!.FarmingAreaId
+        .Should().Be(AreaOne.Id);
+
+    result.Data.FarmingAreaIds
+        .Should().Equal(AreaOne.Id);
+}
+
 
     [Fact]
     public async Task Administrator_cannot_assign_owned_manager_to_foreign_area()
@@ -1277,43 +1309,65 @@ public class UserAdminServiceTests
             Times.Once);
     }
 
-    [Fact]
-    public async Task Role_change_does_not_adopt_legacy_employee()
-    {
-        var admin = AddFarmAdministrator();
 
-        var manager = Add(UserRole.FarmManager);
-        var replacementManager = Add(UserRole.FarmManager);
+[Fact]
+public async Task Role_change_does_not_adopt_legacy_employee()
+{
+    var admin = AddFarmAdministrator();
 
-        manager.OwningFarmAdministratorId = null;
+    var manager = Add(UserRole.FarmManager);
 
-        var act = () => Create().ChangeRoleAsync(
-            manager.Id,
-            new CrabSenseBE.Application.DTOs.Auth.ChangeUserRoleRequest(
-                nameof(UserRole.FarmStaff),
-                replacementManager.Id),
-            UserRole.FarmAdministrator,
-            admin.Id);
+    var replacementManager =
+        Add(UserRole.FarmManager);
 
-        (await act.Should().ThrowAsync<AppException>())
-            .Which.StatusCode.Should().Be(409);
+    manager.OwningFarmAdministratorId = null;
 
-        manager.Role.Should().Be(UserRole.FarmManager);
+    var originalTokenVersion =
+        manager.TokenVersion;
 
-        manager.OwningFarmAdministratorId
-            .Should().BeNull();
+    var originalRefreshTokenVersion =
+        manager.RefreshTokenVersion;
 
-        _managerAssignments.Should().ContainSingle(
-            item => item.ManagerUserId == manager.Id);
+    var act = () => Create().ChangeRoleAsync(
+        manager.Id,
+        new ChangeUserRoleRequest(
+            nameof(UserRole.FarmStaff),
+            replacementManager.Id),
+        UserRole.FarmAdministrator,
+        admin.Id);
 
-        _staffAssignments.Should().NotContain(
-            item => item.StaffUserId == manager.Id);
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(403);
 
-        _uow.Verify(
-            unit => unit.SaveChangesAsync(
-                It.IsAny<CancellationToken>()),
-            Times.Never);
-    }
+    manager.Role.Should().Be(
+        UserRole.FarmManager);
+
+    manager.OwningFarmAdministratorId
+        .Should().BeNull();
+
+    manager.TokenVersion
+        .Should().Be(originalTokenVersion);
+
+    manager.RefreshTokenVersion
+        .Should().Be(originalRefreshTokenVersion);
+
+    _managerAssignments.Should().ContainSingle(
+        item => item.ManagerUserId == manager.Id);
+
+    _staffAssignments.Should().NotContain(
+        item => item.StaffUserId == manager.Id);
+
+    _users.Verify(
+        repository => repository.Update(
+            It.IsAny<AppUser>()),
+        Times.Never);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
+
 
     [Fact]
     public async Task Manager_area_update_executes_inside_serializable_transaction()

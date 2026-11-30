@@ -26,7 +26,19 @@ public class RailDeskTests
         area.Administrators.Add(farmAdmin);
         var manager = Person(UserRole.FarmManager, "qlt");
         var staff = Person(UserRole.FarmStaff, "nv");
-        db.AddRange(area, row, box, device, admin, farmAdmin, manager, staff);
+
+        manager.OwningFarmAdministratorId = farmAdmin.Id;
+        staff.OwningFarmAdministratorId = farmAdmin.Id;
+
+        db.AddRange(
+            area,
+            row,
+            box,
+            device,
+            admin,
+            farmAdmin,
+            manager,
+            staff);
         db.FarmManagerAssignments.Add(new FarmManagerAssignment
         {
             ManagerUserId = manager.Id,
@@ -81,6 +93,7 @@ public class RailDeskTests
         var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt2");
         area.Administrators.Add(farmAdmin);
         var manager = Person(UserRole.FarmManager, "qlt2");
+        manager.OwningFarmAdministratorId = farmAdmin.Id;
         db.AddRange(area, row, box, device, admin, farmAdmin, manager);
         db.FarmManagerAssignments.Add(new FarmManagerAssignment
         {
@@ -121,6 +134,7 @@ public class RailDeskTests
         var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt3");
         area.Administrators.Add(farmAdmin);
         var manager = Person(UserRole.FarmManager, "qlt3");
+        manager.OwningFarmAdministratorId = farmAdmin.Id;
         db.AddRange(area, row, box, device, admin, farmAdmin, manager);
         db.FarmManagerAssignments.Add(new FarmManagerAssignment
         {

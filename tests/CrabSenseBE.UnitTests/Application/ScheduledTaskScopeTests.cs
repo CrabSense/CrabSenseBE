@@ -7,6 +7,8 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using System.Linq.Expressions;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -17,6 +19,10 @@ public sealed class ScheduledTaskScopeTests
 private sealed class ScheduledTaskFixture
 {
     public Guid OldAreaId { get; } = Guid.NewGuid();
+
+    public Guid OldManagerId { get; } = Guid.NewGuid();
+
+    public Guid NewManagerId { get; } = Guid.NewGuid();
 
     public Guid NewAreaId { get; } = Guid.NewGuid();
 
@@ -68,7 +74,7 @@ private sealed class ScheduledTaskFixture
         {
             StaffUserId = Staff.Id,
             FarmingAreaId = OldAreaId,
-            ManagerUserId = Guid.NewGuid(),
+            ManagerUserId = OldManagerId,
             AssignedByUserId = AdministratorId
         };
 
@@ -100,24 +106,57 @@ private sealed class ScheduledTaskFixture
             .SetupGet(x => x.UserId)
             .Returns(Staff.Id);
 
-        Users.Setup(x => x.GetByIdAsync(
-                Staff.Id,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => Staff);
 
-        var memberships =
-            new Mock<IRepository<FarmStaffAssignment>>();
+var administrator =
+    CreateAdministrator(AdministratorId);
 
-        memberships.Setup(x => x.FirstOrDefaultAsync(
-                It.IsAny<Expression<
-                    Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync((
-                Expression<Func<FarmStaffAssignment, bool>> predicate,
-                CancellationToken _) =>
-                predicate.Compile()(Membership)
-                    ? Membership
-                    : null);
+var oldManager =
+    CreateManager(OldManagerId, AdministratorId);
+
+var newManager =
+    CreateManager(NewManagerId, AdministratorId);
+
+var userRows = new List<AppUser>
+{
+    Staff,
+    administrator,
+    oldManager,
+    newManager
+};
+
+Users.SetupAuthorizationReads(() => userRows);
+
+var areaRows = new List<FarmingArea>
+{
+    CreateOwnedArea(OldAreaId, administrator),
+    CreateOwnedArea(NewAreaId, administrator)
+};
+
+var managerRows = new List<FarmManagerAssignment>
+{
+    CreateManagerAssignment(
+        OldManagerId, OldAreaId, AdministratorId),
+
+    CreateManagerAssignment(
+        OldManagerId, NewAreaId, AdministratorId),
+
+    CreateManagerAssignment(
+        NewManagerId, OldAreaId, AdministratorId),
+
+    CreateManagerAssignment(
+        NewManagerId, NewAreaId, AdministratorId)
+};
+
+var memberships =
+    AuthorizationRepository(
+        () => new[] { Membership });
+
+UnitOfWork.Setup(x => x.FarmingAreas)
+    .Returns(AuthorizationRepository(() => areaRows).Object);
+
+UnitOfWork.Setup(x => x.FarmManagerAssignments)
+    .Returns(AuthorizationRepository(() => managerRows).Object);
+
 
         TaskRepository.Setup(x => x.FindAsync(
                 It.IsAny<Expression<
@@ -181,22 +220,24 @@ private sealed class ScheduledTaskFixture
         };
     }
 
-    public void SimulateStaffReassignment(
-        bool changeArea = true)
-    {
-        var changedAt = DateTime.UtcNow;
 
-        Membership.Reassign(
-            changeArea
-                ? NewAreaId
-                : Membership.FarmingAreaId,
-            Guid.NewGuid(),
-            AdministratorId,
-            changedAt);
+public void SimulateStaffReassignment(
+    bool changeArea = true)
+{
+    var changedAt = DateTime.UtcNow;
 
-        Staff.InvalidateSessionsForStaffReassignment(
-            changedAt);
-    }
+    Membership.Reassign(
+        changeArea
+            ? NewAreaId
+            : Membership.FarmingAreaId,
+        NewManagerId,
+        AdministratorId,
+        changedAt);
+
+    Staff.InvalidateSessionsForStaffReassignment(
+        changedAt);
+}
+
 
     public void VerifyNoWrites()
     {
@@ -232,17 +273,61 @@ private sealed class ScheduledTaskFixture
         var current = new Mock<ICurrentUserService>();
         current.SetupGet(c => c.IsAuthenticated).Returns(true);
         current.SetupGet(c => c.UserId).Returns(staff);
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(r => r.GetByIdAsync(staff, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser { Id = staff, Role = UserRole.FarmStaff, IsActive = true });
-        var assignments = new Mock<IRepository<FarmStaffAssignment>>();
-        assignments.Setup(r => r.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment { StaffUserId = staff, FarmingAreaId = area });
-        var tasks = new Mock<IRepository<ScheduledFarmTask>>();
-        var uow = new Mock<IUnitOfWork>();
-        uow.Setup(u => u.Users).Returns(users.Object);
-        uow.Setup(u => u.FarmStaffAssignments).Returns(assignments.Object);
-        uow.Setup(u => u.ScheduledFarmTasks).Returns(tasks.Object);
+
+    var administrator =
+        CreateAdministrator(Guid.NewGuid());
+
+    var manager = CreateManager(
+        Guid.NewGuid(),
+        administrator.Id);
+
+    var staffAccount = new AppUser
+    {
+        Id = staff,
+        Role = UserRole.FarmStaff,
+        IsActive = true,
+        OwningFarmAdministratorId = administrator.Id
+    };
+
+    var tasks = new Mock<IRepository<ScheduledFarmTask>>();
+    var uow = new Mock<IUnitOfWork>();
+
+    uow.SetupAuthorizationGraph(
+        users: new[]
+        {
+            administrator,
+            manager,
+            staffAccount
+        },
+
+        areas: new[]
+        {
+            CreateOwnedArea(area, administrator)
+        },
+
+        managers: new[]
+        {
+            CreateManagerAssignment(
+                manager.Id,
+                area,
+                administrator.Id)
+        },
+
+        staff: new[]
+        {
+            new FarmStaffAssignment
+            {
+                Id = Guid.NewGuid(),
+                StaffUserId = staff,
+                ManagerUserId = manager.Id,
+                FarmingAreaId = area,
+                AssignedByUserId = administrator.Id
+            }
+        });
+
+    uow.Setup(x => x.ScheduledFarmTasks)
+        .Returns(tasks.Object);
+
         var service = new ScheduledTaskService(uow.Object, currentUser: current.Object);
         var denied = await Assert.ThrowsAsync<AppException>(() => service.CreateAsync(staff,
             new CreateScheduledTaskRequest("other", FarmingAreaId: Guid.NewGuid())));

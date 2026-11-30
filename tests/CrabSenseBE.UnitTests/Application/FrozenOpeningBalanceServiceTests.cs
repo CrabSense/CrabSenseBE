@@ -8,6 +8,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -207,26 +208,7 @@ public sealed class FrozenOpeningBalanceServiceTests
             OpeningWeightKg = 3.5m,
             VerificationStatus = FrozenOpeningBalanceVerificationStatus.NeedsReview
         };
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(x => x.GetByIdAsync(managerId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser
-            {
-                Id = managerId,
-                Role = UserRole.FarmManager,
-                IsActive = true
-            });
-        var assignments = new Mock<IRepository<FarmManagerAssignment>>();
-        assignments.Setup(x => x.FindAsync(
-                It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FarmManagerAssignment
-                {
-                    ManagerUserId = managerId,
-                    FarmingAreaId = areaId
-                }
-            });
+
         var lots = new Mock<IRepository<FrozenLot>>();
         lots.Setup(x => x.GetByIdAsync(lot.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(lot);
@@ -246,8 +228,8 @@ public sealed class FrozenOpeningBalanceServiceTests
                 It.IsAny<OperationLog>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(x => x.Users).Returns(users.Object);
-        uow.Setup(x => x.FarmManagerAssignments).Returns(assignments.Object);
+
+        uow.SetupSingleAreaManager(managerId, areaId);
         uow.Setup(x => x.FrozenLots).Returns(lots.Object);
         uow.Setup(x => x.FrozenInventoryOpeningBalances).Returns(balances.Object);
         uow.Setup(x => x.HarvestVouchers).Returns(vouchers.Object);
@@ -309,27 +291,7 @@ public sealed class FrozenOpeningBalanceServiceTests
             WeightDeltaKg = 1.5m
         };
 
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(repo => repo.GetByIdAsync(managerId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser
-            {
-                Id = managerId,
-                Username = "manager",
-                Role = UserRole.FarmManager,
-                IsActive = true
-            });
-        var assignments = new Mock<IRepository<FarmManagerAssignment>>();
-        assignments.Setup(repo => repo.FindAsync(
-                It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FarmManagerAssignment
-                {
-                    ManagerUserId = managerId,
-                    FarmingAreaId = areaId
-                }
-            });
+
         var lots = new Mock<IRepository<FrozenLot>>();
         lots.Setup(repo => repo.GetByIdAsync(lot.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(lot);
@@ -345,8 +307,8 @@ public sealed class FrozenOpeningBalanceServiceTests
             .ReturnsAsync(new[] { adjustment });
 
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(unit => unit.Users).Returns(users.Object);
-        uow.Setup(unit => unit.FarmManagerAssignments).Returns(assignments.Object);
+
+        uow.SetupSingleAreaManager(managerId, areaId);
         uow.Setup(unit => unit.FrozenLots).Returns(lots.Object);
         uow.Setup(unit => unit.FrozenInventoryOpeningBalances).Returns(balances.Object);
         uow.Setup(unit => unit.FrozenInventoryAdjustments).Returns(adjustments.Object);

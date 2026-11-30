@@ -10,6 +10,7 @@ using Moq;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -53,8 +54,9 @@ public class AuthServiceTests
         };
 
         var userRepoMock = new Mock<IRepository<AppUser>>();
-        userRepoMock.Setup(r => r.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<AppUser, bool>>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(user);
+
+        userRepoMock.SetupAuthorizationReads(
+            () => new[] { user });
         userRepoMock.Setup(r => r.Update(It.IsAny<AppUser>()));
 
         _uowMock.Setup(u => u.Users).Returns(userRepoMock.Object);
@@ -81,30 +83,47 @@ public class AuthServiceTests
         user.RefreshTokenHash.Should().NotBe("refresh_token");
     }
 
-    [Fact]
-    public async Task Login_WithWrongPassword_ThrowsUnauthorized()
+
+[Fact]
+public async Task Login_WithWrongPassword_ThrowsUnauthorized()
+{
+    // Arrange
+    var user = new AppUser
     {
-        // Arrange
-        var user = new AppUser
-        {
-            Username = "testuser",
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword("correctpassword"),
-            IsActive = true
-        };
+        Username = "testuser",
+        PasswordHash =
+            BCrypt.Net.BCrypt.HashPassword("correctpassword"),
+        IsActive = true
+    };
 
-        var userRepoMock = new Mock<IRepository<AppUser>>();
-        userRepoMock.Setup(r => r.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<AppUser, bool>>>(), default))
-            .ReturnsAsync(user);
+    var userRepoMock = new Mock<IRepository<AppUser>>();
 
-        _uowMock.Setup(u => u.Users).Returns(userRepoMock.Object);
-        _uowMock.Setup(u => u.OperationLogs).Returns(new Mock<IRepository<OperationLog>>().Object);
+    userRepoMock.SetupAuthorizationReads(
+        () => new[] { user });
 
-        var service = CreateService();
+    _uowMock.Setup(u => u.Users)
+        .Returns(userRepoMock.Object);
 
-        // Act & Assert
-        await Assert.ThrowsAsync<AppException>(() =>
-            service.LoginAsync(new LoginRequest("testuser", "wrongpassword")));
-    }
+    _uowMock.Setup(u => u.OperationLogs)
+        .Returns(new Mock<IRepository<OperationLog>>().Object);
+
+    var service = CreateService();
+
+    // Act & Assert
+    var exception = await Assert.ThrowsAsync<AppException>(
+        () => service.LoginAsync(
+            new LoginRequest(
+                "testuser",
+                "wrongpassword")));
+
+    exception.StatusCode.Should().Be(401);
+
+    _jwtMock.Verify(
+        jwt => jwt.GenerateAccessToken(
+            It.IsAny<AppUser>()),
+        Times.Never);
+}
+
 
     [Fact]
     public async Task Login_WhenManagedAreasNotLoaded_DoesNotThrow500()
@@ -122,8 +141,9 @@ public class AuthServiceTests
         };
 
         var userRepoMock = new Mock<IRepository<AppUser>>();
-        userRepoMock.Setup(r => r.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<AppUser, bool>>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(user);
+
+        userRepoMock.SetupAuthorizationReads(
+            () => new[] { user });
         userRepoMock.Setup(r => r.Update(It.IsAny<AppUser>()));
         _uowMock.Setup(u => u.Users).Returns(userRepoMock.Object);
         _uowMock.Setup(u => u.OperationLogs).Returns(new Mock<IRepository<OperationLog>>().Object);
@@ -380,17 +400,8 @@ public async Task StaffReassignment_LoginCreatesNewSessionWithoutRestoringOldTok
 
     var users = new Mock<IRepository<AppUser>>();
 
-    users.Setup(repo => repo.FirstOrDefaultAsync(
-            It.IsAny<System.Linq.Expressions.Expression<
-                Func<AppUser, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync((
-            System.Linq.Expressions.Expression<
-                Func<AppUser, bool>> predicate,
-            CancellationToken _) =>
-            new[] { user }
-                .AsQueryable()
-                .FirstOrDefault(predicate));
+    users.SetupAuthorizationReads(
+        () => new[] { user });
 
     var logs = new Mock<IRepository<OperationLog>>();
 
@@ -520,17 +531,8 @@ public async Task StaffReassignment_InactiveStaffCannotCreateNewSession()
 
     var users = new Mock<IRepository<AppUser>>();
 
-    users.Setup(repo => repo.FirstOrDefaultAsync(
-            It.IsAny<System.Linq.Expressions.Expression<
-                Func<AppUser, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync((
-            System.Linq.Expressions.Expression<
-                Func<AppUser, bool>> predicate,
-            CancellationToken _) =>
-            new[] { user }
-                .AsQueryable()
-                .FirstOrDefault(predicate));
+    users.SetupAuthorizationReads(
+        () => new[] { user });
 
     var logs = new Mock<IRepository<OperationLog>>();
 
@@ -603,13 +605,9 @@ public async Task StaffReassignment_InactiveStaffCannotCreateNewSession()
             TokenVersion = 1
         };
         var users = new Mock<IRepository<AppUser>>();
-        users.Setup(repo => repo.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<AppUser, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync((
-                System.Linq.Expressions.Expression<Func<AppUser, bool>> predicate,
-                CancellationToken _) =>
-                new[] { user }.AsQueryable().FirstOrDefault(predicate));
+
+        users.SetupAuthorizationReads(
+            () => new[] { user });
         users.Setup(repo => repo.Update(user));
         var logs = new Mock<IRepository<OperationLog>>();
         logs.Setup(repo => repo.AddAsync(
@@ -647,8 +645,9 @@ public async Task StaffReassignment_InactiveStaffCannotCreateNewSession()
             IsActive = true, PasswordHash = BCrypt.Net.BCrypt.HashPassword("Password123!")
         };
         var users = new Mock<IRepository<AppUser>>();
-        users.Setup(x => x.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<AppUser, bool>>>(),
-            It.IsAny<CancellationToken>())).ReturnsAsync(user);
+
+        users.SetupAuthorizationReads(
+            () => new[] { user });
         _uowMock.Setup(x => x.Users).Returns(users.Object);
         _uowMock.Setup(x => x.OperationLogs).Returns(new Mock<IRepository<OperationLog>>().Object);
         _jwtMock.Setup(x => x.GenerateAccessToken(user)).Returns(new AccessTokenResult("access", DateTime.UtcNow.AddMinutes(15)));
@@ -664,36 +663,105 @@ public async Task StaffReassignment_InactiveStaffCannotCreateNewSession()
         user.RefreshTokenExpiry.Value.Should().BeBefore(DateTime.UtcNow.AddDays(7).AddSeconds(1));
     }
 
-    [Fact]
-    public async Task Known_account_failure_threshold_notifies_platform_admin()
+
+[Fact]
+public async Task Known_account_failure_threshold_notifies_platform_admin()
+{
+    var user = new AppUser
     {
-        var user = new AppUser { Id = Guid.NewGuid(), Username = "staff", IsActive = true,
-            Role = UserRole.FarmStaff, PasswordHash = BCrypt.Net.BCrypt.HashPassword("Correct123!") };
-        var admin = new AppUser { Id = Guid.NewGuid(), IsActive = true, Role = UserRole.SystemAdministrator };
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(x => x.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<AppUser, bool>>>(),
-            It.IsAny<CancellationToken>())).ReturnsAsync(user);
-        users.Setup(x => x.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<AppUser, bool>>>(),
-            It.IsAny<CancellationToken>())).ReturnsAsync(new[] { admin });
-        var logs = new Mock<IRepository<OperationLog>>();
-        logs.Setup(x => x.CountAsync(It.IsAny<System.Linq.Expressions.Expression<Func<OperationLog, bool>>>(),
-            It.IsAny<CancellationToken>())).ReturnsAsync(2);
-        var notifications = new Mock<IRepository<Notification>>();
-        _uowMock.Setup(x => x.Users).Returns(users.Object);
-        _uowMock.Setup(x => x.OperationLogs).Returns(logs.Object);
-        _uowMock.Setup(x => x.Notifications).Returns(notifications.Object);
-        var platform = new Mock<CrabSenseBE.Application.Interfaces.ISystemPlatformService>();
-        platform.Setup(x => x.GetPolicyAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(ApiResponse<CrabSenseBE.Application.DTOs.SystemPlatform.SecurityPolicyDto>.Ok(
-                new CrabSenseBE.Application.DTOs.SystemPlatform.SecurityPolicyDto(7, 3, true)));
-        var service = new AuthService(_uowMock.Object, _jwtMock.Object, platform.Object);
-        var act = () => service.LoginAsync(new LoginRequest(user.Username, "wrong"));
-        (await act.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(401);
-        logs.Verify(x => x.AddAsync(It.Is<OperationLog>(l => l.Action == "LoginFailureThresholdReached"),
-            It.IsAny<CancellationToken>()), Times.Once);
-        notifications.Verify(x => x.AddAsync(It.Is<Notification>(n => n.UserId == admin.Id && n.Channel == "in_app"),
-            It.IsAny<CancellationToken>()), Times.Once);
-    }
+        Id = Guid.NewGuid(),
+        Username = "staff",
+        Email = "staff@example.test",
+        IsActive = true,
+        Role = UserRole.FarmStaff,
+        PasswordHash =
+            BCrypt.Net.BCrypt.HashPassword("Correct123!")
+    };
+
+    var admin = new AppUser
+    {
+        Id = Guid.NewGuid(),
+        Username = "system-admin",
+        Email = "admin@example.test",
+        IsActive = true,
+        Role = UserRole.SystemAdministrator
+    };
+
+    var users = new Mock<IRepository<AppUser>>();
+
+    users.SetupAuthorizationReads(
+        () => new[] { user, admin });
+
+    var logs = new Mock<IRepository<OperationLog>>();
+
+    logs.Setup(x => x.CountAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<OperationLog, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(2);
+
+    var notifications =
+        new Mock<IRepository<Notification>>();
+
+    _uowMock.Setup(x => x.Users)
+        .Returns(users.Object);
+
+    _uowMock.Setup(x => x.OperationLogs)
+        .Returns(logs.Object);
+
+    _uowMock.Setup(x => x.Notifications)
+        .Returns(notifications.Object);
+
+    var platform =
+        new Mock<CrabSenseBE.Application.Interfaces
+            .ISystemPlatformService>();
+
+    platform.Setup(x => x.GetPolicyAsync(
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(
+            ApiResponse<
+                CrabSenseBE.Application.DTOs.SystemPlatform
+                    .SecurityPolicyDto>.Ok(
+                new CrabSenseBE.Application.DTOs.SystemPlatform
+                    .SecurityPolicyDto(7, 3, true)));
+
+    var service = new AuthService(
+        _uowMock.Object,
+        _jwtMock.Object,
+        platform.Object);
+
+    var act = () => service.LoginAsync(
+        new LoginRequest(user.Username, "wrong"));
+
+    (await act.Should().ThrowAsync<AppException>())
+        .Which.StatusCode.Should().Be(401);
+
+    logs.Verify(x => x.AddAsync(
+            It.Is<OperationLog>(log =>
+                log.UserId == user.Id
+                && log.Action == "LoginFailed"),
+            It.IsAny<CancellationToken>()),
+        Times.Once);
+
+    logs.Verify(x => x.AddAsync(
+            It.Is<OperationLog>(log =>
+                log.Action == "LoginFailureThresholdReached"),
+            It.IsAny<CancellationToken>()),
+        Times.Once);
+
+    notifications.Verify(x => x.AddAsync(
+            It.Is<Notification>(notification =>
+                notification.UserId == admin.Id
+                && notification.Channel == "in_app"),
+            It.IsAny<CancellationToken>()),
+        Times.Once);
+
+    _jwtMock.Verify(
+        jwt => jwt.GenerateAccessToken(
+            It.IsAny<AppUser>()),
+        Times.Never);
+}
+
 
     private static string Hash(string token) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));

@@ -7,6 +7,8 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -38,38 +40,39 @@ public class TraceabilityServiceTests
         var current = new Mock<CrabSenseBE.Application.Interfaces.ICurrentUserService>();
         current.SetupGet(service => service.IsAuthenticated).Returns(true);
         current.SetupGet(service => service.UserId).Returns(() => activeUser);
-        var usersById = new Dictionary<Guid, AppUser>
-        {
-            [managerA] = new()
-            {
-                Id = managerA, Username = "manager-a",
-                Role = UserRole.FarmManager, IsActive = true
-            },
-            [staffA] = new()
-            {
-                Id = staffA, Username = "staff-a",
-                Role = UserRole.FarmStaff, IsActive = true
-            }
-        };
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid id, CancellationToken _) => usersById.GetValueOrDefault(id));
-        var managerAssignments = new Mock<IRepository<FarmManagerAssignment>>();
-        managerAssignments.Setup(repo => repo.FindAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FarmManagerAssignment { ManagerUserId = managerA, FarmingAreaId = areaA }
-            });
-        var staffAssignments = new Mock<IRepository<FarmStaffAssignment>>();
-        staffAssignments.Setup(repo => repo.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment
-            {
-                StaffUserId = staffA, ManagerUserId = managerA, FarmingAreaId = areaA
-            });
+
+var administrator =
+    CreateAdministrator(Guid.NewGuid());
+
+var manager = CreateManager(
+    managerA,
+    administrator.Id);
+
+manager.Username = "manager-a";
+
+var staff = new AppUser
+{
+    Id = staffA,
+    Username = "staff-a",
+    Role = UserRole.FarmStaff,
+    IsActive = true,
+    OwningFarmAdministratorId = administrator.Id
+};
+
+var ownedAreaA = CreateOwnedArea(
+    areaA,
+    administrator);
+
+ownedAreaA.Code = "AREA-A";
+ownedAreaA.Name = "Khu A";
+
+var ownedAreaB = CreateOwnedArea(
+    areaB,
+    administrator);
+
+ownedAreaB.Code = "AREA-B";
+ownedAreaB.Name = "Khu B";
+
         var lots = new List<FrozenLot> { lotA, lotB };
         var lotRepo = new Mock<IRepository<FrozenLot>>();
         lotRepo.Setup(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
@@ -100,10 +103,40 @@ public class TraceabilityServiceTests
             .Callback<QrCode, CancellationToken>((item, _) => qrCodes.Add(item))
             .Returns(Task.CompletedTask);
         qrRepo.Setup(repo => repo.Update(It.IsAny<QrCode>()));
-        var uow = new Mock<IUnitOfWork>();
-        uow.Setup(unit => unit.Users).Returns(users.Object);
-        uow.Setup(unit => unit.FarmManagerAssignments).Returns(managerAssignments.Object);
-        uow.Setup(unit => unit.FarmStaffAssignments).Returns(staffAssignments.Object);
+
+var uow = new Mock<IUnitOfWork>();
+
+uow.SetupAuthorizationGraph(
+    users: new[]
+    {
+        administrator,
+        manager,
+        staff
+    },
+    areas: new[]
+    {
+        ownedAreaA,
+        ownedAreaB
+    },
+    managers: new[]
+    {
+        CreateManagerAssignment(
+            managerA,
+            areaA,
+            administrator.Id)
+    },
+    staff: new[]
+    {
+        new FarmStaffAssignment
+        {
+            Id = Guid.NewGuid(),
+            StaffUserId = staffA,
+            ManagerUserId = managerA,
+            FarmingAreaId = areaA,
+            AssignedByUserId = administrator.Id
+        }
+    });
+
         uow.Setup(unit => unit.FrozenLots).Returns(lotRepo.Object);
         uow.Setup(unit => unit.QrCodes).Returns(qrRepo.Object);
         var auditLogs = new List<OperationLog>();

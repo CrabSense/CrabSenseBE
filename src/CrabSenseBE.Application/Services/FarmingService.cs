@@ -487,10 +487,9 @@ private async Task EnsureAreaCanBeDeletedAsync(
             ct);
 
         if (!cascade)
-
-        if (!cascade)
         {
-            var hasRows = await _uow.FarmingRows.AnyAsync(r => r.FarmingAreaId == id, ct);
+            var hasRows = await _uow.FarmingRows.AnyAsync(
+                r => r.FarmingAreaId == id, ct);
             if (hasRows)
                 throw AppException.Conflict("Cannot delete area that still has rows. Delete rows first.");
 

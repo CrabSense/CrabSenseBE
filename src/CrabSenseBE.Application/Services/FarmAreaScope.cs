@@ -13,6 +13,9 @@ namespace CrabSenseBE.Application.Services;
 /// </summary>
 public sealed class FarmAreaScope
 {
+    private const string UnscopedExecutionSwitch =
+    "CrabSense.Authorization.AllowUnscopedTestExecution";
+
     private readonly IUnitOfWork _uow;
     private readonly ICurrentUserService? _currentUser;
 
@@ -20,6 +23,27 @@ public sealed class FarmAreaScope
     {
         _uow = uow;
         _currentUser = currentUser;
+    }
+
+    /// <summary>
+    /// Allows legacy unscoped execution only when
+    /// explicitly enabled by the unit test host.
+    ///
+    /// Missing authentication context is denied by default.
+    /// </summary>
+    private static void EnsureUnscopedExecutionAllowed()
+    {
+        var allowed = AppContext.TryGetSwitch(
+            UnscopedExecutionSwitch,
+            out var enabled)
+            && enabled;
+
+        if (!allowed)
+        {
+            throw AppException.Unauthorized(
+                "An authenticated user context is required "
+                + "for farming area operations.");
+        }
     }
 
     /// <summary>
@@ -44,17 +68,29 @@ public sealed class FarmAreaScope
         await EnsureAsync(areaId, manage: false, ct);
     }
 
-    /// <summary>
-    /// null = unit test chủ động không truyền ICurrentUserService.
-    /// Có khu trên query thì chỉ khu đó, sau khi kiểm tra phân công.
-    /// Không truyền khu thì toàn bộ khu được phân công.
-    /// </summary>
-    public async Task<HashSet<Guid>?> SelectionAsync(Guid? requestedAreaId, CancellationToken ct)
+    public async Task<HashSet<Guid>?> SelectionAsync(
+        Guid? requestedAreaId,
+        CancellationToken ct)
     {
-        if (requestedAreaId is Guid areaId && areaId != Guid.Empty)
+        ct.ThrowIfCancellationRequested();
+
+        if (requestedAreaId is Guid areaId)
         {
-            await EnsureAsync(areaId, manage: false, ct);
-            return new HashSet<Guid> { areaId };
+            if (areaId == Guid.Empty)
+            {
+                throw AppException.BadRequest(
+                    "A valid farming area identifier is required.");
+            }
+
+            await EnsureAsync(
+                areaId,
+                manage: false,
+                ct);
+
+            return new HashSet<Guid>
+            {
+                areaId
+            };
         }
 
         return await AreaIdsAsync(ct);
@@ -123,11 +159,12 @@ public sealed class FarmAreaScope
     {
         ct.ThrowIfCancellationRequested();
 
-        // Preserve the existing unscoped test behavior.
-        // Production API services must receive a valid
-        // ICurrentUserService from dependency injection.
         if (_currentUser is null)
         {
+            EnsureUnscopedExecutionAllowed();
+
+            // Legacy unscoped execution is available
+            // only through explicit test configuration.
             return null;
         }
 
@@ -160,24 +197,59 @@ public sealed class FarmAreaScope
         return row.FarmingAreaId;
     }
 
-    public async Task EnsureBoxAsync(Guid boxId, bool manage, CancellationToken ct)
+    public async Task EnsureBoxAsync(
+        Guid boxId,
+        bool manage,
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
         if (_currentUser is null)
+        {
+            EnsureUnscopedExecutionAllowed();
             return;
+        }
+
         _ = await CurrentUserAsync(ct);
-        var box = await _uow.Boxes.GetByIdAsync(boxId, ct)
+
+        var box = await _uow.Boxes.GetByIdAsync(
+            boxId,
+            ct)
             ?? throw AppException.NotFound("Box");
-        await EnsureAsync(await AreaIdOfBoxAsync(box, ct), manage, ct);
+
+        var farmingAreaId =
+            await AreaIdOfBoxAsync(box, ct);
+
+        await EnsureAsync(
+            farmingAreaId,
+            manage,
+            ct);
     }
 
-    public async Task EnsureRowAsync(Guid rowId, bool manage, CancellationToken ct)
+    public async Task EnsureRowAsync(
+        Guid rowId,
+        bool manage,
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
         if (_currentUser is null)
+        {
+            EnsureUnscopedExecutionAllowed();
             return;
+        }
+
         _ = await CurrentUserAsync(ct);
-        var row = await _uow.FarmingRows.GetByIdAsync(rowId, ct)
+
+        var row = await _uow.FarmingRows.GetByIdAsync(
+            rowId,
+            ct)
             ?? throw AppException.NotFound("FarmingRow");
-        await EnsureAsync(row.FarmingAreaId, manage, ct);
+
+        await EnsureAsync(
+            row.FarmingAreaId,
+            manage,
+            ct);
     }
 
     /// <summary>
