@@ -292,7 +292,8 @@ public record HarvestAssignmentResultDto(
     int HarvestedCount,
     int DeferredCount,
     Guid? FrozenLotId = null,
-    IReadOnlyList<HarvestCrabLabelDto>? CrabLabels = null);
+    IReadOnlyList<HarvestCrabLabelDto>? CrabLabels = null,
+    int DiedCount = 0);
 
 public record HarvestAssignmentListItemDto(
 Guid Id,
@@ -307,7 +308,8 @@ int LineCount,
 int HarvestedCount,
 int DeferredCount,
 int VoucherCount,
-int SkippedCount = 0);
+int SkippedCount = 0,
+int DiedCount = 0);
 
 public record HarvestAssignmentLineDetailDto(
     Guid Id,

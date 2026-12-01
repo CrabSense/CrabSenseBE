@@ -25,11 +25,18 @@ internal static class HarvestLifecycleGuard
                 || v.Status == HarvestStatus.Planned || v.Status == HarvestStatus.InProgress), ct);
     }
 
-    internal static Task<bool> HasPendingAssignmentEvidenceAsync(IUnitOfWork uow, Guid crabId, CancellationToken ct)
+    internal static Task<bool> HasPendingAssignmentEvidenceAsync(
+        IUnitOfWork uow,
+        Guid crabId,
+        CancellationToken ct,
+        bool allowConfirmedMoltForContinueRaising = false)
         => uow.HarvestAssignmentLines.AnyAsync(line => line.CrabId == crabId
             && (line.Status == HarvestAssignmentLineStatus.Assigned
                 || line.Status == HarvestAssignmentLineStatus.Eligible
                 || line.Status == HarvestAssignmentLineStatus.InProgress)
             && (line.Outcome == HarvestAssignmentOutcome.Harvested
-                || line.PendingMoltConfirmed || line.PendingHarvestedAt.HasValue), ct);
+                || line.PendingHarvestedAt.HasValue
+                || line.PendingMoltConfirmed
+                    && !(allowConfirmedMoltForContinueRaising
+                        && line.Outcome == HarvestAssignmentOutcome.ContinueRaising)), ct);
 }
