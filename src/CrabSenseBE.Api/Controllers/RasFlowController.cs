@@ -47,8 +47,9 @@ public class AreaRasFlowController : ControllerBase
     public async Task<IActionResult> AddNode(Guid areaId, [FromBody] CreateRasFlowNodeRequest req, CancellationToken ct)
         => Ok(await _service.AddNodeAsync(areaId, req, ct));
 
+    // 2026-12-01 14:16 (+07): cài relay và điều kiện tự động thuộc quản trị viên trại.
     [HttpPut("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/relay")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> UpdateRelay(
         Guid areaId, Guid nodeId, [FromBody] UpdateRasFlowNodeRelayRequest req, CancellationToken ct)
         => Ok(await _service.UpdateNodeRelayAsync(areaId, nodeId, req, ct));
