@@ -103,7 +103,8 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
         if (Is("api/crabs") || Is("api/crab") || Is("api/crab-condition")
             || Is("api/crab-lots") || Is("api/mortality"))
             return "13. Farm - Crabs, Lots & Health";
-        if (Is("api/operations") || Is("api/inspections") || Is("api/allocations")
+        // 2026-12-01 10:03 (+07): thêm đường dẫn việc kiểm tra hộp.
+        if (Is("api/operations") || Is("api/inspections") || Is("api/box-inspections") || Is("api/allocations")
             || Is("api/moltings") || Is("api/box-status-histories"))
             return "14. Farm - Operations & Inspections";
         if (Is("api/harvest-vouchers") || Is("api/harvest-assignments") || Is("api/frozen-lots") || Is("api/frozen-storage-transactions")

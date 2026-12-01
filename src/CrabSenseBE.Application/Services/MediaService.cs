@@ -76,8 +76,8 @@ public class MediaService : IMediaService
         }, ct);
         if (meta.ServerFolder is not null &&
             (meta.SharePublic || category != "image" || meta.DeviceId is null ||
-             !meta.ServerFolder.StartsWith(MediaStorageLayout.Water + "/", StringComparison.Ordinal)))
-            throw AppException.BadRequest("Invalid private water sample storage context.");
+             !MediaStorageLayout.IsTrustedPrivateFolder(meta.ServerFolder)))
+            throw AppException.BadRequest("Invalid private storage context.");
         if (meta.ServerFolder is null &&
             (meta.Notes?.StartsWith("water-batch:", StringComparison.OrdinalIgnoreCase) == true ||
              meta.Notes?.StartsWith("water-bench:", StringComparison.OrdinalIgnoreCase) == true))

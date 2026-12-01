@@ -3,7 +3,6 @@ using System.Text;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
-using CrabSenseBE.Domain.Interfaces;
 using CrabSenseBE.Infrastructure.Persistence;
 using CrabSenseBE.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -14,7 +13,7 @@ namespace CrabSenseBE.Api.Controllers;
 
 [ApiController]
 [Route("api/cameras/{deviceId:guid}/recording-runtime")]
-public sealed class CameraRecordingRuntimeController(AppDbContext db, IConfiguration config, IMediaStorageService? storage = null) : ControllerBase
+public sealed class CameraRecordingRuntimeController(AppDbContext db, IConfiguration config) : ControllerBase
 {
     public record StartRequest(Guid ExecutionId, Guid ScheduleId, int ScheduleVersion);
     public record FailureRequest(Guid ExecutionId, Guid ScheduleId, int ScheduleVersion, string Error);
@@ -45,8 +44,6 @@ public sealed class CameraRecordingRuntimeController(AppDbContext db, IConfigura
     private async Task<CameraSchedule?> Schedule(Guid id,CancellationToken ct) =>
         await (from a in db.CameraScheduleAssignments join s in db.CameraSchedules on a.ScheduleId equals s.Id
             where a.DeviceId==id&&!s.Deleted select s).SingleOrDefaultAsync(ct);
-    private async Task<bool> Due(CameraSchedule s,CancellationToken ct) =>
-        CameraSchedulesController.IsDue(s,await db.CameraScheduleSlots.Where(x=>x.ScheduleId==s.Id).ToListAsync(ct),DateTime.UtcNow);
     private async Task<CameraRecordingExecution> Execution(Guid deviceId,Guid executionId,CancellationToken ct) =>
         await db.CameraRecordingExecutions.SingleOrDefaultAsync(x=>x.DeviceId==deviceId&&x.Id==executionId,ct)
         ?? throw AppException.NotFound("Recording execution");
@@ -55,47 +52,30 @@ public sealed class CameraRecordingRuntimeController(AppDbContext db, IConfigura
         try { await db.SaveChangesAsync(ct); }
         catch(DbUpdateException){throw AppException.Conflict("Concurrent execution change; reload.");}
     }
+    // 2026-12-01 11:20 (+07): cam hộp không ghi mp4. AI cua đã lột dùng ảnh khung ray.
+    internal const string BoxVideoRetired = "BoxVideoRetired";
+    private static AppException Retired() =>
+        AppException.Conflict("Cam hộp không ghi video nữa. AI nhận diện cua đã lột dùng ảnh khung ray.");
+
     [AllowAnonymous]
     [HttpGet("configuration")]
     public async Task<IActionResult> Configuration(Guid deviceId,CancellationToken ct)
     {
         await Authenticate(deviceId,ct);var camera=await Camera(deviceId,ct);var s=await Schedule(deviceId,ct);
-        if(s is null) return Result(new { deviceId, shouldRecord=false, reason="NoSchedule",streamUrl=CameraConfiguration.SafeUrl(camera.StreamUrl),monitorStream=camera.Status!=DeviceStatus.Maintenance });
-        var used=await CameraRecordingRetentionService.UsedBytes(db,deviceId,ct);var limit=CameraRecordingRetentionService.LimitBytes(s);
-        var quotaReached=limit.HasValue&&used>=limit.Value;
-        var due=camera.Status!=DeviceStatus.Maintenance&&!quotaReached&&await Due(s,ct);
-        return Result(new {deviceId,scheduleId=s.Id,scheduleVersion=s.Version,shouldRecord=due,usedBytes=used,limitBytes=limit,reason=quotaReached?"StorageLimitReached":null,
-            s.Mode,s.Timezone,s.RetentionDays,s.VideoQuality,s.Fps,s.MaxStorageGb,
-            streamUrl=CameraConfiguration.SafeUrl(camera.StreamUrl), monitorStream=camera.Status!=DeviceStatus.Maintenance,leaseSeconds=90});
+        var used=await CameraRecordingRetentionService.UsedBytes(db,deviceId,ct);
+        return Result(new {
+            deviceId, shouldRecord=false, reason=BoxVideoRetired,
+            scheduleId=s?.Id, scheduleVersion=s?.Version, usedBytes=used,
+            limitBytes=s is null ? null : CameraRecordingRetentionService.LimitBytes(s),
+            streamUrl=CameraConfiguration.SafeUrl(camera.StreamUrl), monitorStream=false, leaseSeconds=90});
     }
     [AllowAnonymous]
     [HttpPost("executions")]
     public async Task<IActionResult> Start(Guid deviceId,StartRequest r,CancellationToken ct)
     {
-        await Authenticate(deviceId,ct);var camera=await Camera(deviceId,ct);
-        if(r.ExecutionId==Guid.Empty) throw AppException.BadRequest("ExecutionId required.");
-        var existing=await db.CameraRecordingExecutions.SingleOrDefaultAsync(x=>x.Id==r.ExecutionId,ct);
-        if(existing!=null)
-        {
-            if(existing.DeviceId!=deviceId||existing.ScheduleId!=r.ScheduleId||existing.ScheduleVersion!=r.ScheduleVersion)
-                throw AppException.Conflict("Execution identity mismatch.");
-            return Result(existing);
-        }
-        var s=await Schedule(deviceId,ct);
-        if(s is null||s.Id!=r.ScheduleId||s.Version!=r.ScheduleVersion||camera.Status==DeviceStatus.Maintenance||!await Due(s,ct))
-            throw AppException.Conflict("Schedule is not currently effective.");
-        var limit=CameraRecordingRetentionService.LimitBytes(s);
-        if(limit.HasValue&&await CameraRecordingRetentionService.UsedBytes(db,deviceId,ct)>=limit.Value)throw AppException.Conflict("Camera storage limit reached.");
-        var now=DateTime.UtcNow;
-        var active=await db.CameraRecordingExecutions.Where(x=>x.DeviceId==deviceId&&x.Status=="Recording").ToListAsync(ct);
-        if(active.Any(x=>x.LastHeartbeatAt>=now.AddSeconds(-90))) throw AppException.Conflict("Camera already has an active execution.");
-        foreach(var old in active){old.Status="Failed";old.EndedAt=now;old.Error="Agent heartbeat expired.";}
-        var row=new CameraRecordingExecution{Id=r.ExecutionId,DeviceId=deviceId,ScheduleId=s.Id,ScheduleVersion=s.Version,
-            StartedAt=now,LastHeartbeatAt=now,Status="Recording"};
-        // Save expired rows before inserting the new lease; transaction preserves atomicity.
-        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
-        await Save(ct);db.CameraRecordingExecutions.Add(row);await Save(ct);if(tx!=null) await tx.CommitAsync(ct);
-        return Result(row);
+        await Authenticate(deviceId,ct);
+        _ = r;
+        throw Retired();
     }
     [AllowAnonymous]
     [HttpPost("failures")]
@@ -127,9 +107,8 @@ public sealed class CameraRecordingRuntimeController(AppDbContext db, IConfigura
         var now=DateTime.UtcNow;
         if(row.Status!="Recording"||row.LastHeartbeatAt<now.AddSeconds(-90)) throw AppException.Conflict("Execution lease expired or closed.");
         var s=await Schedule(deviceId,ct);
-        var due=s!=null&&s.Id==row.ScheduleId&&s.Version==row.ScheduleVersion&&camera.Status!=DeviceStatus.Maintenance&&await Due(s,ct);
-        if(due){row.LastHeartbeatAt=now;await Save(ct);}
-        return Result(new {executionId,shouldContinue=due,leaseSeconds=90});
+        _ = (camera, s, now);
+        return Result(new {executionId,shouldContinue=false,reason=BoxVideoRetired,leaseSeconds=90});
     }
     [AllowAnonymous]
     [HttpPost("executions/{executionId:guid}/captured")]
@@ -165,64 +144,18 @@ public sealed class CameraRecordingRuntimeController(AppDbContext db, IConfigura
     public async Task<IActionResult> Upload(Guid deviceId,Guid executionId,IFormFile file,CancellationToken ct)
     {
         await Authenticate(deviceId,ct);
-        await using var tx=db.Database.IsRelational()?await db.Database.BeginTransactionAsync(ct):null;
-        if(tx!=null) _=await db.Devices.FromSqlInterpolated($"SELECT * FROM be.\"Devices\" WHERE \"Id\"={deviceId} FOR UPDATE").ToListAsync(ct);
-        var row=tx is null?await Execution(deviceId,executionId,ct):
-            (await db.CameraRecordingExecutions.FromSqlInterpolated($"SELECT * FROM be.\"CameraRecordingExecutions\" WHERE \"Id\"={executionId} AND \"DeviceId\"={deviceId} FOR UPDATE").ToListAsync(ct)).SingleOrDefault()
-                ??throw AppException.NotFound("Recording execution");
-        if(row.Status=="Completed") return Result(row);
-        if(row.Status!="Uploading"&&(row.Status!="Recording"||row.LastHeartbeatAt<DateTime.UtcNow.AddSeconds(-90)))
-            throw AppException.Conflict("Execution closed or expired.");
-        if(storage is null) throw new AppException("Media storage unavailable.",503);
-        if(file is null||file.Length<12||file.Length>50_000_000) throw AppException.BadRequest("MP4 size must be between 12 bytes and 50 MB.");
-        var schedule=await db.CameraSchedules.AsNoTracking().SingleAsync(x=>x.Id==row.ScheduleId,ct);
-        var limit=CameraRecordingRetentionService.LimitBytes(schedule);
-        if(limit.HasValue&&file.Length>limit.Value-await CameraRecordingRetentionService.UsedBytes(db,deviceId,ct))throw AppException.Conflict("Camera storage limit reached.");
-        await using var input=file.OpenReadStream();
-        var header=new byte[12];await input.ReadExactlyAsync(header,ct);
-        if(Encoding.ASCII.GetString(header,4,4)!="ftyp") throw AppException.BadRequest("MP4 container required.");
-        if(!input.CanSeek) throw AppException.BadRequest("Seekable upload required.");
-        input.Position=0;
-        var filename=$"camera-{deviceId:N}-{executionId:N}.mp4";
-        var camera=await Camera(deviceId,ct);
-        var cameraRow=camera.FarmingRowId is Guid rid
-            ? await db.FarmingRows.AsNoTracking().FirstOrDefaultAsync(x=>x.Id==rid,ct) : null;
-        var areaId=camera.FarmingAreaId ?? cameraRow?.FarmingAreaId;
-        var area=areaId is Guid aid
-            ? await db.FarmingAreas.AsNoTracking().FirstOrDefaultAsync(x=>x.Id==aid,ct) : null;
-        var folder=MediaStorageLayout.CameraRecording(
-            area is null ? areaId?.ToString("D") : MediaFolderPath.Leaf(area.Id,area.Code),
-            cameraRow is null ? camera.FarmingRowId?.ToString("D") : MediaFolderPath.Leaf(cameraRow.Id,cameraRow.Code),
-            deviceId,MediaFolderPath.Leaf(deviceId,camera.DeviceCode),row.StartedAt,schedule.Mode);
-        var uploaded=await storage.UploadAsync(input,filename,"video/mp4",folder,ct,publicRead:false);
-        var asset=new MediaAsset{DeviceId=deviceId,Category="video",FileName=filename,ContentType="video/mp4",
-            SizeBytes=uploaded.SizeBytes,Provider=storage.ProviderName,StorageKey=uploaded.StorageKey,
-            RelatedEntityType="Device",RelatedEntityId=deviceId,IsShared=false};
-        db.MediaAssets.Add(asset);row.MediaAssetId=asset.Id;row.Status="Completed";row.EndedAt??=DateTime.UtcNow;
-        try { await db.SaveChangesAsync(CancellationToken.None); }
-        catch(DbUpdateException)
-        {
-            if(tx!=null)await tx.RollbackAsync(CancellationToken.None);
-            try{await storage.DeleteAsync(uploaded.StorageKey,CancellationToken.None);}catch{ /* provider reconciliation required */ }
-            throw AppException.Conflict("Upload metadata not confirmed; retry after reconciliation.");
-        }
-        if(tx!=null)await tx.CommitAsync(CancellationToken.None);
-        return Result(row);
+        _ = (executionId, file);
+        throw Retired();
     }
     [Authorize(Roles=AppRoles.Platform)]
     [HttpGet("/api/cameras/{deviceId:guid}/recording-status")]
     public async Task<IActionResult> Status(Guid deviceId,CancellationToken ct)
     {
-        var camera=await Camera(deviceId,ct);var s=await Schedule(deviceId,ct);
+        await Camera(deviceId,ct);var s=await Schedule(deviceId,ct);
         var row=await db.CameraRecordingExecutions.AsNoTracking().Where(x=>x.DeviceId==deviceId).OrderByDescending(x=>x.StartedAt).FirstOrDefaultAsync(ct);
-        var fresh=row?.Status=="Recording"&&row.LastHeartbeatAt>=DateTime.UtcNow.AddSeconds(-90);
-        var runtimeStatus=fresh?"Recording":row?.Status=="Recording"?"Unknown":row?.Status??"NotIntegrated";
         var usedBytes=await CameraRecordingRetentionService.UsedBytes(db,deviceId,ct);
         var limitBytes=s is null?null:CameraRecordingRetentionService.LimitBytes(s);
-        var slots=s is null?new List<CameraScheduleSlot>():await db.CameraScheduleSlots.Where(x=>x.ScheduleId==s.Id).ToListAsync(ct);
-        var now=DateTime.UtcNow;
         var agent=await db.CameraRecordingAgents.AsNoTracking().SingleOrDefaultAsync(x=>x.DeviceId==deviceId,ct);
-        var nextRecordingAt=s is null||camera.Status==DeviceStatus.Maintenance?null:CameraSchedulesController.NextDue(s,slots,now);
-        return Result(new {deviceId,scheduleId=s?.Id,scheduleName=s?.Name,scheduledNow=s!=null&&camera.Status!=DeviceStatus.Maintenance&&CameraSchedulesController.IsDue(s,slots,now),nextRecordingAt,runtimeStatus,lastExecution=row,usedBytes,limitBytes,agentConfigured=agent is null?!string.IsNullOrWhiteSpace(config[$"CameraRecording:AgentKeys:{deviceId:D}"]):agent.Enabled&&agent.KioskId.HasValue,agentLastSeenAt=agent?.LastSeenAt,pendingClips=agent?.PendingClips,kioskId=agent?.KioskId});
+        return Result(new {deviceId,scheduleId=s?.Id,scheduleName=s?.Name,scheduledNow=false,nextRecordingAt=(DateTime?)null,runtimeStatus=BoxVideoRetired,lastExecution=row,usedBytes,limitBytes,agentConfigured=agent is null?!string.IsNullOrWhiteSpace(config[$"CameraRecording:AgentKeys:{deviceId:D}"]):agent.Enabled&&agent.KioskId.HasValue,agentLastSeenAt=agent?.LastSeenAt,pendingClips=agent?.PendingClips,kioskId=agent?.KioskId});
     }
 }

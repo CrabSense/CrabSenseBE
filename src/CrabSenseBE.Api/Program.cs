@@ -31,6 +31,9 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddApplication(builder.Configuration);
 builder.Services.AddHostedService<WaterBatchScheduleWorker>();
+builder.Services.AddHostedService<RailScheduleWorker>();
+// 2026-11-29 20:15 (+07): đưa ảnh khung ray vào hàng AI.
+builder.Services.AddScoped<RailAiQueue>();
 builder.Services.AddHttpClient<WaterAiClient>().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 // ─── JWT Authentication ─────────────────────────────────────────────────────

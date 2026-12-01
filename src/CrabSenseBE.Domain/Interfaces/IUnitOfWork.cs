@@ -74,6 +74,9 @@ public interface IUnitOfWork : IDisposable
     IRepository<ObservationEvent> ObservationEvents { get; }
     IRepository<TrainingLabel> TrainingLabels { get; }
     IRepository<EdgeCommand> EdgeCommands { get; }
+    // 2026-12-01 11:49 (+07): nối mạch khung ray với dịch vụ AI.
+    IRepository<AiManagedService> AiManagedServices { get; }
+    IRepository<AiCameraAssignment> AiCameraAssignments { get; }
     IRepository<CameraRail> CameraRails { get; }
     IRepository<RailBoxSlot> RailBoxSlots { get; }
     IRepository<RailCaptureRequest> RailCaptureRequests { get; }
@@ -88,7 +91,10 @@ public interface IUnitOfWork : IDisposable
 
     IRepository<HarvestAssignment> HarvestAssignments { get; }
     IRepository<HarvestAssignmentLine> HarvestAssignmentLines { get; }
+    // 2026-12-01 10:03 (+07): việc kiểm tra hộp.
+    IRepository<BoxInspectionAssignment> BoxInspectionAssignments { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);
+    void AbandonChanges();
 
     /// <summary>Lấy các ID khu được gán cho từng Farm Administrator trong danh sách đầu vào.</summary>
     Task<IReadOnlyDictionary<Guid, IReadOnlyCollection<Guid>>> GetFarmAdministratorAreaAssignmentsAsync(

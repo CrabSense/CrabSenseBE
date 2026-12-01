@@ -58,6 +58,16 @@ public static class MediaStorageLayout
     public static string WaterBench(string? area,Guid stationId,string bootId,string batchId,string analyte,string sessionId,DateTime receivedUtc) =>
         $"{Water}/{Segment(area)}/{DatePath(receivedUtc)}/WaterBench/{stationId:N}/{Segment(bootId)}/{Segment(batchId)}/{Segment(analyte)}/{Segment(sessionId)}/Raw";
 
+    /// <summary>Ảnh chụp khung ray: cùng gốc nuôi với hộp, thêm ngày UTC và mã khung như camera/nước.</summary>
+    public static string RailCapture(string? area, string? row, string? box, string? railCode, Guid runId, DateTime capturedUtc) =>
+        $"{Farming}/{Segment(area)}/{Segment(row)}/{Segment(box)}/{DatePath(capturedUtc)}/KhungRay/{Segment(railCode)}/{runId:N}";
+
+    public static bool IsTrustedPrivateFolder(string? folder) =>
+        folder is not null
+        && (folder.StartsWith(Water + "/", StringComparison.Ordinal)
+            || (folder.StartsWith(Farming + "/", StringComparison.Ordinal)
+                && folder.Contains("/KhungRay/", StringComparison.Ordinal)));
+
     /// <summary>Translate legacy folder contracts without changing client APIs.</summary>
     public static string Canonicalize(string? folder)
     {

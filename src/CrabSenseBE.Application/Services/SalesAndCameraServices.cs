@@ -180,11 +180,13 @@ public class BoxCameraService : IBoxCameraService
 {
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
+    private readonly MediaAssetAreaGuard _media;
 
     public BoxCameraService(IUnitOfWork uow, ICurrentUserService? currentUser = null)
     {
         _uow = uow;
         _areas = new FarmAreaScope(uow, currentUser);
+        _media = new MediaAssetAreaGuard(uow, currentUser);
     }
 
     public async Task<ApiResponse<BoxCameraDto>> GetCameraForBoxAsync(Guid boxId, CancellationToken ct = default)
@@ -192,53 +194,61 @@ public class BoxCameraService : IBoxCameraService
         await _areas.EnsureBoxAsync(boxId, manage: false, ct);
         var box = await _uow.Boxes.GetByIdAsync(boxId, ct) ?? throw AppException.NotFound("Box");
         var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, ct);
+        // 2026-12-01 11:26 (+07): không còn cam gắn một hộp. Ảnh hộp do cam trên khung ray.
+        Device? camera = null;
+        if (row is not null)
+        {
+            var rails = (await _uow.CameraRails.FindAsync(
+                x => x.FarmingAreaId == row.FarmingAreaId && x.IsEnabled, ct)).ToList();
+            var rail = rails.FirstOrDefault(x => x.FarmingRowId == box.FarmingRowId)
+                ?? rails.FirstOrDefault(x => x.FarmingRowId == null)
+                ?? rails.FirstOrDefault();
+            if (rail?.CameraDeviceId is Guid camId)
+                camera = await _uow.Devices.GetByIdAsync(camId, ct);
+        }
 
-        // Ưu tiên camera gắn đúng dãy của hộp → camera tổng quan khu → camera bất kỳ mới hoạt động nhất.
-        var cameras = (await _uow.Devices.GetAllAsync(ct))
-            .Where(CameraConfiguration.IsCamera)
-            .OrderByDescending(d => d.LastSeenAt ?? d.CreatedAt)
-            .ToList();
-        var camera = cameras.FirstOrDefault(d => d.FarmingRowId == box.FarmingRowId)
-            ?? (row is null ? null : cameras.FirstOrDefault(d => d.FarmingAreaId == row.FarmingAreaId));
-
-        // Latest box media as real preview (Drive/web link) when camera stream is unavailable.
-        var latestMedia = (await _uow.MediaAssets.FindAsync(
-                m => m.BoxId == boxId && (m.Category == "video" || m.Category == "image"), ct))
-            .OrderByDescending(m => m.CreatedAt)
-            .FirstOrDefault();
-        var preview = latestMedia?.WebViewLink ?? latestMedia?.StorageKey;
+        // Ảnh xem tạm chỉ là đường dẫn web của tệp mà người đang xem được phép mở.
+        var (latestMedia, preview) = await LatestPreviewAsync(boxId, ct);
+        const string note = "Cam trên khung ray chụp từng hộp. Không còn cam gắn một hộp.";
 
         if (camera is null)
         {
             return ApiResponse<BoxCameraDto>.Ok(new BoxCameraDto(
                 boxId,
                 null,
-                latestMedia is null ? "none" : "media-preview",
-                latestMedia is null ? "offline" : "preview",
-                StreamUrl: preview,
+                preview is null ? "none" : "rail",
+                preview is null ? "offline" : "preview",
+                StreamUrl: null,
                 SnapshotUrl: preview,
                 LastSeenAt: latestMedia?.CreatedAt,
-                Message: latestMedia is null
-                    ? "Chưa có camera đăng ký — quay video AI hoặc gắn device type=camera."
-                    : "Chưa có camera live — đang hiện media gần nhất của hộp."));
+                Message: preview is null ? note + " Chưa có ảnh." : note));
         }
 
-        var online = CameraConfiguration.Status(camera, DateTime.UtcNow) == "Online";
-
-        var stream = CameraConfiguration.SafeUrl(camera.StreamUrl);
-        var snapshot = CameraConfiguration.SafeUrl(camera.SnapshotUrl, snapshot: true);
         return ApiResponse<BoxCameraDto>.Ok(new BoxCameraDto(
             boxId,
             camera.Id,
             camera.DeviceCode,
-            CameraConfiguration.Status(camera, DateTime.UtcNow).ToLowerInvariant(),
-            stream ?? preview,
-            snapshot ?? preview,
+            preview is null
+                ? CameraConfiguration.Status(camera, DateTime.UtcNow).ToLowerInvariant()
+                : "preview",
+            StreamUrl: null,
+            SnapshotUrl: preview,
             camera.LastSeenAt ?? latestMedia?.CreatedAt,
-            online
-                ? "Camera có heartbeat gần đây; luồng video chưa được xác minh."
-                : (preview != null
-                    ? "Camera offline — đang hiện media gần nhất của hộp."
-                    : "Camera offline hoặc mất kết nối.")));
+            note));
+    }
+
+    private async Task<(MediaAsset? Asset, string? Link)> LatestPreviewAsync(Guid boxId, CancellationToken ct)
+    {
+        var candidates = (await _uow.MediaAssets.FindAsync(
+                m => m.BoxId == boxId && m.Category == "image", ct))
+            .OrderByDescending(m => m.CreatedAt);
+        foreach (var asset in candidates)
+        {
+            if (Uri.TryCreate(asset.WebViewLink, UriKind.Absolute, out var link)
+                && (link.Scheme == Uri.UriSchemeHttp || link.Scheme == Uri.UriSchemeHttps)
+                && await _media.CanAccessAsync(asset, ct))
+                return (asset, asset.WebViewLink);
+        }
+        return (null, null);
     }
 }
