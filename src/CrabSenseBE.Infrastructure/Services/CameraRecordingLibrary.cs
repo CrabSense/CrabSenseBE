@@ -24,6 +24,7 @@ public sealed class CameraRecordingLibrary(AppDbContext db, IMediaStorageService
         && ((x.RelatedEntityType == null && x.RelatedEntityId == null)
             || (x.RelatedEntityType != null && x.RelatedEntityType.ToLower() == "device" && x.RelatedEntityId == x.DeviceId))
         && (x.Category.ToLower() == "video" || x.ContentType.StartsWith("video/"))
+        && (x.Notes == null || x.Notes.Trim().ToLower() != "crab-lot-image")
         && !db.AiDetections.Any(a => a.MediaId == x.Id)
         && !db.Inspections.Any(a => a.RelatedMediaId == x.Id)
         && !db.ObservationEvents.Any(a => a.VideoMediaId == x.Id));
@@ -126,10 +127,37 @@ public sealed class CameraRecordingLibrary(AppDbContext db, IMediaStorageService
     {
         var asset = await TechnicalVideos(db).AsTracking().FirstOrDefaultAsync(x => x.Id == id, ct)
             ?? throw AppException.NotFound("Camera recording");
+
         ValidateProvider(asset);
-        // Refuse deleting a physical object referenced by another metadata row.
-        if (await db.MediaAssets.AnyAsync(x => x.Id != id && x.Provider == asset.Provider && x.StorageKey == asset.StorageKey, ct))
-            throw AppException.Conflict("File đang được bản ghi khác sử dụng.");
+
+        // Registered crab lot evidence must never be deleted
+        // through the technical camera recording workflow.
+        if (string.Equals(
+                asset.Notes?.Trim(),
+                "crab-lot-image",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.Conflict(
+                "Registered crab lot evidence cannot be deleted.");
+        }
+
+        // Refuse deleting a physical object referenced by another
+        // metadata row, including registered inspection evidence.
+        var normalizedProvider =
+            asset.Provider.ToLowerInvariant();
+
+        var hasStorageAlias = await db.MediaAssets.AnyAsync(
+            x => x.Id != id &&
+                x.Provider.ToLower() == normalizedProvider &&
+                x.StorageKey == asset.StorageKey,
+            ct);
+
+        if (hasStorageAlias)
+        {
+            throw AppException.Conflict(
+                "The storage object is referenced by another media record.");
+        }
+
         if (!asset.IsShared) await storage.EnsurePrivateAccessAsync(asset.StorageKey, ct);
         // Persist the request before touching external storage. If storage fails, retain metadata.
         db.OperationLogs.Add(Log(actorId, "DeleteCameraRecordingRequested", id, ip));

@@ -55,12 +55,31 @@ public static class CrabLotRegistrationGuard
                 "The stocking summary is awaiting approval.");
         }
 
-        // Legacy registration compatibility.
-        // Full inspection and stocking authorization will be
-        // enforced when the corresponding workflow is implemented.
 
+        // Lots participating in the new inspection workflow must
+        // not bypass the dedicated stocking authorization process.
+        //
+        // STEP 06 will replace this temporary protection with
+        // accepted-report and stocking-assignment validation.
+        var hasInspectionAssignment =
+            await uow.CrabLotInspectionAssignments.AnyAsync(
+                assignment => assignment.CrabLotId == lot.Id,
+                ct);
+
+        if (hasInspectionAssignment)
+        {
+            throw AppException.Conflict(
+                "The crab lot participates in the inspection workflow. " +
+                "Registration requires dedicated stocking authorization.");
+        }
+
+        // Preserve legacy registration compatibility for lots
+        // that do not yet participate in the inspection workflow.
         var remaining = await RemainingCapacityAsync(
-            uow, lot, ct);
+            uow,
+            lot,
+            ct);
+
 
         if (remaining < adding)
         {
@@ -71,6 +90,29 @@ public static class CrabLotRegistrationGuard
 
         return lot;
     }
+
+
+    /// <summary>
+    /// Registers the lot's participation in a registration mutation.
+    ///
+    /// The lot concurrency update must be persisted in the same
+    /// SaveChanges operation as the newly created crabs.
+    ///
+    /// This method does not call SaveChanges.
+    /// </summary>
+    public static void MarkRegistrationMutation(
+        IUnitOfWork uow,
+        CrabLot lot)
+    {
+        ArgumentNullException.ThrowIfNull(uow);
+        ArgumentNullException.ThrowIfNull(lot);
+
+        lot.ConcurrencyVersion =
+            checked(lot.ConcurrencyVersion + 1);
+
+        uow.CrabLots.Update(lot);
+    }
+
 
     public static bool IsOpen(CrabLot lot) =>
         lot.ClosedAt is null
@@ -97,8 +139,25 @@ public static class CrabLotRegistrationGuard
         CrabLot lot,
         CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(uow);
+        ArgumentNullException.ThrowIfNull(lot);
+
+        var hasInspectionAssignment =
+            await uow.CrabLotInspectionAssignments.AnyAsync(
+                assignment => assignment.CrabLotId == lot.Id,
+                ct);
+
+        // Inspected lots are not candidates for legacy registration.
+        // STEP 06 will introduce the dedicated stocking capacity rules.
+        if (hasInspectionAssignment)
+        {
+            return 0;
+        }
+
         var placed = await uow.Crabs.CountAsync(
-            crab => crab.CrabLotId == lot.Id, ct);
+            crab => crab.CrabLotId == lot.Id,
+            ct);
+
         return lot.Quantity - placed - lot.DeadOnArrival;
     }
 

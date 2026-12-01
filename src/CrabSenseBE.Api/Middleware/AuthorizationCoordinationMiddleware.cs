@@ -166,21 +166,27 @@ public sealed class AuthorizationCoordinationMiddleware
         }
 
 
-        // Bind Staff authorization to the business DbContext.
-        //
-        // The separate coordination transaction remains useful
-        // for request-level ordering, but Staff business commits
-        // must also independently protect the authorization state.
-        var protectStaffCommit =
-            role == UserRole.FarmStaff;
 
-        if (protectStaffCommit)
+        // Bind operational account authorization to the business DbContext.
+        //
+        // The separate coordination transaction provides request-level
+        // ordering, while the business transaction must independently
+        // protect account authorization at commit time.
+        //
+        // Preserve the existing Staff behavior and extend the same
+        // protection to Farm Manager operations.
+        var protectOperationalCommit =
+            role is UserRole.FarmStaff
+                or UserRole.FarmManager;
+
+        if (protectOperationalCommit)
         {
             db.BeginStaffCommitAuthorization(
                 userId,
                 role,
                 tokenVersion);
         }
+
 
         try
         {
@@ -189,7 +195,7 @@ public sealed class AuthorizationCoordinationMiddleware
         }
         finally
         {
-            if (protectStaffCommit)
+            if (protectOperationalCommit)
             {
                 db.EndStaffCommitAuthorization();
             }

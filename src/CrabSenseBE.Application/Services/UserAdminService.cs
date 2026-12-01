@@ -687,22 +687,53 @@ private async Task<ApiResponse> ResetPasswordCoreAsync(
             .Except(existingAreaIds)
             .ToHashSet();
 
+
         var removedAreaIds = existingAreaIds
             .Except(requestedAreaIds)
             .ToHashSet();
 
+        // An unchanged assignment is an idempotent success.
+        //
+        // Do not revoke sessions, rewrite assignment records,
+        // update timestamps, or write a mutation audit for a no-op.
+        if (addedAreaIds.Count == 0 &&
+            removedAreaIds.Count == 0)
+        {
+            return ApiResponse<UserDto>.Ok(
+                await ToDtoAsync(manager, ct),
+                "The Farm Manager already has these farming area assignments.");
+        }
+
         if (removedAreaIds.Count > 0
+
             && await _uow.FarmStaffAssignments.AnyAsync(
                 item => item.ManagerUserId == manager.Id
                     && removedAreaIds.Contains(item.FarmingAreaId), ct))
             throw AppException.Conflict(
                 "Hãy chuyển Farm Staff trong khu bị thu hồi sang Manager khác trước.");
 
+
         await EnsureActiveLotsRemainManageableAsync(
-            manager.Id, requestedAreaIds, removedAreaIds, ct);
+            manager.Id,
+            requestedAreaIds,
+            removedAreaIds,
+            ct);
+
+        // A real operational scope change must invalidate the
+        // Manager's existing authorization generation.
+        //
+        // Persist this account mutation in the same transaction
+        // as the assignment changes.
+        var changedAt = DateTime.UtcNow;
+
+        manager.InvalidateSessionsForManagerAreaChange(
+            changedAt);
+
+        _uow.Users.Update(manager);
 
         foreach (var assignment in existing
-                     .Where(item => removedAreaIds.Contains(item.FarmingAreaId)))
+                    .Where(item => removedAreaIds.Contains(item.FarmingAreaId)))
+
             _uow.FarmManagerAssignments.Remove(assignment);
         foreach (var areaId in addedAreaIds)
         {
@@ -741,7 +772,8 @@ private async Task<ApiResponse> ResetPasswordCoreAsync(
                         PreviousAssignedByUserId = item.AssignedByUserId,
                         RevokedByUserId = callerId
                     }),
-                ChangedAt = DateTime.UtcNow
+                ChangedAt = changedAt,
+                SessionsRevoked = true
             }),
             ct);
         await _uow.SaveChangesAsync(ct);

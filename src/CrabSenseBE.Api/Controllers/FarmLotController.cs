@@ -4,6 +4,7 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Http;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 
@@ -39,6 +40,51 @@ public class CrabLotsController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Create([FromBody] CreateCrabLotRequest req, CancellationToken ct)
         => Ok(await _service.CreateLotAsync(req, ct));
+
+
+    /// <summary>
+    /// [WF-01] Performs a direct Farm Manager inspection
+    /// of an inbound crab lot.
+    /// </summary>
+    /// <remarks>
+    /// The authenticated Farm Manager must be active and authorized
+    /// to manage every farming area associated with the crab lot.
+    ///
+    /// The crab lot must be pending, open, and unstocked.
+    ///
+    /// A successful inspection is accepted immediately.
+    /// A Good result transitions the lot to Allocating.
+    /// A Bad result transitions the lot to Cancelled.
+    ///
+    /// Accepted inspection evidence cannot be modified or resubmitted.
+    /// </remarks>
+    [HttpPost("{id:guid}/inspections/direct")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotInspectionDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> CreateDirectInspection(
+        [FromRoute] Guid id,
+        [FromBody] CreateDirectCrabLotInspectionRequest request,
+        [FromServices] ICrabLotInspectionService inspectionService,
+        CancellationToken ct)
+    {
+        var response =
+            await inspectionService.CreateDirectInspectionAsync(
+                id,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
 
     /// <summary>[UPDATE] Sửa thông tin lô — Farm Manager, trong khu được phân công.</summary>
     [HttpPut("{id:guid}")]

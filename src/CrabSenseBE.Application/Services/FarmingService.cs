@@ -1228,7 +1228,11 @@ private async Task EnsureAreaCanBeDeletedAsync(
     {
         if (req.CrabLotId == Guid.Empty)
             throw AppException.BadRequest("CrabLotId is required — crab must belong to a lot.");
-        await EnsureLotCapacityAsync(req.CrabLotId, 1, ct);
+        var registrationLot =
+        await EnsureLotCapacityAsync(
+            req.CrabLotId,
+            1,
+            ct);
 
         Box box;
 
@@ -1348,11 +1352,19 @@ private async Task EnsureAreaCanBeDeletedAsync(
         box.IsOccupied = true;
         if (string.IsNullOrWhiteSpace(box.Status) || box.Status == "empty")
             box.Status = "active";
+
         _uow.Boxes.Update(box);
+
+        // Coordinate this registration with concurrent inspection,
+        // lot updates, and other registration operations.
+        CrabLotRegistrationGuard.MarkRegistrationMutation(
+            _uow,
+            registrationLot);
 
         await _uow.SaveChangesAsync(ct);
 
         var ctx = await LoadBoxContextAsync(ct);
+
         return ApiResponse<CrabDto>.Ok(MapCrab(crab, ctx),
             req.AutoAssignEmptyBox ? $"Created (auto box {box.Code})." : $"Created in box {box.Code}.");
     }
@@ -1366,7 +1378,11 @@ private async Task EnsureAreaCanBeDeletedAsync(
         if (items.Count > 80)
             throw AppException.BadRequest("Mỗi lần tối đa 80 cá thể.");
 
-        await EnsureLotCapacityAsync(req.CrabLotId, items.Count, ct);
+        var registrationLot =
+        await EnsureLotCapacityAsync(
+            req.CrabLotId,
+            items.Count,
+            ct);
 
         Guid? areaId = req.FarmingAreaId is Guid a && a != Guid.Empty ? a : null;
         Guid? rowId = req.FarmingRowId is Guid r && r != Guid.Empty ? r : null;
@@ -1454,7 +1470,13 @@ private async Task EnsureAreaCanBeDeletedAsync(
             created.Add(crab);
         }
 
+        // Increment the lot version once for the complete bulk batch.
+        CrabLotRegistrationGuard.MarkRegistrationMutation(
+            _uow,
+            registrationLot);
+
         await _uow.SaveChangesAsync(ct);
+
         var ctx = await LoadBoxContextAsync(ct);
         return ApiResponse<CreateCrabsBulkDto>.Ok(
             new CreateCrabsBulkDto(created.Select(c => MapCrab(c, ctx)).ToList(), created.Count),
@@ -3785,11 +3807,17 @@ private async Task EnsureAreaCanBeDeletedAsync(
         return null;
     }
 
-    private async Task EnsureLotCapacityAsync(Guid lotId, int adding, CancellationToken ct)
-    {
-        _ = await CrabLotRegistrationGuard.EnsureCanRegisterAsync(
-            _uow, lotId, adding, ct);
-    }
+    private Task<CrabLot> EnsureLotCapacityAsync(
+            Guid lotId,
+            int adding,
+            CancellationToken ct)
+        {
+            return CrabLotRegistrationGuard.EnsureCanRegisterAsync(
+                _uow,
+                lotId,
+                adding,
+                ct);
+        }
 
     private static bool IsBoxUnusable(string? status) => CrabRegistrationRules.IsBoxUnusable(status);
 

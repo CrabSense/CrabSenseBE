@@ -49,9 +49,13 @@ public class AppDbContext : DbContext
     private AutoTransactionBehavior?
         _previousAutoTransactionBehavior;
 
+
     /// <summary>
-    /// Binds validated Staff authorization to the current
-    /// database context for the duration of the request.
+    /// Binds validated operational account authorization to
+    /// the current database context for the duration of the request.
+    ///
+    /// The existing method name is retained for compatibility
+    /// with the Staff authorization infrastructure.
     /// </summary>
     public void BeginStaffCommitAuthorization(
         Guid userId,
@@ -61,21 +65,22 @@ public class AppDbContext : DbContext
         if (!Database.IsNpgsql())
         {
             throw new InvalidOperationException(
-                "Staff commit authorization requires PostgreSQL.");
+                "Operational commit authorization requires PostgreSQL.");
         }
 
         if (userId == Guid.Empty
-            || role != UserRole.FarmStaff
+            || role is not (
+                UserRole.FarmStaff or UserRole.FarmManager)
             || tokenVersion < 0)
         {
             throw new InvalidOperationException(
-                "The Staff authorization snapshot is invalid.");
+                "The operational authorization snapshot is invalid.");
         }
 
         if (StaffCommitAuthorization is not null)
         {
             throw new InvalidOperationException(
-                "Staff commit authorization is already active.");
+                "Operational commit authorization is already active.");
         }
 
         EnsurePersistenceContextUsable();
@@ -83,8 +88,8 @@ public class AppDbContext : DbContext
         _previousAutoTransactionBehavior =
             Database.AutoTransactionBehavior;
 
-        // Ensure implicit SaveChanges operations also use
-        // a transaction and pass through the commit interceptor.
+        // Ensure implicit SaveChanges operations also participate
+        // in transaction commit authorization.
         Database.AutoTransactionBehavior =
             AutoTransactionBehavior.Always;
 
@@ -96,12 +101,13 @@ public class AppDbContext : DbContext
             tokenVersion);
     }
 
+
     internal void EnsureStaffCommitAuthorizationUsable()
     {
         if (_staffCommitAuthorizationFailed)
         {
             throw AppException.Unauthorized(
-                "The Staff authorization scope is no longer valid.");
+                "The operational authorization scope is no longer valid.");
         }
     }
 
@@ -151,7 +157,16 @@ public class AppDbContext : DbContext
     public DbSet<Crab> Crabs => Set<Crab>();
     public DbSet<CrabLot> CrabLots => Set<CrabLot>();
     public DbSet<CrabLotArea> CrabLotAreas => Set<CrabLotArea>();
-    public DbSet<CrabLotAreaReviewItem> CrabLotAreaReviewItems => Set<CrabLotAreaReviewItem>();
+
+    public DbSet<CrabLotAreaReviewItem> CrabLotAreaReviewItems =>
+        Set<CrabLotAreaReviewItem>();
+
+    // Crab lot inbound inspection.
+    public DbSet<CrabLotInspectionAssignment> CrabLotInspectionAssignments =>
+        Set<CrabLotInspectionAssignment>();
+
+    public DbSet<CrabLotInspectionReport> CrabLotInspectionReports =>
+        Set<CrabLotInspectionReport>();
     public DbSet<OperationLog> OperationLogs => Set<OperationLog>();
     public DbSet<CrabBoxAllocation> CrabBoxAllocations => Set<CrabBoxAllocation>();
     public DbSet<MoltingRecord> MoltingRecords => Set<MoltingRecord>();
@@ -892,6 +907,403 @@ public class AppDbContext : DbContext
             .WithMany()
             .HasForeignKey(item => item.CrabLotId)
             .OnDelete(DeleteBehavior.Cascade);
+
+
+        // Crab lot inbound inspection assignments.
+        modelBuilder.Entity<CrabLotInspectionAssignment>(entity =>
+        {
+            entity.ToTable(
+                "CrabLotInspectionAssignments",
+                "be",
+                table =>
+                {
+                    table.HasCheckConstraint(
+                        "CK_CrabLotInspectionAssignments_ModeInspector",
+                        """
+                        (
+                            "InspectionMode" = 'SelfInspection'
+                            AND "AssignedByUserId" = "InspectorUserId"
+                        )
+                        OR
+                        (
+                            "InspectionMode" = 'StaffInspection'
+                            AND "AssignedByUserId" <> "InspectorUserId"
+                        )
+                        """);
+
+                    table.HasCheckConstraint(
+                        "CK_CrabLotInspectionAssignments_ModeArea",
+                        """
+                        (
+                            "InspectionMode" = 'SelfInspection'
+                            AND "FarmingAreaId" IS NULL
+                        )
+                        OR
+                        (
+                            "InspectionMode" = 'StaffInspection'
+                            AND "FarmingAreaId" IS NOT NULL
+                        )
+                        """);
+
+                    table.HasCheckConstraint(
+                        "CK_CrabLotInspectionAssignments_SelfInspectionStatus",
+                        """
+                        "InspectionMode" <> 'SelfInspection'
+                        OR "Status" = 'Completed'
+                        """);
+                });
+
+            // Primary key.
+            entity.HasKey(x => x.Id)
+                .HasName("PK_CrabLotInspectionAssignments");
+
+            entity.Property(x => x.Id)
+                .HasColumnType("uuid");
+
+            // Required crab lot reference.
+            entity.Property(x => x.CrabLotId)
+                .HasColumnType("uuid")
+                .IsRequired();
+
+            // Null represents a whole-lot inspection.
+            entity.Property(x => x.FarmingAreaId)
+                .HasColumnType("uuid")
+                .IsRequired(false);
+
+            entity.Property(x => x.AssignedByUserId)
+                .HasColumnType("uuid")
+                .IsRequired();
+
+            entity.Property(x => x.InspectorUserId)
+                .HasColumnType("uuid")
+                .IsRequired();
+
+            // Persist enums as their canonical string values.
+            entity.Property(x => x.InspectionMode)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(x => x.Status)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(x => x.AssignedAt)
+                .HasColumnType("timestamp with time zone")
+                .IsRequired();
+
+            entity.Property(x => x.Notes)
+                .HasMaxLength(1000)
+                .IsRequired(false);
+
+            // Application-managed optimistic concurrency.
+            entity.Property(x => x.ConcurrencyVersion)
+                .HasColumnType("bigint")
+                .IsConcurrencyToken()
+                .ValueGeneratedNever()
+                .IsRequired();
+
+            entity.Property(x => x.CreatedAt)
+                .HasColumnType("timestamp with time zone")
+                .IsRequired();
+
+            entity.Property(x => x.UpdatedAt)
+                .HasColumnType("timestamp with time zone")
+                .IsRequired(false);
+
+            // Each lot can have at most one inspection assignment.
+            entity.HasIndex(x => x.CrabLotId)
+                .IsUnique()
+                .HasDatabaseName(
+                    "IX_CrabLotInspectionAssignments_CrabLotId");
+
+            entity.HasIndex(x => new
+                {
+                    x.AssignedByUserId,
+                    x.Status
+                })
+                .HasDatabaseName(
+                    "IX_CrabLotInspectionAssignments_AssignedByUserId_Status");
+
+            entity.HasIndex(x => new
+                {
+                    x.InspectorUserId,
+                    x.Status
+                })
+                .HasDatabaseName(
+                    "IX_CrabLotInspectionAssignments_InspectorUserId_Status");
+
+            entity.HasIndex(x => x.FarmingAreaId)
+                .HasDatabaseName(
+                    "IX_CrabLotInspectionAssignments_FarmingAreaId");
+
+            // One inspection assignment per crab lot.
+            entity.HasOne(x => x.CrabLot)
+                .WithOne()
+                .HasForeignKey<CrabLotInspectionAssignment>(
+                    x => x.CrabLotId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotInspectionAssignments_CrabLots_CrabLotId");
+
+            entity.HasOne(x => x.FarmingArea)
+                .WithMany()
+                .HasForeignKey(x => x.FarmingAreaId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotInspectionAssignments_FarmingAreas_FarmingAreaId");
+
+            entity.HasOne(x => x.AssignedByUser)
+                .WithMany()
+                .HasForeignKey(x => x.AssignedByUserId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotInspectionAssignments_AppUsers_AssignedByUserId");
+
+            entity.HasOne(x => x.InspectorUser)
+                .WithMany()
+                .HasForeignKey(x => x.InspectorUserId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotInspectionAssignments_AppUsers_InspectorUserId");
+        });
+
+
+// Crab lot inbound inspection reports.
+modelBuilder.Entity<CrabLotInspectionReport>(entity =>
+{
+    entity.ToTable(
+        "CrabLotInspectionReports",
+        "be",
+        table =>
+        {
+            table.HasCheckConstraint(
+                "CK_CrabLotInspectionReports_DeclaredQuantity",
+                """
+                "DeclaredQuantity" > 0
+                AND "DeclaredDeadOnArrival" >= 0
+                AND "DeclaredDeadOnArrival" <= "DeclaredQuantity"
+                """);
+
+            table.HasCheckConstraint(
+                "CK_CrabLotInspectionReports_Quantity",
+                """
+                "ActualQuantity" > 0
+                AND "ActualDeadOnArrival" >= 0
+                AND "ActualDeadOnArrival" <= "ActualQuantity"
+                """);
+
+            table.HasCheckConstraint(
+                "CK_CrabLotInspectionReports_GoodQuantity",
+                """
+                "Result" <> 'Good'
+                OR "ActualQuantity" > "ActualDeadOnArrival"
+                """);
+
+            table.HasCheckConstraint(
+                "CK_CrabLotInspectionReports_Result",
+                """
+                "Result" IN ('Good', 'Bad')
+                """);
+
+            table.HasCheckConstraint(
+                "CK_CrabLotInspectionReports_Status",
+                """
+                "Status" IN (
+                    'Submitted',
+                    'Accepted',
+                    'ChangesRequested'
+                )
+                """);
+
+            table.HasCheckConstraint(
+                "CK_CrabLotInspectionReports_Revision",
+                """
+                "RevisionNumber" >= 1
+                """);
+
+            table.HasCheckConstraint(
+                "CK_CrabLotInspectionReports_ReviewState",
+                """
+                (
+                    "Status" = 'Submitted'
+                    AND "ReviewedByUserId" IS NULL
+                    AND "ReviewedAt" IS NULL
+                )
+                OR
+                (
+                    "Status" IN ('Accepted', 'ChangesRequested')
+                    AND "ReviewedByUserId" IS NOT NULL
+                    AND "ReviewedAt" IS NOT NULL
+                )
+                """);
+
+            // A rejection reason is optional for Bad inspections.
+            // A Good inspection must not contain a rejection reason.
+            table.HasCheckConstraint(
+                "CK_CrabLotInspectionReports_RejectionReason",
+                """
+                "Result" = 'Bad'
+                OR "RejectionReason" IS NULL
+                """);
+        });
+
+        // Primary key.
+        entity.HasKey(x => x.Id)
+            .HasName("PK_CrabLotInspectionReports");
+
+        entity.Property(x => x.Id)
+            .HasColumnType("uuid");
+
+        entity.Property(x => x.InspectionAssignmentId)
+            .HasColumnType("uuid")
+            .IsRequired();
+
+        entity.Property(x => x.InspectorUserId)
+            .HasColumnType("uuid")
+            .IsRequired();
+
+        entity.Property(x => x.RevisionNumber)
+            .HasColumnType("integer")
+            .IsRequired();
+
+        // Declared inbound quantity snapshot.
+        entity.Property(x => x.DeclaredQuantity)
+            .HasColumnType("integer")
+            .IsRequired();
+
+        entity.Property(x => x.DeclaredDeadOnArrival)
+            .HasColumnType("integer")
+            .IsRequired();
+
+        // Actual inspection quantity.
+        entity.Property(x => x.ActualQuantity)
+            .HasColumnType("integer")
+            .IsRequired();
+
+        entity.Property(x => x.ActualDeadOnArrival)
+            .HasColumnType("integer")
+            .IsRequired();
+
+        // Derived value, not a physical database column.
+        entity.Ignore(x => x.ActualLiveQuantity);
+
+        // Preserve the historical NOT NULL column.
+        // The domain normalizes missing notes to an empty string.
+        entity.Property(x => x.ConditionNotes)
+            .HasMaxLength(2000)
+            .IsRequired();
+
+        entity.Property(x => x.Result)
+            .HasConversion<string>()
+            .HasMaxLength(16)
+            .IsRequired();
+
+        entity.Property(x => x.RejectionReason)
+            .HasMaxLength(2000)
+            .IsRequired(false);
+
+        // Preserve the existing text column containing a JSON array.
+        entity.Property(x => x.EvidenceUrlsJson)
+            .HasColumnType("text")
+            .IsRequired();
+
+        entity.Property(x => x.Status)
+            .HasConversion<string>()
+            .HasMaxLength(32)
+            .IsRequired();
+
+        entity.Property(x => x.InspectedAt)
+            .HasColumnType("timestamp with time zone")
+            .IsRequired();
+
+        entity.Property(x => x.SubmittedAt)
+            .HasColumnType("timestamp with time zone")
+            .IsRequired();
+
+        entity.Property(x => x.ReviewedByUserId)
+            .HasColumnType("uuid")
+            .IsRequired(false);
+
+        entity.Property(x => x.ReviewedAt)
+            .HasColumnType("timestamp with time zone")
+            .IsRequired(false);
+
+        entity.Property(x => x.ReviewNotes)
+            .HasMaxLength(2000)
+            .IsRequired(false);
+
+        entity.Property(x => x.ConcurrencyVersion)
+            .HasColumnType("bigint")
+            .IsConcurrencyToken()
+            .ValueGeneratedNever()
+            .IsRequired();
+
+        entity.Property(x => x.CreatedAt)
+            .HasColumnType("timestamp with time zone")
+            .IsRequired();
+
+        entity.Property(x => x.UpdatedAt)
+            .HasColumnType("timestamp with time zone")
+            .IsRequired(false);
+
+        // Prevent duplicate report revisions.
+        entity.HasIndex(x => new
+            {
+                x.InspectionAssignmentId,
+                x.RevisionNumber
+            })
+            .IsUnique()
+            .HasDatabaseName(
+                "UX_CrabLotInspectionReports_AssignmentRevision");
+
+        // Only one Submitted or Accepted report per assignment.
+        entity.HasIndex(x => x.InspectionAssignmentId)
+            .IsUnique()
+            .HasFilter(
+                """
+                "Status" IN ('Submitted', 'Accepted')
+                """)
+            .HasDatabaseName(
+                "UX_CrabLotInspectionReports_CurrentReport");
+
+        entity.HasIndex(x => new
+            {
+                x.InspectorUserId,
+                x.Status
+            })
+            .HasDatabaseName(
+                "IX_CrabLotInspectionReports_InspectorUserId_Status");
+
+        entity.HasIndex(x => x.ReviewedByUserId)
+            .HasDatabaseName(
+                "IX_CrabLotInspectionReports_ReviewedByUserId");
+
+        // One assignment may contain multiple report revisions.
+        entity.HasOne(x => x.InspectionAssignment)
+            .WithMany()
+            .HasForeignKey(x => x.InspectionAssignmentId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName(
+                "FK_CrabLotInspectionReports_CrabLotInspectionAssignments_Inspe~");
+
+        entity.HasOne(x => x.InspectorUser)
+            .WithMany()
+            .HasForeignKey(x => x.InspectorUserId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName(
+                "FK_CrabLotInspectionReports_AppUsers_InspectorUserId");
+
+        entity.HasOne(x => x.ReviewedByUser)
+            .WithMany()
+            .HasForeignKey(x => x.ReviewedByUserId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .HasConstraintName(
+                "FK_CrabLotInspectionReports_AppUsers_ReviewedByUserId");
+    });
+
+
 
         modelBuilder.Entity<CrabStatusHistory>()
             .Property(h => h.OldCondition)

@@ -5,12 +5,16 @@ using CrabSenseBE.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata;
+using CrabSenseBE.Domain.Enums;
 
 namespace CrabSenseBE.Infrastructure.Persistence;
 
 /// <summary>
-/// Protects Staff business transactions against authorization
-/// revocation between request validation and database commit.
+/// Protects operational business transactions against account
+/// authorization revocation between request validation
+/// and database commit.
+///
+/// Supports Farm Staff and Farm Manager authorization contexts.
 /// </summary>
 internal sealed class AuthorizationTransactionInterceptor
     : DbTransactionInterceptor
@@ -22,26 +26,28 @@ internal sealed class AuthorizationTransactionInterceptor
     {
     }
 
-    public override InterceptionResult TransactionCommitting(
-        DbTransaction transaction,
-        TransactionEventData eventData,
-        InterceptionResult result)
+
+public override InterceptionResult TransactionCommitting(
+    DbTransaction transaction,
+    TransactionEventData eventData,
+    InterceptionResult result)
+{
+    if (eventData.Context is not AppDbContext db
+        || db.StaffCommitAuthorization is not { } authorization)
     {
-        if (eventData.Context is not AppDbContext db
-            || db.StaffCommitAuthorization is not { } authorization)
+        return result;
+    }
+
+    try
+    {
+        db.EnsureStaffCommitAuthorizationUsable();
+
+        // Lock and validate the authenticated account first.
+        using (var command = CreateAuthorizationCommand(
+            db,
+            transaction,
+            authorization.UserId))
         {
-            return result;
-        }
-
-        try
-        {
-            db.EnsureStaffCommitAuthorizationUsable();
-
-            using var command = CreateAuthorizationCommand(
-                db,
-                transaction,
-                authorization.UserId);
-
             using var reader = command.ExecuteReader();
 
             ValidateAccount(
@@ -49,41 +55,56 @@ internal sealed class AuthorizationTransactionInterceptor
                 reader,
                 authorization.Role,
                 authorization.TokenVersion);
+        }
 
-            return result;
-        }
-        catch
+        // The previous reader must be disposed before another
+        // command is executed on the same PostgreSQL connection.
+        if (string.Equals(
+                authorization.Role,
+                nameof(UserRole.FarmManager),
+                StringComparison.Ordinal))
         {
-            db.MarkStaffCommitAuthorizationFailed();
-            throw;
+            ValidateManagerAuthorization(
+                transaction,
+                authorization.UserId);
         }
+
+        return result;
+    }
+    catch
+    {
+        db.MarkStaffCommitAuthorizationFailed();
+        throw;
+    }
+}
+
+
+
+public override async ValueTask<InterceptionResult>
+    TransactionCommittingAsync(
+        DbTransaction transaction,
+        TransactionEventData eventData,
+        InterceptionResult result,
+        CancellationToken cancellationToken = default)
+{
+    if (eventData.Context is not AppDbContext db
+        || db.StaffCommitAuthorization is not { } authorization)
+    {
+        return result;
     }
 
-    public override async ValueTask<InterceptionResult>
-        TransactionCommittingAsync(
-            DbTransaction transaction,
-            TransactionEventData eventData,
-            InterceptionResult result,
-            CancellationToken cancellationToken = default)
+    try
     {
-        if (eventData.Context is not AppDbContext db
-            || db.StaffCommitAuthorization is not { } authorization)
+        cancellationToken.ThrowIfCancellationRequested();
+
+        db.EnsureStaffCommitAuthorizationUsable();
+
+        // Lock and validate the authenticated account first.
+        await using (var command = CreateAuthorizationCommand(
+            db,
+            transaction,
+            authorization.UserId))
         {
-            return result;
-        }
-
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            db.EnsureStaffCommitAuthorizationUsable();
-
-            await using var command =
-                CreateAuthorizationCommand(
-                    db,
-                    transaction,
-                    authorization.UserId);
-
             await using var reader =
                 await command.ExecuteReaderAsync(
                     cancellationToken);
@@ -93,17 +114,183 @@ internal sealed class AuthorizationTransactionInterceptor
                 reader,
                 authorization.Role,
                 authorization.TokenVersion);
-
-            cancellationToken.ThrowIfCancellationRequested();
-
-            return result;
         }
-        catch
+
+        // Dispose the account reader before executing
+        // the Manager-specific authorization command.
+        if (string.Equals(
+                authorization.Role,
+                nameof(UserRole.FarmManager),
+                StringComparison.Ordinal))
         {
-            db.MarkStaffCommitAuthorizationFailed();
-            throw;
+            await ValidateManagerAuthorizationAsync(
+                transaction,
+                authorization.UserId,
+                cancellationToken);
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return result;
     }
+    catch
+    {
+        db.MarkStaffCommitAuthorizationFailed();
+        throw;
+    }
+}
+
+
+
+        /// <summary>
+        /// Verifies and locks the existing authorization dependencies
+        /// of a Farm Manager inside the business transaction.
+        ///
+        /// Manager assignment changes through UserAdminService must
+        /// also advance the Manager account security generation.
+        /// </summary>
+        private static DbCommand CreateManagerAuthorizationCommand(
+            DbTransaction transaction,
+            Guid managerUserId)
+        {
+            var connection = transaction.Connection
+                ?? throw new InvalidOperationException(
+                    "The business transaction connection is unavailable.");
+
+            var command = connection.CreateCommand();
+
+            command.Transaction = transaction;
+            command.CommandTimeout = 5;
+
+            command.CommandText = """
+                WITH valid_owner AS MATERIALIZED
+                (
+                    SELECT owner."Id"
+                    FROM be."AppUsers" AS manager
+                    INNER JOIN be."AppUsers" AS owner
+                        ON owner."Id" =
+                            manager."OwningFarmAdministratorId"
+                    WHERE manager."Id" = @managerUserId
+                        AND manager."IsActive" = TRUE
+                        AND manager."Role" = 'FarmManager'
+                        AND owner."IsActive" = TRUE
+                        AND owner."Role" = 'FarmAdministrator'
+                    FOR SHARE OF manager, owner
+                ),
+                manager_assignments AS MATERIALIZED
+                (
+                    SELECT assignment."FarmingAreaId"
+                    FROM be."FarmManagerAssignments" AS assignment
+                    WHERE assignment."ManagerUserId" = @managerUserId
+                    FOR SHARE OF assignment
+                ),
+                area_ownership AS MATERIALIZED
+                (
+                    SELECT ownership."FarmingAreaId",
+                        ownership."UserId"
+                    FROM be."FarmingAreaAdministrators" AS ownership
+                    INNER JOIN manager_assignments AS assignment
+                        ON assignment."FarmingAreaId" =
+                            ownership."FarmingAreaId"
+                    FOR SHARE OF ownership
+                )
+                SELECT
+                    EXISTS
+                    (
+                        SELECT 1 FROM valid_owner
+                    )
+                    AND EXISTS
+                    (
+                        SELECT 1 FROM manager_assignments
+                    )
+                    AND NOT EXISTS
+                    (
+                        SELECT 1
+                        FROM manager_assignments AS assignment
+                        WHERE NOT EXISTS
+                        (
+                            SELECT 1
+                            FROM area_ownership AS ownership
+                            INNER JOIN valid_owner AS owner
+                                ON owner."Id" = ownership."UserId"
+                            WHERE ownership."FarmingAreaId" =
+                                assignment."FarmingAreaId"
+                        )
+                        OR EXISTS
+                        (
+                            SELECT 1
+                            FROM area_ownership AS ownership
+                            WHERE ownership."FarmingAreaId" =
+                                assignment."FarmingAreaId"
+                            AND NOT EXISTS
+                            (
+                                SELECT 1
+                                FROM valid_owner AS owner
+                                WHERE owner."Id" = ownership."UserId"
+                            )
+                        )
+                    )
+                    AND NOT EXISTS
+                    (
+                        SELECT 1
+                        FROM be."FarmStaffAssignments" AS staff
+                        WHERE staff."StaffUserId" = @managerUserId
+                    );
+                """;
+
+            var parameter = command.CreateParameter();
+
+            parameter.ParameterName = "managerUserId";
+            parameter.Value = managerUserId;
+
+            command.Parameters.Add(parameter);
+
+            return command;
+        }
+
+
+private static void ValidateManagerAuthorization(
+    DbTransaction transaction,
+    Guid managerUserId)
+{
+    using var command =
+        CreateManagerAuthorizationCommand(
+            transaction,
+            managerUserId);
+
+    if (command.ExecuteScalar() is not true)
+    {
+        throw AppException.Forbidden(
+            "The Farm Manager no longer has valid " +
+            "operational authorization. " +
+            "The business transaction cannot commit.");
+    }
+}
+
+private static async Task ValidateManagerAuthorizationAsync(
+    DbTransaction transaction,
+    Guid managerUserId,
+    CancellationToken ct)
+{
+    ct.ThrowIfCancellationRequested();
+
+    await using var command =
+        CreateManagerAuthorizationCommand(
+            transaction,
+            managerUserId);
+
+    var result = await command.ExecuteScalarAsync(ct);
+
+    if (result is not true)
+    {
+        throw AppException.Forbidden(
+            "The Farm Manager no longer has valid " +
+            "operational authorization. " +
+            "The business transaction cannot commit.");
+    }
+}
+
+
 
     private static DbCommand CreateAuthorizationCommand(
         AppDbContext db,

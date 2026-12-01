@@ -97,6 +97,50 @@ public class AppUser : BaseEntity
     }
 
 
+    /// <summary>
+    /// Invalidates all existing sessions of a Farm Manager
+    /// when their operational farming area scope changes.
+    ///
+    /// The caller must persist this change together with the
+    /// assignment mutations and audit record in one transaction.
+    /// </summary>
+    public void InvalidateSessionsForManagerAreaChange(
+        DateTime changedAt)
+    {
+        if (Role != UserRole.FarmManager)
+        {
+            throw new InvalidOperationException(
+                "Manager area change session invalidation " +
+                "requires a FarmManager account.");
+        }
+
+        if (changedAt.Kind != DateTimeKind.Utc)
+        {
+            throw new ArgumentException(
+                "The session invalidation timestamp must be UTC.",
+                nameof(changedAt));
+        }
+
+        // Calculate both security generations before mutating
+        // the account to avoid partial changes on overflow.
+        var nextRefreshTokenVersion =
+            checked(RefreshTokenVersion + 1);
+
+        var nextTokenVersion =
+            checked(TokenVersion + 1);
+
+        RefreshToken = null;
+        RefreshTokenHash = null;
+        RefreshTokenExpiry = null;
+
+        RefreshTokenVersion = nextRefreshTokenVersion;
+        TokenVersion = nextTokenVersion;
+
+        UpdatedAt = changedAt;
+    }
+
+
+
     // Navigation
     public ICollection<OperationLog> OperationLogs { get; set; } = new List<OperationLog>();
     public ICollection<Notification> Notifications { get; set; } = new List<Notification>();

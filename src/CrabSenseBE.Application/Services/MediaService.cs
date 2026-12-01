@@ -48,6 +48,10 @@ public class MediaService : IMediaService
         Guid? uploadedBy,
         CancellationToken ct = default)
     {
+        // Server-controlled evidence markers cannot be supplied
+        // through the generic media upload endpoint.
+        CrabLotInspectionEvidenceGuard
+            .EnsureMarkerIsNotReserved(meta.Notes);
         var category = (meta.Category ?? "image").Trim().ToLowerInvariant();
         if (!AllowedCategories.Contains(category))
             throw AppException.BadRequest("Category phải là image | video | log.");
@@ -179,26 +183,60 @@ public class MediaService : IMediaService
         return ApiResponse<MediaAssetDto>.Ok(Map(asset));
     }
 
-    public async Task<ApiResponse<MediaShareResultDto>> ShareAsync(Guid id, CancellationToken ct = default)
+
+    public async Task<ApiResponse<MediaShareResultDto>> ShareAsync(
+        Guid id,
+        CancellationToken ct = default)
     {
         await EnsureCanPublishAsync(ct);
-        var asset = await _uow.MediaAssets.GetByIdAsync(id, ct)
+
+        var asset = await _uow.MediaAssets.GetByIdAsync(
+            id,
+            ct)
             ?? throw AppException.NotFound("MediaAsset");
+
         await _areaGuard.EnsureAsync(asset, ct);
 
-        if (asset.Notes?.StartsWith("water-batch:", StringComparison.OrdinalIgnoreCase) == true ||
-            asset.Notes?.StartsWith("water-bench:", StringComparison.OrdinalIgnoreCase) == true)
-            throw AppException.Forbidden("Water batch evidence must remain private.");
-        var link = await _storage.EnsureShareLinkAsync(asset.StorageKey, ct);
+        await CrabLotInspectionEvidenceGuard
+            .EnsureMediaMutationAllowedAsync(
+                _uow,
+                asset,
+                ct);
+
+        if (asset.Notes?.StartsWith(
+                "water-batch:",
+                StringComparison.OrdinalIgnoreCase) == true ||
+            asset.Notes?.StartsWith(
+                "water-bench:",
+                StringComparison.OrdinalIgnoreCase) == true)
+        {
+            throw AppException.Forbidden(
+                "Water batch evidence must remain private.");
+        }
+
+        var link = await _storage.EnsureShareLinkAsync(
+            asset.StorageKey,
+            ct);
+
         asset.ShareLink = link;
         asset.IsShared = true;
+
         if (string.IsNullOrWhiteSpace(asset.WebViewLink))
+        {
             asset.WebViewLink = link;
+        }
 
         _uow.MediaAssets.Update(asset);
+
         await _uow.SaveChangesAsync(ct);
-        return ApiResponse<MediaShareResultDto>.Ok(new MediaShareResultDto(asset.Id, link, true));
+
+        return ApiResponse<MediaShareResultDto>.Ok(
+            new MediaShareResultDto(
+                asset.Id,
+                link,
+                true));
     }
+
 
     public async Task<MediaContentResult> OpenContentAsync(
         Guid id,
@@ -225,19 +263,46 @@ public class MediaService : IMediaService
             asset.SizeBytes);
     }
 
-    public async Task<ApiResponse> DeleteAsync(Guid id, CancellationToken ct = default)
+
+    public async Task<ApiResponse> DeleteAsync(
+        Guid id,
+        CancellationToken ct = default)
     {
-        var asset = await _uow.MediaAssets.GetByIdAsync(id, ct)
+        var asset = await _uow.MediaAssets.GetByIdAsync(
+            id,
+            ct)
             ?? throw AppException.NotFound("MediaAsset");
+
         await _areaGuard.EnsureAsync(asset, ct);
 
-        if (asset.Notes?.StartsWith("water-bench:", StringComparison.OrdinalIgnoreCase) == true)
-            throw AppException.Forbidden("WaterBench evidence is retained; deletion requires a reviewed retention workflow.");
-        await _storage.DeleteAsync(asset.StorageKey, ct);
+        // This validation must execute before external storage
+        // deletion because database rollback cannot restore a file.
+        await CrabLotInspectionEvidenceGuard
+            .EnsureMediaMutationAllowedAsync(
+                _uow,
+                asset,
+                ct);
+
+        if (asset.Notes?.StartsWith(
+                "water-bench:",
+                StringComparison.OrdinalIgnoreCase) == true)
+        {
+            throw AppException.Forbidden(
+                "WaterBench evidence is retained; " +
+                "deletion requires a reviewed retention workflow.");
+        }
+
+        await _storage.DeleteAsync(
+            asset.StorageKey,
+            ct);
+
         _uow.MediaAssets.Remove(asset);
+
         await _uow.SaveChangesAsync(ct);
+
         return ApiResponse.Ok("Deleted.");
     }
+
 
     private static MediaAssetDto Map(MediaAsset a) => new(
         a.Id, a.Category, a.FileName, a.ContentType, a.SizeBytes, a.Provider, string.Empty,

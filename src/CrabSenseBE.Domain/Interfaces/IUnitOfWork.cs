@@ -14,6 +14,16 @@ public interface IUnitOfWork : IDisposable
     IRepository<CrabLot> CrabLots { get; }
     IRepository<CrabLotArea> CrabLotAreas { get; }
     IRepository<CrabLotAreaReviewItem> CrabLotAreaReviewItems { get; }
+
+    /// <summary>
+    /// Repository for inbound crab lot inspection assignments.
+    /// </summary>
+    IRepository<CrabLotInspectionAssignment> CrabLotInspectionAssignments { get; }
+
+    /// <summary>
+    /// Repository for inbound crab lot inspection reports.
+    /// </summary>
+    IRepository<CrabLotInspectionReport> CrabLotInspectionReports { get; }
     IRepository<CrabMortalityRecord> CrabMortalityRecords { get; }
     IRepository<OperationLog> OperationLogs { get; }
     IRepository<CrabBoxAllocation> CrabBoxAllocations { get; }

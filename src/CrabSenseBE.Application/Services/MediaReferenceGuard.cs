@@ -45,11 +45,20 @@ internal static class MediaReferenceGuard
             if (asset.RelatedEntityType != "crab-pending" || asset.RelatedEntityId.HasValue
                 || asset.CrabId.HasValue || actor is null || asset.UploadedBy != actor.Id)
                 throw AppException.Forbidden("Không thể gán ảnh của người dùng hoặc cua khác.");
+
+            await CrabLotInspectionEvidenceGuard
+                .EnsureMediaMutationAllowedAsync(
+                    uow,
+                    asset,
+                    ct);
+
             asset.CrabId = crab.Id;
             asset.BoxId = crab.BoxId;
             asset.RelatedEntityType = "crab";
             asset.RelatedEntityId = crab.Id;
+
             uow.MediaAssets.Update(asset);
+
         }
     }
 }

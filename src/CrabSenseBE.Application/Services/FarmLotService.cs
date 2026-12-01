@@ -290,10 +290,37 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
     }
 
 
-    public async Task<ApiResponse<CrabLotDto>> UpdateLotAsync(Guid id, UpdateCrabLotRequest req, CancellationToken ct = default)
+
+    public async Task<ApiResponse<CrabLotDto>> UpdateLotAsync(
+        Guid id,
+        UpdateCrabLotRequest req,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            return await _uow.ExecuteSerializableAsync(
+                transactionCt => UpdateLotCoreAsync(
+                    id,
+                    req,
+                    transactionCt),
+                ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict(
+                "The crab lot was concurrently modified. " +
+                "Reload the current crab lot state before submitting again.");
+        }
+    }
+
+    private async Task<ApiResponse<CrabLotDto>> UpdateLotCoreAsync(
+        Guid id,
+        UpdateCrabLotRequest req,
+        CancellationToken ct)
     {
         var lot = await _uow.CrabLots.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("CrabLot");
+
         var links = await LoadLinksAsync(ct);
         await EnsureLotManageAsync(links, lot.Id, ct);
         if (lot.ClosedAt is not null)
@@ -304,10 +331,29 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
 
         EnsureWorkflowFieldsUnchanged(lot, req);
 
+        var hasInspectionAssignment =
+            await HasInspectionAssignmentAsync(lot.Id, ct);
+
+        if (hasInspectionAssignment)
+        {
+            EnsureInspectionProtectedFieldsUnchanged(
+                lot,
+                req,
+                links);
+        }
+
         IReadOnlyList<Guid>? replacementAreas = null;
-        if (req.FarmingAreaIds is not null)
-            replacementAreas = await ValidateAreaLinkReplacementAsync(
-                lot.Id, req.FarmingAreaIds, links, ct);
+
+        if (req.FarmingAreaIds is not null &&
+            !hasInspectionAssignment)
+        {
+            replacementAreas =
+                await ValidateAreaLinkReplacementAsync(
+                    lot.Id,
+                    req.FarmingAreaIds,
+                    links,
+                    ct);
+        }
 
         if (req.Name is not null)
         {
@@ -336,11 +382,28 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
                 throw AppException.BadRequest("DeadOnArrival must be between 0 and Quantity.");
             lot.DeadOnArrival = dead;
         }
-        var registeredCount = await _uow.Crabs.CountAsync(
-            crab => crab.CrabLotId == lot.Id, ct);
-        if (lot.Quantity < registeredCount + lot.DeadOnArrival)
-            throw AppException.Conflict(
-                $"Quantity không được nhỏ hơn RegisteredCount ({registeredCount}) + DeadOnArrival ({lot.DeadOnArrival}).");
+
+        // Preserve the legacy quantity validation for lots that
+        // do not yet have an inspection assignment.
+        //
+        // Inspected lots must use their accepted actual quantities
+        // during the dedicated stocking and registration workflow.
+        if (!hasInspectionAssignment)
+        {
+            var registeredCount = await _uow.Crabs.CountAsync(
+                crab => crab.CrabLotId == lot.Id,
+                ct);
+
+            if ((long)lot.Quantity <
+                (long)registeredCount + lot.DeadOnArrival)
+            {
+                throw AppException.Conflict(
+                    $"Quantity cannot be less than RegisteredCount " +
+                    $"({registeredCount}) plus DeadOnArrival " +
+                    $"({lot.DeadOnArrival}).");
+            }
+        }
+
         if (req.Notes is not null)
             lot.Notes = TrimOrNull(req.Notes);
         if (replacementAreas is not null)
@@ -351,41 +414,91 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         await ConfigAudit.WriteAsync(
             _uow, (await _areas.CurrentUserAsync(ct))?.Id,
             "UpdateCrabLot", "CrabLot", lot.Id, lot.LotCode, ct);
-        try
-        {
-            await _uow.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            throw AppException.Conflict("Crab Lot đã thay đổi bởi request khác. Hãy tải lại dữ liệu.");
-        }
+
+        await _uow.SaveChangesAsync(ct);
 
         links = await LoadLinksAsync(ct);
         var placed = await LoadPlacedCountsAsync(ct);
         return ApiResponse<CrabLotDto>.Ok(MapLot(lot, placed, links));
     }
 
-    public async Task<ApiResponse> DeleteLotAsync(Guid id, CancellationToken ct = default)
-    {
-        var lot = await _uow.CrabLots.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("CrabLot");
-        await EnsureLotManageAsync(await LoadLinksAsync(ct), lot.Id, ct);
-        if (lot.ClosedAt is not null)
-            throw AppException.Conflict(
-                "Lô đã kết thúc phải được giữ lại để bảo toàn lịch sử và snapshot báo cáo.");
 
-        var inUse = await _uow.Crabs.AnyAsync(c => c.CrabLotId == id, ct);
-        if (inUse)
+public async Task<ApiResponse> DeleteLotAsync(
+    Guid id,
+    CancellationToken ct = default)
+{
+    try
+    {
+        return await _uow.ExecuteSerializableAsync(
+            transactionCt => DeleteLotCoreAsync(
+                id,
+                transactionCt),
+            ct);
+    }
+    catch (DbUpdateConcurrencyException)
+    {
+        throw AppException.Conflict(
+            "The crab lot was concurrently modified. " +
+            "Reload the current crab lot state before deleting it.");
+    }
+}
+
+    private async Task<ApiResponse> DeleteLotCoreAsync(
+        Guid id,
+        CancellationToken ct)
+    {
+        var lot = await _uow.CrabLots.GetByIdAsync(
+            id,
+            ct)
+            ?? throw AppException.NotFound("CrabLot");
+
+        await EnsureLotManageAsync(
+            await LoadLinksAsync(ct),
+            lot.Id,
+            ct);
+
+        if (lot.ClosedAt is not null)
+        {
             throw AppException.Conflict(
-                $"Cannot delete crab lot '{lot.LotCode}' — crabs still reference it.");
+                "A closed crab lot must be preserved " +
+                "to protect its lifecycle history and reporting snapshot.");
+        }
+
+        if (await HasInspectionAssignmentAsync(lot.Id, ct))
+        {
+            throw AppException.Conflict(
+                "A crab lot with an inspection assignment " +
+                "cannot be deleted.");
+        }
+
+        var inUse = await _uow.Crabs.AnyAsync(
+            crab => crab.CrabLotId == id,
+            ct);
+
+        if (inUse)
+        {
+            throw AppException.Conflict(
+                $"Cannot delete crab lot '{lot.LotCode}' " +
+                "because crabs still reference it.");
+        }
 
         _uow.CrabLots.Remove(lot);
+
         await ConfigAudit.WriteAsync(
-            _uow, (await _areas.CurrentUserAsync(ct))?.Id,
-            "DeleteCrabLot", "CrabLot", lot.Id, lot.LotCode, ct);
+            _uow,
+            (await _areas.CurrentUserAsync(ct))?.Id,
+            "DeleteCrabLot",
+            "CrabLot",
+            lot.Id,
+            lot.LotCode,
+            ct);
+
         await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok($"Crab lot '{lot.LotCode}' deleted.");
+
+        return ApiResponse.Ok(
+            $"Crab lot '{lot.LotCode}' deleted.");
     }
+
 
     public async Task<ApiResponse<CrabLotDto>> CloseLotAsync(
         Guid id, CloseCrabLotRequest req, CancellationToken ct = default)
@@ -907,6 +1020,113 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
                 "through the stocking workflow.");
         }
     }
+
+
+    /// <summary>
+    /// Determines whether the crab lot already has an inspection
+    /// assignment that must be preserved.
+    ///
+    /// The existence of an assignment is sufficient to protect
+    /// inbound data and inspection responsibility.
+    /// </summary>
+    private async Task<bool> HasInspectionAssignmentAsync(
+        Guid crabLotId,
+        CancellationToken ct)
+    {
+        return await _uow.CrabLotInspectionAssignments.AnyAsync(
+            assignment => assignment.CrabLotId == crabLotId,
+            ct);
+    }
+
+    /// <summary>
+    /// Prevents generic lot updates from modifying inbound information
+    /// protected by an existing inspection assignment.
+    ///
+    /// Unchanged values remain valid for API compatibility.
+    /// </summary>
+    private static void EnsureInspectionProtectedFieldsUnchanged(
+        CrabLot lot,
+        UpdateCrabLotRequest request,
+        IReadOnlyDictionary<Guid, List<Guid>> links)
+    {
+        if (request.Quantity.HasValue &&
+            request.Quantity.Value != lot.Quantity)
+        {
+            throw AppException.Conflict(
+                "Declared quantity cannot be changed " +
+                "after an inspection assignment has been created.");
+        }
+
+        if (request.DeadOnArrival.HasValue &&
+            request.DeadOnArrival.Value != lot.DeadOnArrival)
+        {
+            throw AppException.Conflict(
+                "Declared dead-on-arrival quantity cannot be changed " +
+                "after an inspection assignment has been created.");
+        }
+
+        if (request.Condition is not null &&
+            !string.Equals(
+                ParseCondition(request.Condition),
+                lot.Condition,
+                StringComparison.Ordinal))
+        {
+            throw AppException.Conflict(
+                "Declared condition cannot be changed " +
+                "after an inspection assignment has been created.");
+        }
+
+        if (request.ImportDate.HasValue &&
+            request.ImportDate.Value != default &&
+            request.ImportDate.Value != lot.ImportDate)
+        {
+            throw AppException.Conflict(
+                "Import date cannot be changed " +
+                "after an inspection assignment has been created.");
+        }
+
+        if (request.SupplierName is not null &&
+            !string.Equals(
+                TrimOrNull(request.SupplierName),
+                lot.SupplierName,
+                StringComparison.Ordinal))
+        {
+            throw AppException.Conflict(
+                "Supplier information cannot be changed " +
+                "after an inspection assignment has been created.");
+        }
+
+        if (request.FarmingAreaIds is not null)
+        {
+            if (request.FarmingAreaIds.Any(
+                    areaId => areaId == Guid.Empty))
+            {
+                throw AppException.BadRequest(
+                    "Farming area identifiers must not be empty.");
+            }
+
+            if (!links.TryGetValue(
+                    lot.Id,
+                    out var currentAreaIds) ||
+                currentAreaIds.Count == 0)
+            {
+                throw AppException.Conflict(
+                    "The inspected crab lot does not have " +
+                    "valid farming area assignments.");
+            }
+
+            var requestedAreaIds =
+                request.FarmingAreaIds.ToHashSet();
+
+            if (!requestedAreaIds.SetEquals(currentAreaIds))
+            {
+                throw AppException.Conflict(
+                    "Farming area assignments cannot be changed " +
+                    "after an inspection assignment has been created.");
+            }
+        }
+    }
+
 
     private static DateTime NormalizeImportDate(DateTime? value)
     {

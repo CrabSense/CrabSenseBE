@@ -47,6 +47,24 @@ public class UnitOfWork : IUnitOfWork
     public IRepository<CrabLotAreaReviewItem> CrabLotAreaReviewItems =>
         _crabLotAreaReviewItems ??= new GenericRepository<CrabLotAreaReviewItem>(_context);
 
+    // Crab lot inbound inspection.
+
+    private IRepository<CrabLotInspectionAssignment>?
+        _crabLotInspectionAssignments;
+
+    public IRepository<CrabLotInspectionAssignment>
+        CrabLotInspectionAssignments =>
+            _crabLotInspectionAssignments ??=
+                new GenericRepository<CrabLotInspectionAssignment>(_context);
+
+    private IRepository<CrabLotInspectionReport>?
+        _crabLotInspectionReports;
+
+    public IRepository<CrabLotInspectionReport>
+        CrabLotInspectionReports =>
+            _crabLotInspectionReports ??=
+                new GenericRepository<CrabLotInspectionReport>(_context);
+
 
     private IRepository<OperationLog>? _operationLogs;
     public IRepository<OperationLog> OperationLogs => _operationLogs ??= new GenericRepository<OperationLog>(_context);
@@ -461,6 +479,7 @@ public async Task<TResult> ExecuteSerializableAsync<TResult>(
                 trackerFailure);
         }
 
+
         if (IsCrabLotCodeConflict(ex))
         {
             throw new DbUpdateConcurrencyException(
@@ -469,7 +488,16 @@ public async Task<TResult> ExecuteSerializableAsync<TResult>(
                 ex);
         }
 
+        if (IsCrabLotInspectionConflict(ex))
+        {
+            throw new DbUpdateConcurrencyException(
+                "An inspection already exists or was concurrently created " +
+                "for this crab lot. Reload the current inspection state.",
+                ex);
+        }
+
         if (IsSerializableConflict(ex))
+
         {
             throw new DbUpdateConcurrencyException(
                 "The operation conflicted with a concurrent " +
@@ -583,6 +611,42 @@ private static void RecordTransactionCleanupFailure(
 
     return false;
 }
+
+
+private static bool IsCrabLotInspectionConflict(
+    Exception exception)
+{
+    for (
+        Exception? current = exception;
+        current is not null;
+        current = current.InnerException)
+    {
+        if (current is not PostgresException postgresException ||
+            postgresException.SqlState != "23505")
+        {
+            continue;
+        }
+
+        if (!string.Equals(
+                postgresException.SchemaName,
+                "be",
+                StringComparison.Ordinal))
+        {
+            continue;
+        }
+
+        if (postgresException.ConstraintName is
+            "IX_CrabLotInspectionAssignments_CrabLotId" or
+            "UX_CrabLotInspectionReports_AssignmentRevision" or
+            "UX_CrabLotInspectionReports_CurrentReport")
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 
     /// <summary>Đọc các liên kết Admin–khu trong một truy vấn rồi nhóm theo tài khoản.</summary>
     public async Task<IReadOnlyDictionary<Guid, IReadOnlyCollection<Guid>>> GetFarmAdministratorAreaAssignmentsAsync(

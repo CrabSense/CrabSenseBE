@@ -45,11 +45,17 @@ public class LocalMediaStorageService : IMediaStorageService
         var relative = Path.Combine(
             _project,
             folder.Replace('/', Path.DirectorySeparatorChar),
-            $"{now:yyyyMMddHHmmss}_{Sanitize(fileName)}");
+            $"{now:yyyyMMddHHmmss}_{Guid.NewGuid():N}_{Sanitize(fileName)}");
         var full = ResolveInsideRoot(relative);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
 
-        await using var fs = System.IO.File.Create(full);
+        await using var fs = new FileStream(
+            full,
+            FileMode.CreateNew,
+            FileAccess.Write,
+            FileShare.None,
+            81920,
+            FileOptions.Asynchronous);
         await data.CopyToAsync(fs, ct);
         var size = fs.Length;
 
