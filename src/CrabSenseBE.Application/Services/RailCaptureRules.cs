@@ -339,7 +339,7 @@ public sealed class RailRig
         if (role != RailRole.FarmAdmin)
             return new RailDecision(false, "BR-73");
         if (Current == null)
-            return new RailDecision(false, "BR-78");
+            return new RailDecision(true, "BR-79");
         MarkAsk(Current.BoxId, "cancelled");
         Current = null;
         return new RailDecision(true, "BR-79");
@@ -421,6 +421,21 @@ public sealed class RailRig
         slot.StopX = x;
         slot.StopZ = z;
         slot.StopStatus = "valid";
+        return new RailDecision(true, "BR-75");
+    }
+
+    public RailDecision ClearStop(RailRole role, Guid boxId)
+    {
+        if (role != RailRole.FarmAdmin)
+            return new RailDecision(false, "BR-73");
+        var slot = Slots.FirstOrDefault(s => s.BoxId == boxId);
+        if (slot == null)
+            return new RailDecision(false, "BR-88");
+        if (Current?.BoxId == boxId)
+            return new RailDecision(false, "BR-78");
+        slot.StopX = null;
+        slot.StopZ = null;
+        slot.StopStatus = "missing";
         return new RailDecision(true, "BR-75");
     }
 
@@ -609,8 +624,7 @@ public sealed class RailRig
 
     public bool InsideSoftLimit(RailPoint point)
     {
-        return point.X >= SoftMarginMm && point.Z >= SoftMarginMm
-            && point.X <= MaxX - SoftMarginMm && point.Z <= MaxZ - SoftMarginMm;
+        return point.X >= 0 && point.Z >= 0 && point.X <= MaxX && point.Z <= MaxZ;
     }
 
     private RailSlot? Corner(int tier, int column)

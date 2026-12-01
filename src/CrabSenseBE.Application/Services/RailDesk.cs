@@ -40,7 +40,8 @@ public sealed record RailStatus(
     bool Online,
     bool MotorsReleased,
     // 2026-11-30 23:39 (+07): false là quản trị hệ thống đang tạm khóa khung này.
-    bool Enabled);
+    bool Enabled,
+    string? ErrorReason = null);
 
 // 2026-11-30 23:39 (+07): quản trị hệ thống chỉ thấy khung nào của khu nào, nối với thiết bị gì, đang cho dùng và còn kết nối
 // không. Không có vị trí, hộp, cua, lịch hay ảnh.
@@ -55,7 +56,9 @@ public sealed record RailPlatformView(
     Guid? CameraDeviceId,
     bool Enabled,
     DateTime? LastSeenAt,
-    bool Online);
+    bool Online,
+    decimal MaxX = 0,
+    decimal MaxZ = 0);
 
 public sealed record RailJob(
     Guid RailId,
@@ -201,7 +204,9 @@ public sealed class RailDesk
         Guid? kioskId = null,
         Guid? cameraId = null,
         CancellationToken ct = default,
-        string? controllerCode = null)
+        string? controllerCode = null,
+        decimal? maxX = null,
+        decimal? maxZ = null)
     {
         var actor = await RequirePlatformAsync(ct);
         code = code.Trim();
@@ -218,6 +223,7 @@ public sealed class RailDesk
             CameraDeviceId = cameraId,
             Code = code
         };
+        ApplyTravel(rail, maxX, maxZ);
         await _uow.CameraRails.AddAsync(rail, ct);
         await AuditAsync(actor.Id, rail.Id, "register", "=> " + code, ct);
         await _uow.SaveChangesAsync(ct);
@@ -232,7 +238,9 @@ public sealed class RailDesk
         Guid? kioskId,
         Guid? cameraId,
         CancellationToken ct = default,
-        string? controllerCode = null)
+        string? controllerCode = null,
+        decimal? maxX = null,
+        decimal? maxZ = null)
     {
         var actor = await RequirePlatformAsync(ct);
         var rail = await LoadRailAsync(railId, ct);
@@ -248,6 +256,7 @@ public sealed class RailDesk
         rail.ControllerDeviceId = device.Id;
         rail.KioskId = kioskId;
         rail.CameraDeviceId = cameraId;
+        ApplyTravel(rail, maxX, maxZ);
         if (controllerChanged)
         {
             rail.IsHomed = false;
@@ -317,7 +326,7 @@ public sealed class RailDesk
                 return new RailPlatformView(
                     x.Id, x.Code, x.FarmingAreaId, areas.GetValueOrDefault(x.FarmingAreaId, string.Empty),
                     x.ControllerDeviceId, device?.DeviceCode ?? string.Empty, x.KioskId, x.CameraDeviceId,
-                    x.IsEnabled, device?.LastSeenAt, device?.LastSeenAt > cutoff);
+                    x.IsEnabled, device?.LastSeenAt, device?.LastSeenAt > cutoff, x.MaxXmm, x.MaxZmm);
             })
             .OrderBy(x => x.FarmingAreaName).ThenBy(x => x.Code)
             .ToList();
@@ -534,6 +543,10 @@ public sealed class RailDesk
         => ChangeAsync(railId, manage: true,
             (rig, role) => rig.ConfirmStop(role, boxId, x, z), ct);
 
+    public Task ClearStopAsync(Guid railId, Guid boxId, CancellationToken ct = default)
+        => ChangeAsync(railId, manage: true,
+            (rig, role) => rig.ClearStop(role, boxId), ct);
+
     // 2026-11-29 20:15 (+07): tạo việc về gốc cho mạch. Mạch báo "homed" thì mới tính là đã về gốc.
     public Task HomeAsync(Guid railId, CancellationToken ct = default)
         => ChangeAsync(railId, manage: true,
@@ -664,7 +677,7 @@ public sealed class RailDesk
         => ChangeAsync(railId, manage: true,
             (rig, role) =>
             {
-                if (tiers is < 1 or > 6 || columns is < 1 or > 8)
+                if (tiers < 1 || columns < 1)
                     return new RailDecision(false, "BR-75");
                 // 2026-11-29 20:15 (+07): không thu nhỏ giá khi còn hộp nằm ngoài kích thước mới.
                 if (rig.Slots.Any(x => x.Tier >= tiers || x.Column >= columns))
@@ -1469,7 +1482,19 @@ public sealed class RailDesk
             return;
         }
         if (open is null)
+        {
+            if (note != null && code is "BR-85" or "BR-86" or "failed" or "unhomed")
+                await _uow.RailCaptureRuns.AddAsync(new RailCaptureRun
+                {
+                    CameraRailId = rail.Id,
+                    Kind = code == "BR-85" ? "fault" : "status",
+                    Phase = code == "BR-85" ? "fault" : "failed",
+                    Reason = note,
+                    StartedAt = stamp,
+                    FinishedAt = stamp
+                }, ct);
             return;
+        }
         open.FinishedAt = stamp;
         open.Gap = rig.GapOpen;
         open.Phase = code switch
@@ -1839,6 +1864,15 @@ public sealed class RailDesk
         var device = await _uow.Devices.GetByIdAsync(rail.ControllerDeviceId, ct);
         var run = rail.CurrentKind is null ? null : await OpenRunAsync(rail.Id, ct);
         var seen = device?.LastSeenAt;
+        string? errorReason = null;
+        if (rail.InError)
+        {
+            errorReason = (await _uow.RailCaptureRuns.FindAsync(
+                    x => x.CameraRailId == rail.Id && x.Reason != null, ct))
+                .OrderByDescending(x => x.FinishedAt ?? x.StartedAt)
+                .Select(x => x.Reason)
+                .FirstOrDefault();
+        }
         return new RailStatus(
             rail.Id, rail.Code, rail.IsHomed, rail.InError, rail.SchedulePaused,
             rail.MaxXmm, rail.MaxZmm, rail.CurrentKind, rail.CurrentBoxId, waiting,
@@ -1847,7 +1881,7 @@ public sealed class RailDesk
             rail.FarmingAreaId, rail.FarmingRowId, rail.ControllerDeviceId, rail.KioskId, rail.CameraDeviceId,
             rail.CurrentPhase, run?.Id, rail.PositionXmm, rail.PositionZmm, rail.LastHomedAt, seen,
             seen is DateTime last && last > DateTime.UtcNow.AddSeconds(-OnlineSeconds),
-            rail.MotorsReleased, rail.IsEnabled);
+            rail.MotorsReleased, rail.IsEnabled, errorReason);
     }
 
     // 2026-11-29 20:15 (+07): BR-91 ghi giá trị cũ và mới của giới hạn, kích thước giá, ô và điểm dừng.
@@ -1869,6 +1903,17 @@ public sealed class RailDesk
             .Select(id => $"box {id}: {before.GetValueOrDefault(id, "-")} => {after.GetValueOrDefault(id, "-")}")
             .ToList();
         return changes.Count == 0 ? string.Empty : " | " + string.Join(" | ", changes);
+    }
+
+    private static void ApplyTravel(CameraRail rail, decimal? maxX, decimal? maxZ)
+    {
+        if (maxX is null && maxZ is null)
+            return;
+        if (maxX is not decimal x || maxZ is not decimal z
+            || x <= RailRig.SoftMarginMm * 2 || z <= RailRig.SoftMarginMm * 2)
+            throw AppException.BadRequest("BR-75");
+        rail.MaxXmm = x;
+        rail.MaxZmm = z;
     }
 
     private static string? Clip(string? value, int max)

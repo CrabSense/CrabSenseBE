@@ -152,6 +152,12 @@ public class RailCaptureBrTests
     }
 
     [Fact]
+    public void Cancel_when_idle_does_not_fail()
+    {
+        new RailRig().Cancel(RailRole.FarmAdmin).Ok.Should().BeTrue();
+    }
+
+    [Fact]
     public void Br74_MoveRequiresHome()
     {
         var rig = new RailRig();
@@ -160,16 +166,37 @@ public class RailCaptureBrTests
     }
 
     [Fact]
-    public void Br75_StopMustStayTenMillimetresInsideLimits()
+    public void Br75_StopMaySitOnOriginAndOnTheDeclaredEdge()
     {
         var rig = new RailRig();
         rig.Home();
         rig.SetLimits(RailRole.FarmAdmin, 800, 600);
         var box = Guid.NewGuid();
         rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
-        rig.ConfirmStop(RailRole.FarmAdmin, box, 5, 200).Code.Should().Be("BR-75");
-        rig.ConfirmStop(RailRole.FarmAdmin, box, 790, 200).Code.Should().Be("BR-75");
-        rig.ConfirmStop(RailRole.FarmAdmin, box, 20, 200).Ok.Should().BeTrue();
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 0, 0).Ok.Should().BeTrue();
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 800, 600).Ok.Should().BeTrue();
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 5, 200).Ok.Should().BeTrue();
+        rig.ConfirmStop(RailRole.FarmAdmin, box, -1, 200).Code.Should().Be("BR-75");
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 801, 200).Code.Should().Be("BR-75");
+    }
+
+    [Fact]
+    public void ClearStop_DropsCoordsAndKeepsTheBoxInTheCell()
+    {
+        var rig = new RailRig();
+        rig.SetLimits(RailRole.FarmAdmin, 800, 600);
+        var box = Guid.NewGuid();
+        rig.AssignSlot(RailRole.FarmAdmin, new RailSlot { BoxId = box, Tier = 1, Column = 1 });
+        rig.ConfirmStop(RailRole.FarmAdmin, box, 67, 258);
+        rig.ClearStop(RailRole.FarmAdmin, box).Ok.Should().BeTrue();
+        var slot = rig.Slots.Should().ContainSingle().Subject;
+        slot.BoxId.Should().Be(box);
+        slot.StopX.Should().BeNull();
+        slot.StopZ.Should().BeNull();
+        slot.StopStatus.Should().Be("missing");
+        rig.ClearStop(RailRole.FarmAdmin, box).Ok.Should().BeTrue();
+        rig.ClearStop(RailRole.FarmAdmin, Guid.NewGuid()).Code.Should().Be("BR-88");
+        rig.ClearStop(RailRole.FarmManager, box).Code.Should().Be("BR-73");
     }
 
     [Fact]

@@ -67,6 +67,10 @@ public class RailDeskTests
         // 2026-11-29 19:48 (+07): quản lý trại nay đọc được danh sách khung của khu mình.
         (await Desk(db, manager.Id).ListAsync()).Should().ContainSingle(x => x.Id == railId);
         await Desk(db, farmAdmin.Id).SetLayoutAsync(railId, 3, 2);
+        await Desk(db, farmAdmin.Id).SetLayoutAsync(railId, 10, 12);
+        (await db.CameraRails.SingleAsync(x => x.Id == railId)).TierCount.Should().Be(10);
+        await Desk(db, farmAdmin.Id).Awaiting(d => d.SetLayoutAsync(railId, 0, 2))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-75");
         (await db.OperationLogs.AnyAsync(x => x.EntityId == railId && x.Details!.Contains("=>"))).Should().BeTrue();
     }
 
@@ -337,6 +341,26 @@ public class RailDeskTests
         rail.KioskId.Should().Be(newKiosk.Id);
         rail.IsHomed.Should().BeFalse();
         (await db.Devices.SingleAsync(x => x.Id == rail.ControllerDeviceId)).FarmingAreaId.Should().Be(second.Id);
+    }
+
+    [Fact]
+    public async Task Register_stores_frame_width_and_height()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-SZ", Name = "Nha SZ" };
+        var admin = Person(UserRole.SystemAdministrator, "qtht-sz");
+        db.AddRange(area, admin);
+        await db.SaveChangesAsync();
+        var desk = Desk(db, admin.Id);
+        var railId = await desk.RegisterAsync(area.Id, null, "RAY-SZ", controllerCode: "RailCam-SZ",
+            maxX: 820, maxZ: 800);
+        var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
+        rail.MaxXmm.Should().Be(820);
+        rail.MaxZmm.Should().Be(800);
+        (await desk.PlatformListAsync()).Single().MaxX.Should().Be(820);
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-BAD", controllerCode: "RailCam-BAD",
+            maxX: 10, maxZ: 800)).Should().ThrowAsync<AppException>().WithMessage("BR-75");
     }
 
     private sealed class FixedUser(Guid userId) : ICurrentUserService

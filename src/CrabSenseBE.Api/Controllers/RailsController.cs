@@ -93,7 +93,7 @@ public sealed class RailsController : ControllerBase
     {
         var id = await _desk.RegisterAsync(
             body.FarmingAreaId, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct,
-            body.ControllerCode);
+            body.ControllerCode, body.MaxX, body.MaxZ);
         return Ok(ApiResponse<Guid>.Ok(id));
     }
 
@@ -103,7 +103,8 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Update(Guid id, [FromBody] RailEditBody body, CancellationToken ct)
     {
         await _desk.UpdateRailAsync(
-            id, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct, body.ControllerCode);
+            id, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct, body.ControllerCode,
+            body.MaxX, body.MaxZ);
         return Ok(ApiResponse.Ok());
     }
 
@@ -157,6 +158,14 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Stop(Guid id, Guid boxId, [FromBody] StopBody body, CancellationToken ct)
     {
         await _desk.ConfirmStopAsync(id, boxId, body.X, body.Z, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpDelete("{id:guid}/stops/{boxId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> ClearStop(Guid id, Guid boxId, CancellationToken ct)
+    {
+        await _desk.ClearStopAsync(id, boxId, ct);
         return Ok(ApiResponse.Ok());
     }
 
@@ -592,9 +601,10 @@ internal sealed class RailPictureStore(IMediaStorageService inner) : IMediaStora
 // 2026-12-01 10:25 (+07): gửi ControllerCode (mã bộ mạch) là đủ; ControllerDeviceId giữ cho bên gọi cũ.
 public sealed record RegisterRailBody(
     Guid FarmingAreaId, Guid? ControllerDeviceId, string Code, Guid? KioskId = null,
-    Guid? CameraDeviceId = null, string? ControllerCode = null);
+    Guid? CameraDeviceId = null, string? ControllerCode = null, decimal? MaxX = null, decimal? MaxZ = null);
 public sealed record RailEditBody(
-    Guid? ControllerDeviceId, string Code, Guid? KioskId, Guid? CameraDeviceId, string? ControllerCode = null);
+    Guid? ControllerDeviceId, string Code, Guid? KioskId, Guid? CameraDeviceId, string? ControllerCode = null,
+    decimal? MaxX = null, decimal? MaxZ = null);
 public sealed record RailRowBody(Guid? FarmingRowId);
 public sealed record CalibrationBody(decimal MaxX, decimal MaxZ);
 public sealed record SlotBody(Guid BoxId, int Tier, int Column);

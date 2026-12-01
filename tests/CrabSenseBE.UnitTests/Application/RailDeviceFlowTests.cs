@@ -88,6 +88,7 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("zero", homed: true);
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "fault", Reason: "Kẹt"));
+        (await farm.FarmAdmin.StatusAsync(farm.RailId)).ErrorReason.Should().Be("Kẹt");
         await farm.Device.JobForDeviceAsync(farm.DeviceCode);
 
         await farm.FarmAdmin.SetZeroAsync(farm.RailId);
