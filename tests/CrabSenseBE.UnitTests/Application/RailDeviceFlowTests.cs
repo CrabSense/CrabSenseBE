@@ -296,7 +296,8 @@ public class RailDeviceFlowTests
 
         var farm = await Farm.CreateAsync("gotolimit", homed: true);
         var rail = await farm.Rail();
-        await farm.FarmAdmin.Awaiting(a => a.MoveToAsync(farm.RailId, rail.MaxXmm, 20))
+        // 2026-12-01 23:12 (+07): vùng an toàn tính cả mép (0..Max), nên điểm ngoài vùng phải vượt quá Max.
+        await farm.FarmAdmin.Awaiting(a => a.MoveToAsync(farm.RailId, rail.MaxXmm + 1, 20))
             .Should().ThrowAsync<AppException>().WithMessage("BR-75");
         await farm.FarmAdmin.Awaiting(a => a.MoveToAsync(farm.RailId, 20, -1))
             .Should().ThrowAsync<AppException>().WithMessage("BR-75");

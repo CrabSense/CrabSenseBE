@@ -15,7 +15,7 @@ const evaluate=new AsyncFunction("github","context","core","process",script);
 const sha="a".repeat(40), other="b".repeat(40);
 const good={head_sha:sha,head_branch:"main",event:"push",status:"completed",conclusion:"success",run_number:10,run_attempt:1};
 async function check(runs,main=sha){
-  const failures=[];
+  const failures=[], outputs={};
   const github={rest:{actions:{
     getWorkflow:async()=>({data:{id:42}}),
     listWorkflowRuns:async args=>{
@@ -25,18 +25,18 @@ async function check(runs,main=sha){
       return {data:{workflow_runs:runs}};
     }
   },repos:{getBranch:async()=>({data:{commit:{sha:main}}})}}};
-  await evaluate(github,{repo:{owner:"test",repo:"test"}},{setFailed:x=>failures.push(x)},{env:{TARGET_SHA:sha}});
-  return failures;
+  await evaluate(github,{repo:{owner:"test",repo:"test"}},{setFailed:x=>failures.push(x),notice:()=>{},setOutput:(k,v)=>outputs[k]=v},{env:{TARGET_SHA:sha}});
+  return {failures,eligible:outputs.eligible};
 }
 test("exact main latest successful push only",async()=>{
-  assert.deepEqual(await check([good]),[]);
-  assert.ok((await check([good],other)).length);
+  assert.deepEqual(await check([good]),{failures:[],eligible:"true"});
+  assert.deepEqual(await check([good],other),{failures:[],eligible:"false"});
   for(const patch of [{head_sha:other},{head_branch:"DEV-Khanh"},{event:"pull_request"},{status:"in_progress",conclusion:null},{conclusion:"failure"},{conclusion:"cancelled"}])
-    assert.ok((await check([{...good,...patch}])).length);
-  assert.ok((await check([])).length);
+    assert.ok((await check([{...good,...patch}])).failures.length);
+  assert.ok((await check([])).failures.length);
   for(const patch of [{status:"queued",conclusion:null},{conclusion:"failure"},{conclusion:"cancelled"}])
-    assert.ok((await check([good,{...good,run_number:11,...patch}])).length);
-  assert.ok((await check([good,{...good,run_attempt:2,conclusion:"failure"}])).length);
+    assert.ok((await check([good,{...good,run_number:11,...patch}])).failures.length);
+  assert.ok((await check([good,{...good,run_attempt:2,conclusion:"failure"}])).failures.length);
 });
 test("direct legacy merge path removed and required CI security gate",()=>{
   assert.equal(fs.existsSync(path.join(root,".github/workflows/auto-merge-dev-khanh.yml")),false);
@@ -49,4 +49,11 @@ test("failed health cannot automatically restore production database",()=>{
   assert.ok(deploy.includes("cmp -s /opt/crabsense-api.previous/.schema-migration /opt/crabsense-api.failed/.schema-migration"));
   assert.ok(deploy.includes("Protocol-1 application rollback is unsafe"));
   assert.ok(deploy.includes("hardwareControlDisabled"));
+});
+
+test("all deployment side effects require explicit eligibility",()=>{
+  for(const name of ["Checkout","Setup .NET 8","Publish linux-x64","Build controlled EF migration bundle","Record migration version and reject destructive latest migration","Inject runtime config (secrets)","Recheck main before upload","Prepare private VPS staging directory","Make outer archive readable to SCP container","Upload package to VPS","Backup, migrate, deploy and health-check"]){
+    assert.ok(deploy.includes("      - name: "+name+"\n        if: steps.deploy_gate.outputs.eligible == 'true'\n"),name);
+  }
+  assert.ok(deploy.includes("Main advanced while packaging; refusing stale deployment."));
 });
