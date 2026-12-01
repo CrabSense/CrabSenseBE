@@ -342,6 +342,55 @@ public sealed class RailDesk
         await _uow.SaveChangesAsync(ct);
     }
 
+    // 2026-12-01 10:39 (+07): quản trị viên trại chọn khu mà khung chạy, trong các khu mình quản. Chỉ đổi khi khung rảnh và
+    // chưa có hộp nào trong ô. Bộ mạch đi theo khung; dãy, vị trí và gốc phải đặt lại.
+    public async Task SetAreaAsync(Guid railId, Guid areaId, CancellationToken ct = default)
+    {
+        var (actor, rail) = await RequireSetupAsync(railId, ct);
+        _ = await _uow.FarmingAreas.GetByIdAsync(areaId, ct)
+            ?? throw AppException.NotFound("FarmingArea");
+        await _areas.EnsureAsync(areaId, manage: true, ct);
+        if (rail.FarmingAreaId == areaId)
+            return;
+        if (rail.CurrentKind is not null)
+            throw AppException.BadRequest("BR-78");
+        if (await _uow.RailBoxSlots.AnyAsync(x => x.CameraRailId == railId, ct))
+            throw AppException.Conflict("Gỡ hết hộp khỏi ô trước khi chuyển khung sang khu khác.");
+        if (await _uow.CameraRails.AnyAsync(
+                x => x.FarmingAreaId == areaId && x.Code == rail.Code && x.Id != railId, ct))
+            throw AppException.Conflict("Khu này đã có khung ray mang mã đó.");
+
+        var before = "area=" + rail.FarmingAreaId + ";" + Links(rail);
+        var device = await _uow.Devices.GetByIdAsync(rail.ControllerDeviceId, ct)
+            ?? throw AppException.NotFound("Device");
+        device.FarmingAreaId = areaId;
+        _uow.Devices.Update(device);
+        // Camera khai riêng ở khu cũ thì bỏ liên kết, không kéo thiết bị khác đi theo.
+        if (rail.CameraDeviceId is Guid cameraId && cameraId != device.Id
+            && (await _uow.Devices.GetByIdAsync(cameraId, ct))?.FarmingAreaId != areaId)
+            rail.CameraDeviceId = null;
+        // Kiosk thuộc một khu. Khu mới có đúng một Kiosk đang dùng thì nối luôn.
+        if (rail.KioskId is Guid kioskId
+            && (await _uow.FarmKiosks.GetByIdAsync(kioskId, ct))?.FarmingAreaId != areaId)
+            rail.KioskId = null;
+        if (rail.KioskId is null)
+        {
+            var kiosks = (await _uow.FarmKiosks.FindAsync(
+                x => x.FarmingAreaId == areaId && x.Status != "Revoked", ct)).Take(2).ToList();
+            if (kiosks.Count == 1)
+                rail.KioskId = kiosks[0].Id;
+        }
+        rail.FarmingAreaId = areaId;
+        rail.FarmingRowId = null;
+        rail.IsHomed = false;
+        rail.PositionXmm = null;
+        rail.PositionZmm = null;
+        rail.ScheduleRound = null;
+        _uow.CameraRails.Update(rail);
+        await AuditAsync(actor.Id, rail.Id, "BR-73", before + " => area=" + areaId + ";" + Links(rail), ct);
+        await _uow.SaveChangesAsync(ct);
+    }
+
     private async Task<AppUser> RequirePlatformAsync(CancellationToken ct)
     {
         var actor = await RequireAsync(ct);

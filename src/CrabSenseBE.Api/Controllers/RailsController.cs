@@ -49,6 +49,15 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
+    // 2026-12-01 10:39 (+07): chọn khu mà khung chạy.
+    [HttpPut("{id:guid}/area")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> Area(Guid id, [FromBody] RailAreaBody body, CancellationToken ct)
+    {
+        await _desk.SetAreaAsync(id, body.FarmingAreaId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
     [HttpPut("{id:guid}/row")]
     [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Row(Guid id, [FromBody] RailRowBody body, CancellationToken ct)
@@ -604,6 +613,7 @@ public sealed record ScheduleBody(int MinuteOfDay, string Days);
 public sealed record ScheduleEditBody(int MinuteOfDay, string Days, bool Enabled);
 public sealed record JogBody(string Axis, decimal DistanceMm);
 public sealed record MoveToBody(decimal XMm, decimal ZMm);
+public sealed record RailAreaBody(Guid FarmingAreaId);
 public sealed record RailReportBody(
     string DeviceCode, string Event, Guid? BoxId, Guid? MediaAssetId = null,
     Guid? RunId = null, decimal? X = null, decimal? Z = null, string? Reason = null);

@@ -291,6 +291,54 @@ public class RailDeskTests
         (await db.CameraRails.SingleAsync(x => x.Id == first)).ControllerDeviceId.Should().Be(swapped.Id);
     }
 
+    // 2026-12-01 10:39 (+07): quản trị viên trại chọn khu mà khung chạy.
+    [Fact]
+    public async Task Farm_administrator_moves_an_empty_idle_rail_between_own_areas()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var first = new FarmingArea { Code = "AREA-M1", Name = "Nha 1" };
+        var second = new FarmingArea { Code = "AREA-M2", Name = "Nha 2" };
+        var foreign = new FarmingArea { Code = "AREA-M3", Name = "Nha 3" };
+        var row = new FarmingRow { FarmingAreaId = first.Id, Code = "DAY-M1", Name = "Day 1" };
+        var box = new Box { FarmingRowId = row.Id, Code = "M-01" };
+        var oldKiosk = new FarmKiosk { Code = "K-M1", FarmingAreaId = first.Id };
+        var newKiosk = new FarmKiosk { Code = "K-M2", FarmingAreaId = second.Id };
+        var admin = Person(UserRole.SystemAdministrator, "qtht-m");
+        var owner = Person(UserRole.FarmAdministrator, "qtvt-m");
+        first.Administrators.Add(owner);
+        second.Administrators.Add(owner);
+        db.AddRange(first, second, foreign, row, box, oldKiosk, newKiosk, admin, owner);
+        await db.SaveChangesAsync();
+        var platform = Desk(db, admin.Id);
+        var desk = Desk(db, owner.Id);
+        var railId = await platform.RegisterAsync(
+            first.Id, null, "RAY-M", oldKiosk.Id, controllerCode: "RailCam-Move");
+        await desk.SetRowAsync(railId, row.Id);
+        await desk.SetLimitsAsync(railId, 800, 600);
+        await desk.AssignSlotAsync(railId, box.Id, 0, 0);
+
+        await desk.Awaiting(d => d.SetAreaAsync(railId, second.Id)).Should().ThrowAsync<AppException>()
+            .WithMessage("Gỡ hết hộp khỏi ô trước khi chuyển khung sang khu khác.");
+        await desk.RemoveSlotAsync(railId, box.Id);
+        await desk.Awaiting(d => d.SetAreaAsync(railId, foreign.Id)).Should().ThrowAsync<AppException>();
+        await platform.Awaiting(d => d.SetAreaAsync(railId, second.Id)).Should().ThrowAsync<AppException>();
+
+        await desk.HomeAsync(railId);
+        await desk.Awaiting(d => d.SetAreaAsync(railId, second.Id)).Should().ThrowAsync<AppException>()
+            .WithMessage("BR-78");
+        await desk.CancelAsync(railId);
+
+        await desk.SetAreaAsync(railId, second.Id);
+
+        var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
+        rail.FarmingAreaId.Should().Be(second.Id);
+        rail.FarmingRowId.Should().BeNull();
+        rail.KioskId.Should().Be(newKiosk.Id);
+        rail.IsHomed.Should().BeFalse();
+        (await db.Devices.SingleAsync(x => x.Id == rail.ControllerDeviceId)).FarmingAreaId.Should().Be(second.Id);
+    }
+
     private sealed class FixedUser(Guid userId) : ICurrentUserService
     {
         public Guid UserId => userId;
