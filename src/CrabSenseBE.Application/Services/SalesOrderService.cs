@@ -396,7 +396,8 @@ public class SalesOrderService : ISalesOrderService
                     voucherCode,
                     hLine?.LotCode,
                     eligibility,
-                    c.Condition == CrabCondition.Softshell || (hLine?.IsSoftshell ?? false));
+                    c.Condition == CrabCondition.Softshell || (hLine?.IsSoftshell ?? false),
+                    c.Status.ToString());
             })
             .ToList();
         return ApiResponse<IEnumerable<InventoryCrabDto>>.Ok(rows);

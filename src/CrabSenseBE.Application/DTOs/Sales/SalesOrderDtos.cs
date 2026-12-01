@@ -107,4 +107,5 @@ public record InventoryCrabDto(
     string? HarvestSlipCode = null,
     string? LotCode = null,
     string SaleEligibility = "READY",
-    bool IsSoftshell = false);
+    bool IsSoftshell = false,
+    string CrabStatus = "Harvested");

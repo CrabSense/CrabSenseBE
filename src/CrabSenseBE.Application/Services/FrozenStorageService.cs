@@ -502,6 +502,25 @@ public class FrozenStorageService : IFrozenStorageService
         await EnsureLotAreaAsync(lot, ct);
         if (lot.FarmingAreaId is not Guid areaId)
             throw AppException.Conflict("Lô đông chưa xác định khu sở hữu.");
+        if (type == FrozenStorageTransactionType.Outbound)
+        {
+            if (lot.Status != FrozenLotStatus.Available)
+                throw AppException.Conflict("Chỉ lô Available mới được lập phiếu xuất.");
+
+            var requestedWeight = decimal.Round(
+                request.RequestedWeightKg, 3, MidpointRounding.AwayFromZero);
+            var lotWeight = decimal.Round(
+                lot.WeightKg, 3, MidpointRounding.AwayFromZero);
+
+            if (request.RequestedQuantity != lot.Quantity
+                || requestedWeight != lotWeight)
+                throw AppException.Conflict(
+                    "Phiếu xuất phải bao gồm toàn bộ số lượng và trọng lượng hiện có của lô.");
+
+            lot.IsOpenForInbound = false;
+            lot.ConcurrencyVersion++;
+            _uow.FrozenLots.Update(lot);
+        }
 
         var transaction = new FrozenStorageTransaction
         {
@@ -522,141 +541,28 @@ public class FrozenStorageService : IFrozenStorageService
     }
 
     public async Task<ApiResponse<FrozenStorageTransactionDto>>
-ApproveTransactionAsync(
-    Guid id,
-    CancellationToken ct = default)
+        ApproveTransactionAsync(Guid id, CancellationToken ct = default)
     {
         var transaction = await GetTransactionAsync(id, ct);
 
-        if (transaction.Status !=
-            FrozenStorageTransactionStatus.PendingApproval)
-            throw AppException.Conflict(
-                "Chỉ phiếu đang chờ duyệt mới được duyệt.");
+        if (transaction.Status != FrozenStorageTransactionStatus.PendingApproval)
+            throw AppException.Conflict("Chỉ phiếu đang chờ duyệt mới được duyệt.");
 
         if (transaction.CreatedByUserId == _currentUser.UserId)
-            throw AppException.Forbidden(
-                "Người lập phiếu không được tự duyệt.");
+            throw AppException.Forbidden("Người lập phiếu không được tự duyệt.");
 
-        var lot = await _uow.FrozenLots.GetByIdAsync(
-            transaction.FrozenLotId, ct)
+        var lot = await _uow.FrozenLots.GetByIdAsync(transaction.FrozenLotId, ct)
             ?? throw AppException.NotFound("Frozen lot");
 
         await EnsureLotAreaAsync(lot, ct);
 
-        // Giao dịch thường vẫn cần Staff thực hiện riêng sau khi được duyệt.
-        // Chỉ phiếu nhập gắn với Voucher mới được cộng tồn ngay tại bước Manager duyệt.
-        if (transaction.Type != FrozenStorageTransactionType.Inbound
-            || transaction.HarvestVoucherId is not Guid voucherId)
-        {
-            transaction.Status = FrozenStorageTransactionStatus.Approved;
-            transaction.ApprovedByUserId = _currentUser.UserId;
-            transaction.ApprovedAt = DateTime.UtcNow;
-            transaction.ApprovedQuantity = transaction.RequestedQuantity;
-            transaction.ApprovedWeightKg = transaction.RequestedWeightKg;
-            transaction.RejectionReason = null;
-            transaction.ConcurrencyVersion++;
-            _uow.FrozenStorageTransactions.Update(transaction);
-            await SaveInventoryChangesAsync(ct);
+        if (transaction.Type == FrozenStorageTransactionType.Outbound)
+            return await ApproveOutboundTransactionAsync(transaction, lot, ct);
 
-            return ApiResponse<FrozenStorageTransactionDto>.Ok(
-                MapTransaction(transaction), "Đã duyệt phiếu nhập/xuất kho.");
-        }
+        if (transaction.Type == FrozenStorageTransactionType.Inbound)
+            return await ApproveInboundTransactionAsync(transaction, lot, ct);
 
-        var voucher = await _uow.HarvestVouchers.GetByIdAsync(voucherId, ct)
-            ?? throw AppException.Conflict("Không tìm thấy Harvest Voucher của phiếu nhập.");
-        if (voucher.Status != HarvestStatus.Completed
-            || voucher.FarmingAreaId != transaction.FarmingAreaId
-            || lot.FarmingAreaId != transaction.FarmingAreaId)
-            throw AppException.Conflict(
-                "Harvest Voucher và Frozen Lot không còn hợp lệ cho khu của phiếu nhập.");
-
-        var lines = (await _uow.HarvestLines.FindAsync(
-            line => line.HarvestVoucherId == voucherId,
-            ct)).ToList();
-        if (lines.Count == 0)
-            throw AppException.Conflict(
-                "Harvest Voucher không có Harvest Line để nhập kho.");
-
-        var lineIds = lines.Select(line => line.Id).ToHashSet();
-        var pendingItems = (await _uow.FrozenCrabItems.FindAsync(
-            item => item.FrozenLotId == lot.Id
-                    && item.StockState == "PendingInbound"
-                    && lineIds.Contains(item.HarvestLineId),
-            ct)).ToList();
-
-        if (pendingItems.Count != lines.Count)
-            throw AppException.Conflict(
-                "Số barcode PendingInbound không khớp với Harvest Lines.");
-
-        var quantity = pendingItems.Count;
-        var weightKg = decimal.Round(
-            pendingItems.Sum(item => item.WeightGram) / 1000m,
-            3,
-            MidpointRounding.AwayFromZero);
-
-        if (quantity != transaction.RequestedQuantity
-            || weightKg != transaction.RequestedWeightKg)
-            throw AppException.Conflict(
-                "Số lượng hoặc trọng lượng của Voucher đã thay đổi sau khi lập phiếu.");
-
-        if (quantity <= 0 || weightKg <= 0)
-            throw AppException.Conflict(
-                "Số lượng hoặc trọng lượng nhập kho không hợp lệ.");
-
-        var quantityBefore = lot.Quantity;
-        var weightBefore = lot.WeightKg;
-        var quantityAfter = quantityBefore + quantity;
-        var weightAfter = decimal.Round(weightBefore + weightKg, 3);
-
-        var now = DateTime.UtcNow;
-        var adjustment = new FrozenInventoryAdjustment
-        {
-            FrozenLotId = lot.Id,
-            FrozenStorageTransactionId = transaction.Id,
-            FarmingAreaId = transaction.FarmingAreaId,
-            QuantityDelta = quantity,
-            WeightDeltaKg = weightKg,
-            QuantityBefore = quantityBefore,
-            QuantityAfter = quantityAfter,
-            WeightBeforeKg = weightBefore,
-            WeightAfterKg = weightAfter,
-            PerformedByUserId = _currentUser.UserId,
-            Reason = transaction.Notes
-        };
-
-        foreach (var item in pendingItems)
-        {
-            item.StockState = "Available";
-            _uow.FrozenCrabItems.Update(item);
-        }
-
-        lot.Quantity = quantityAfter;
-        lot.WeightKg = weightAfter;
-        lot.Status = FrozenLotStatus.Available;
-        lot.ConcurrencyVersion++;
-
-        transaction.Status = FrozenStorageTransactionStatus.Completed;
-        transaction.ApprovedByUserId = _currentUser.UserId;
-        transaction.ApprovedAt = now;
-        transaction.ApprovedQuantity = quantity;
-        transaction.ApprovedWeightKg = weightKg;
-        transaction.ActualQuantity = quantity;
-        transaction.ActualWeightKg = weightKg;
-        transaction.QuantityVariance = 0;
-        transaction.WeightVarianceKg = 0;
-        transaction.PerformedByUserId = _currentUser.UserId;
-        transaction.PerformedAt = now;
-        transaction.RejectionReason = null;
-        transaction.ConcurrencyVersion++;
-
-        _uow.FrozenLots.Update(lot);
-        _uow.FrozenStorageTransactions.Update(transaction);
-        await _uow.FrozenInventoryAdjustments.AddAsync(adjustment, ct);
-        await SaveInventoryChangesAsync(ct);
-
-        return ApiResponse<FrozenStorageTransactionDto>.Ok(
-            MapTransaction(transaction),
-            "Đã duyệt phiếu nhập và cập nhật tồn kho.");
+        throw AppException.Conflict("Loại giao dịch kho không hợp lệ.");
     }
 
     public async Task<ApiResponse<FrozenStorageTransactionDto>> RejectTransactionAsync(
@@ -672,6 +578,25 @@ ApproveTransactionAsync(
             throw AppException.Conflict("Chỉ phiếu đang chờ duyệt mới được từ chối.");
         if (transaction.CreatedByUserId == _currentUser.UserId)
             throw AppException.Forbidden("Người lập phiếu không được tự từ chối giao dịch kho.");
+        // Mở lại lô cấp đông nếu chưa có lô cấp đông khác đang mở khi từ chối phiếu xuất kho.
+        if (transaction.Type == FrozenStorageTransactionType.Outbound)
+        {
+            var lot = await _uow.FrozenLots.GetByIdAsync(
+                transaction.FrozenLotId, ct)
+                ?? throw AppException.NotFound("Frozen lot");
+
+            if (lot.FarmingAreaId is Guid areaId
+                && !await _uow.FrozenLots.AnyAsync(
+                    other => other.Id != lot.Id
+                        && other.FarmingAreaId == areaId
+                        && other.IsOpenForInbound,
+                    ct))
+            {
+                lot.IsOpenForInbound = true;
+                lot.ConcurrencyVersion++;
+                _uow.FrozenLots.Update(lot);
+            }
+        }
         transaction.Status = FrozenStorageTransactionStatus.Rejected;
         transaction.ApprovedByUserId = _currentUser.UserId;
         transaction.ApprovedAt = DateTime.UtcNow;
@@ -1472,10 +1397,10 @@ ConfirmHarvestVoucherInboundAsync(
             ct)).ToList();
 
         if (pendingItems.Count == 0)
-            throw AppException.Conflict("Không có cua PendingInbound của Voucher này trong Frozen Lot.");
+            throw AppException.Conflict("Không có cua chờ nhập kho của phiếu thu hoạch này.");
 
         if (pendingItems.Count != lines.Count)
-            throw AppException.Conflict("Số barcode PendingInbound không khớp số Harvest Line.");
+            throw AppException.Conflict("Số barcode cua chờ nhập kho không khớp số Harvest Line.");
 
         var quantity = pendingItems.Count;
         var weightKg = decimal.Round(
@@ -1859,5 +1784,162 @@ ConfirmHarvestVoucherInboundAsync(
 
         return "Warning";
     }
+    //Xử lí duyệt xuất kho
+    private async Task<ApiResponse<FrozenStorageTransactionDto>>
+    ApproveOutboundTransactionAsync(
+        FrozenStorageTransaction transaction,
+        FrozenLot lot,
+        CancellationToken ct)
+    {
+        if (lot.Status != FrozenLotStatus.Available)
+            throw AppException.Conflict("Lô không còn ở trạng thái Available.");
 
+        var requestedWeight = decimal.Round(
+            transaction.RequestedWeightKg, 3, MidpointRounding.AwayFromZero);
+        var lotWeight = decimal.Round(
+            lot.WeightKg, 3, MidpointRounding.AwayFromZero);
+
+        if (transaction.RequestedQuantity != lot.Quantity
+            || requestedWeight != lotWeight)
+            throw AppException.Conflict(
+                "Số lượng hoặc trọng lượng của lô đã thay đổi; cần lập lại phiếu xuất.");
+
+        lot.Status = FrozenLotStatus.Reserved;
+        lot.ConcurrencyVersion++;
+        _uow.FrozenLots.Update(lot);
+
+        MarkTransactionApproved(transaction);
+        _uow.FrozenStorageTransactions.Update(transaction);
+
+        await SaveInventoryChangesAsync(ct);
+
+        return ApiResponse<FrozenStorageTransactionDto>.Ok(
+            MapTransaction(transaction),
+            "Đã duyệt phiếu xuất; lô đã được giữ chỗ.");
+    }
+    //Xử lí duyệt nhập kho
+    private async Task<ApiResponse<FrozenStorageTransactionDto>>
+        ApproveInboundTransactionAsync(
+            FrozenStorageTransaction transaction,
+            FrozenLot lot,
+            CancellationToken ct)
+    {
+        // Nhập thường: duyệt trước, Staff cập nhật tồn bằng /execute.
+        if (transaction.HarvestVoucherId is not Guid voucherId)
+        {
+            MarkTransactionApproved(transaction);
+            _uow.FrozenStorageTransactions.Update(transaction);
+            await SaveInventoryChangesAsync(ct);
+
+            return ApiResponse<FrozenStorageTransactionDto>.Ok(
+                MapTransaction(transaction), "Đã duyệt phiếu nhập kho.");
+        }
+
+        // Nhập từ Harvest Voucher: Manager duyệt và cập nhật tồn ngay.
+        var voucher = await _uow.HarvestVouchers.GetByIdAsync(voucherId, ct)
+            ?? throw AppException.Conflict("Không tìm thấy Harvest Voucher của phiếu nhập.");
+
+        if (voucher.Status != HarvestStatus.Completed
+            || voucher.FarmingAreaId != transaction.FarmingAreaId
+            || lot.FarmingAreaId != transaction.FarmingAreaId)
+            throw AppException.Conflict(
+                "Harvest Voucher và Frozen Lot không còn hợp lệ cho khu của phiếu nhập.");
+
+        var lines = (await _uow.HarvestLines.FindAsync(
+            line => line.HarvestVoucherId == voucherId, ct)).ToList();
+
+        if (lines.Count == 0)
+            throw AppException.Conflict("Harvest Voucher không có Harvest Line để nhập kho.");
+
+        var lineIds = lines.Select(line => line.Id).ToHashSet();
+        var pendingItems = (await _uow.FrozenCrabItems.FindAsync(
+            item => item.FrozenLotId == lot.Id
+                && item.StockState == "PendingInbound"
+                && lineIds.Contains(item.HarvestLineId),
+            ct)).ToList();
+
+        if (pendingItems.Count != lines.Count)
+            throw AppException.Conflict(
+                "Số barcode PendingInbound không khớp với Harvest Lines.");
+
+        var quantity = pendingItems.Count;
+        var weightKg = decimal.Round(
+            pendingItems.Sum(item => item.WeightGram) / 1000m,
+            3,
+            MidpointRounding.AwayFromZero);
+
+        if (quantity != transaction.RequestedQuantity
+            || weightKg != transaction.RequestedWeightKg)
+            throw AppException.Conflict(
+                "Số lượng hoặc trọng lượng của Voucher đã thay đổi sau khi lập phiếu.");
+
+        if (quantity <= 0 || weightKg <= 0)
+            throw AppException.Conflict("Số lượng hoặc trọng lượng nhập kho không hợp lệ.");
+
+        var quantityBefore = lot.Quantity;
+        var weightBefore = lot.WeightKg;
+        var quantityAfter = quantityBefore + quantity;
+        var weightAfter = decimal.Round(weightBefore + weightKg, 3);
+        var now = DateTime.UtcNow;
+
+        var adjustment = new FrozenInventoryAdjustment
+        {
+            FrozenLotId = lot.Id,
+            FrozenStorageTransactionId = transaction.Id,
+            FarmingAreaId = transaction.FarmingAreaId,
+            QuantityDelta = quantity,
+            WeightDeltaKg = weightKg,
+            QuantityBefore = quantityBefore,
+            QuantityAfter = quantityAfter,
+            WeightBeforeKg = weightBefore,
+            WeightAfterKg = weightAfter,
+            PerformedByUserId = _currentUser.UserId,
+            Reason = transaction.Notes
+        };
+
+        foreach (var item in pendingItems)
+        {
+            item.StockState = "Available";
+            _uow.FrozenCrabItems.Update(item);
+        }
+
+        lot.Quantity = quantityAfter;
+        lot.WeightKg = weightAfter;
+        lot.Status = FrozenLotStatus.Available;
+        lot.ConcurrencyVersion++;
+
+        transaction.Status = FrozenStorageTransactionStatus.Completed;
+        transaction.ApprovedByUserId = _currentUser.UserId;
+        transaction.ApprovedAt = now;
+        transaction.ApprovedQuantity = quantity;
+        transaction.ApprovedWeightKg = weightKg;
+        transaction.ActualQuantity = quantity;
+        transaction.ActualWeightKg = weightKg;
+        transaction.QuantityVariance = 0;
+        transaction.WeightVarianceKg = 0;
+        transaction.PerformedByUserId = _currentUser.UserId;
+        transaction.PerformedAt = now;
+        transaction.RejectionReason = null;
+        transaction.ConcurrencyVersion++;
+
+        _uow.FrozenLots.Update(lot);
+        _uow.FrozenStorageTransactions.Update(transaction);
+        await _uow.FrozenInventoryAdjustments.AddAsync(adjustment, ct);
+        await SaveInventoryChangesAsync(ct);
+
+        return ApiResponse<FrozenStorageTransactionDto>.Ok(
+            MapTransaction(transaction),
+            "Đã duyệt phiếu nhập và cập nhật tồn kho.");
+    }
+    // Cập nhật trạng thái phiếu nhập/xuất kho sang Approved, ghi nhận người duyệt và thời điểm duyệt.
+    private void MarkTransactionApproved(FrozenStorageTransaction transaction)
+    {
+        transaction.Status = FrozenStorageTransactionStatus.Approved;
+        transaction.ApprovedByUserId = _currentUser.UserId;
+        transaction.ApprovedAt = DateTime.UtcNow;
+        transaction.ApprovedQuantity = transaction.RequestedQuantity;
+        transaction.ApprovedWeightKg = transaction.RequestedWeightKg;
+        transaction.RejectionReason = null;
+        transaction.ConcurrencyVersion++;
+    }
 }
