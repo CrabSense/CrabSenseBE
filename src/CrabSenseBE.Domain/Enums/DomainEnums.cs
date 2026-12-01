@@ -348,5 +348,6 @@ public enum HarvestReviewStatus
 public enum HarvestAssignmentOutcome
 {
     Harvested,
-    ContinueRaising
+    ContinueRaising,
+    Died
 }
