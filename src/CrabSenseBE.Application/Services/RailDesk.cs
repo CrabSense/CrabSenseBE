@@ -41,7 +41,9 @@ public sealed record RailStatus(
     bool MotorsReleased,
     // 2026-11-30 23:39 (+07): false là quản trị hệ thống đang tạm khóa khung này.
     bool Enabled,
-    string? ErrorReason = null);
+    string? ErrorReason = null,
+    // 2026-12-01 22:00 (+07): bốn góc controller đang giữ; null khi mất kết nối hoặc controller chưa báo.
+    string? Corners = null);
 
 // 2026-11-30 23:39 (+07): quản trị hệ thống chỉ thấy khung nào của khu nào, nối với thiết bị gì, đang cho dùng và còn kết nối
 // không. Không có vị trí, hộp, cua, lịch hay ảnh.
@@ -194,6 +196,10 @@ public sealed class RailDesk
     private static readonly TimeSpan ReleaseTtl = TimeSpan.FromSeconds(30);
     private const int DefaultRunTake = 200;
     private const int MaxRunTake = 500;
+    // 2026-12-01 19:10 (+07): dạng giờ mở trong khóa lượt mở tay.
+    private const string ManualFormat = "yyyyMMddHHmmss";
+    private static readonly System.Globalization.CultureInfo CultureInfo =
+        System.Globalization.CultureInfo.InvariantCulture;
 
     public const string LockedMessage = "Quản trị hệ thống đang tạm khóa khung ray này.";
 
@@ -764,6 +770,18 @@ public sealed class RailDesk
             .ToList();
     }
 
+    // 2026-12-01 22:00 (+07): ghi bốn góc: chỉ quản trị viên trại của khu, khung đang cho dùng và còn kết nối.
+    public async Task RequireCornerWriteAsync(Guid railId, CancellationToken ct = default)
+    {
+        var rail = await LoadRailAsync(railId, ct);
+        await _areas.EnsureAsync(rail.FarmingAreaId, manage: true, ct);
+        if (!rail.IsEnabled)
+            throw AppException.Conflict(LockedMessage);
+        var seen = (await _uow.Devices.GetByIdAsync(rail.ControllerDeviceId, ct))?.LastSeenAt;
+        if (seen is not DateTime last || last <= DateTime.UtcNow.AddSeconds(-OnlineSeconds))
+            throw AppException.Conflict("Controller đang mất kết nối.");
+    }
+
     /// <summary>Khung ray mà mạch này điều khiển (dùng cho hình xem trực tiếp).</summary>
     public async Task<Guid> RailOfDeviceAsync(string deviceCode, CancellationToken ct = default)
         => (await ControllerAsync(deviceCode, ct)).Rail.Id;
@@ -818,6 +836,18 @@ public sealed class RailDesk
     public Task ResumeAsync(Guid railId, CancellationToken ct = default)
         => ChangeAsync(railId, manage: true,
             (rig, role) => rig.ResumeSchedule(role), ct);
+
+    // 2026-12-01 19:10 (+07): mở một lượt chụp theo lịch ngay, vòng quét 5 giây cho khung chạy.
+    public Task RunScheduleNowAsync(Guid railId, CancellationToken ct = default)
+        => RunScheduleNowAsync(railId, DateTime.UtcNow, ct);
+
+    public Task RunScheduleNowAsync(Guid railId, DateTime now, CancellationToken ct = default)
+        => ChangeAsync(railId, manage: true,
+            (rig, role) => rig.RunScheduleNow(role, ToLocal(now).ToString(ManualFormat, CultureInfo)), ct);
+
+    public Task StopScheduleAsync(Guid railId, CancellationToken ct = default)
+        => ChangeAsync(railId, manage: true,
+            (rig, role) => rig.StopSchedule(role), ct);
 
     public Task JogAsync(Guid railId, string axis, decimal distance, CancellationToken ct = default)
     {
@@ -1714,6 +1744,13 @@ public sealed class RailDesk
         // 2026-11-30 00:55 (+07): lưu cả khi chỉ có yêu cầu chụp hết hạn mà không có việc mới.
         dirty |= rig.ExpireWaiting(now);
         var cluster = OpenCluster(schedules, now);
+        // 2026-12-01 19:10 (+07): lượt mở tay sống tới hết giờ của nó, không phụ thuộc bảng giờ.
+        if (rig.RoundKey.StartsWith(RailRig.ManualRound) && TryParseKey(rig.RoundKey, out var manualOpen)
+            && ToLocal(now) < manualOpen.AddMinutes(rig.RoundMinutes))
+            cluster = new ScheduleCluster(manualOpen, manualOpen.AddMinutes(rig.RoundMinutes), rig.RoundKey);
+        // Lượt đã bấm "Dừng lịch" thì không mở lại.
+        if (cluster != null && rig.RoundKey == RailRig.StoppedRound + cluster.Key)
+            cluster = null;
         // 2026-11-29 19:25 (+07): chỉ ghi hụt khi cửa sổ đang theo đã hết giờ thật. Trước đây sửa lịch
         // giữa chừng làm khóa đổi và ghi hụt sớm. Khóa rỗng hoặc đã gap: thì không có gì để đóng.
         if (TryParseKey(rig.RoundKey, out var openLocal))
@@ -1853,6 +1890,10 @@ public sealed class RailDesk
     private static bool TryParseKey(string key, out DateTime openLocal)
     {
         openLocal = default;
+        // 2026-12-01 19:10 (+07): khóa của lượt mở tay là "now:yyyyMMddHHmmss".
+        if (key.StartsWith(RailRig.ManualRound))
+            return DateTime.TryParseExact(key[RailRig.ManualRound.Length..], ManualFormat, CultureInfo,
+                System.Globalization.DateTimeStyles.None, out openLocal);
         var bar = key.IndexOf(':');
         if (bar < 0 || !int.TryParse(key[(bar + 1)..], out var minute))
             return false;

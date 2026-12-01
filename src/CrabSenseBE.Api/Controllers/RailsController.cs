@@ -141,8 +141,26 @@ public sealed class RailsController : ControllerBase
 
     [HttpGet("{id:guid}/status")]
     [Authorize(Roles = FarmReaders)]
-    public async Task<IActionResult> Status(Guid id, CancellationToken ct)
-        => Ok(ApiResponse<RailStatus>.Ok(await _desk.StatusAsync(id, ct)));
+    public async Task<IActionResult> Status(Guid id, [FromServices] RailCornerStore corners, CancellationToken ct)
+    {
+        var status = await _desk.StatusAsync(id, ct);
+        // 2026-12-01 22:00 (+07): kèm bốn góc controller đang giữ.
+        return Ok(ApiResponse<RailStatus>.Ok(status with { Corners = status.Online ? corners.Current(id) : null }));
+    }
+
+    // 2026-12-01 22:00 (+07): ghi bốn góc xuống controller (kiosk lấy ở lần hỏi việc kế tiếp).
+    [HttpPut("{id:guid}/corners")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> Corners(
+        Guid id, [FromBody] CornersBody body, [FromServices] RailCornerStore corners, CancellationToken ct)
+    {
+        await _desk.RequireCornerWriteAsync(id, ct);
+        if (!RailCornerStore.IsValid(body.Corners))
+            return BadRequest(ApiResponse.Fail("Tọa độ 4 góc không đúng dạng."));
+        if (!corners.Write(id, body.Corners))
+            return Conflict(ApiResponse.Fail("Controller chưa báo 4 góc. Nạp lại controller và chạy lại Kiosk."));
+        return Ok(ApiResponse.Ok());
+    }
 
     [HttpPut("{id:guid}/calibration")]
     [Authorize(Roles = AppRoles.FarmManage)]
@@ -255,6 +273,23 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Resume(Guid id, CancellationToken ct)
     {
         await _desk.ResumeAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    // 2026-12-01 19:10 (+07): chạy lịch ngay và dừng lịch đang chạy.
+    [HttpPost("{id:guid}/schedule/run-now")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> RunScheduleNow(Guid id, CancellationToken ct)
+    {
+        await _desk.RunScheduleNowAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/schedule/stop")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> StopSchedule(Guid id, CancellationToken ct)
+    {
+        await _desk.StopScheduleAsync(id, ct);
         return Ok(ApiResponse.Ok());
     }
 
@@ -376,12 +411,17 @@ public sealed class RailsController : ControllerBase
     [HttpGet("jobs")]
     [AllowAnonymous]
     public async Task<IActionResult> Job(
-        [FromQuery] string deviceCode, [FromServices] RailPreviewStore preview, CancellationToken ct)
+        [FromQuery] string deviceCode, [FromServices] RailPreviewStore preview,
+        [FromQuery] string? corners, [FromServices] RailCornerStore cornerStore, CancellationToken ct)
     {
         var denied = EdgeKeyGuard.Check(Request, _configuration);
         if (denied is not null)
             return denied;
         var job = await _desk.JobForDeviceAsync(deviceCode, ct);
+        // 2026-12-01 22:00 (+07): nhận bốn góc controller đang giữ và trả góc mới ghi trên web.
+        if (corners is not null
+            && cornerStore.Exchange(await _desk.RailOfDeviceAsync(deviceCode, ct), corners) is { } write)
+            Response.Headers[RailCornerStore.Header] = write;
         // 2026-11-30 23:00 (+07): có người đang xem camera của khung này thì nhắc kiosk gửi hình.
         if (preview.AnyWanted && preview.Wanted(await _desk.RailOfDeviceAsync(deviceCode, ct)))
             Response.Headers[RailPreviewStore.WantedHeader] = "1";
@@ -616,6 +656,7 @@ public sealed record RailRowBody(Guid? FarmingRowId);
 public sealed record CalibrationBody(decimal MaxX, decimal MaxZ);
 public sealed record SlotBody(Guid BoxId, int Tier, int Column);
 public sealed record StopBody(decimal X, decimal Z);
+public sealed record CornersBody(string Corners);
 public sealed record CaptureBody(Guid BoxId, Guid? MediaAssetId);
 public sealed record PauseBody(bool Paused, string? Reason);
 public sealed record LayoutBody(int Tiers, int Columns);

@@ -1,3 +1,4 @@
+using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
@@ -115,6 +116,82 @@ public class RailRoundTests
         await desk.MarkHomedAsync(rig.RailId);
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 4));
         (await rig.Db.CameraRails.SingleAsync()).CurrentBoxId.Should().Be(rig.Boxes[0]);
+    }
+
+    // 2026-12-01 19:10 (+07): chạy lịch ngay và dừng lịch.
+    [Fact]
+    public async Task Run_now_visits_every_box_without_a_timetable_then_ends()
+    {
+        var rig = await Ready("now", boxes: 2);
+        await PlaceHome(rig, At(2026, 11, 28, 7, 0));
+        var desk = Desk(rig, rig.AdminId);
+        await desk.RunScheduleNowAsync(rig.RailId, At(2026, 11, 28, 10, 0));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 10, 1));
+        (await rig.Db.CameraRails.SingleAsync()).CurrentBoxId.Should().Be(rig.Boxes[0]);
+        (await rig.Db.CameraRails.SingleAsync()).CurrentKind.Should().Be("scheduled");
+        await desk.MarkStoppedAsync(rig.RailId);
+        await desk.AcceptImageAsync(rig.RailId, rig.Boxes[0]);
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 10, 2));
+        (await rig.Db.CameraRails.SingleAsync()).CurrentBoxId.Should().Be(rig.Boxes[1]);
+        await desk.MarkStoppedAsync(rig.RailId);
+        await desk.AcceptImageAsync(rig.RailId, rig.Boxes[1]);
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 10, 3));
+        (await rig.Db.CameraRails.SingleAsync()).CurrentKind.Should().BeNull();
+
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 10, 16));
+        (await rig.Db.CameraRails.SingleAsync()).ScheduleRound.Should().StartWith("gap:now:");
+        (await rig.Db.RailCaptureRuns.CountAsync(x => x.Phase == "gap")).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Stop_schedule_ends_the_round_and_resume_does_not_reopen_it()
+    {
+        var rig = await Ready("halt", boxes: 2);
+        await PlaceHome(rig, At(2026, 11, 28, 7, 0));
+        var desk = Desk(rig, rig.AdminId);
+        await desk.AddScheduleAsync(rig.RailId, 8 * 60, "1111111");
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
+        await desk.StopScheduleAsync(rig.RailId);
+
+        var stopped = await rig.Db.CameraRails.SingleAsync();
+        stopped.SchedulePaused.Should().BeTrue();
+        stopped.CurrentKind.Should().BeNull();
+        stopped.ScheduleRound.Should().Be("stopped:2026-11-28:480");
+        (await rig.Db.RailCaptureRuns.SingleAsync()).Phase.Should().Be("cleared");
+
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 1));
+        await desk.ResumeAsync(rig.RailId);
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 2));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
+        (await rig.Db.CameraRails.SingleAsync()).CurrentKind.Should().BeNull();
+        (await rig.Db.RailCaptureRuns.CountAsync()).Should().Be(1);
+
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 29, 8, 0));
+        (await rig.Db.CameraRails.SingleAsync()).CurrentBoxId.Should().Be(rig.Boxes[0]);
+    }
+
+    [Fact]
+    public async Task Run_now_works_again_after_stop_and_resume_and_is_refused_while_paused_or_busy()
+    {
+        var rig = await Ready("again");
+        await PlaceHome(rig, At(2026, 11, 28, 7, 0));
+        var desk = Desk(rig, rig.AdminId);
+        await desk.RunScheduleNowAsync(rig.RailId, At(2026, 11, 28, 10, 0));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 10, 0));
+        await ((Func<Task>)(() => desk.RunScheduleNowAsync(rig.RailId, At(2026, 11, 28, 10, 1))))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-78");
+
+        await desk.StopScheduleAsync(rig.RailId);
+        await ((Func<Task>)(() => desk.RunScheduleNowAsync(rig.RailId, At(2026, 11, 28, 10, 2))))
+            .Should().ThrowAsync<AppException>().WithMessage(RailRig.PausedMessage);
+
+        await desk.ResumeAsync(rig.RailId);
+        await desk.RunScheduleNowAsync(rig.RailId, At(2026, 11, 28, 10, 3));
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 10, 3));
+        (await rig.Db.CameraRails.SingleAsync()).CurrentBoxId.Should().Be(rig.Boxes[0]);
+
+        await ((Func<Task>)(() => Desk(rig, rig.ManagerId).StopScheduleAsync(rig.RailId)))
+            .Should().ThrowAsync<AppException>();
     }
 
     [Fact]

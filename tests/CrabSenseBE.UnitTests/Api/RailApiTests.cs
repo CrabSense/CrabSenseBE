@@ -31,6 +31,7 @@ public sealed class RailApiTests
             services.AddScoped(_ => new AppDbContext(options));
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             services.AddScoped<RailDesk>();
+            services.AddSingleton<RailCornerStore>();
             services.AddSingleton<RailPreviewStore>();
             services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
             services.AddLogging();
@@ -118,6 +119,7 @@ public sealed class RailApiTests
             services.AddScoped(_ => new AppDbContext(options));
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             services.AddScoped<RailDesk>();
+            services.AddSingleton<RailCornerStore>();
             services.AddSingleton<RailPreviewStore>();
             services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
             services.AddSingleton(store);
@@ -213,6 +215,7 @@ public sealed class RailApiTests
             services.AddScoped(_ => new AppDbContext(options));
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             services.AddScoped<RailDesk>();
+            services.AddSingleton<RailCornerStore>();
             services.AddSingleton<RailPreviewStore>();
             services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
             services.AddSingleton<IMediaStorageService>(storage);
@@ -468,6 +471,7 @@ public sealed class RailApiTests
             services.AddScoped(_ => new AppDbContext(options));
             services.AddScoped<IUnitOfWork, UnitOfWork>();
             services.AddScoped<RailDesk>();
+            services.AddSingleton<RailCornerStore>();
             services.AddSingleton<RailPreviewStore>();
             services.AddScoped<RailImageReconciler>();
             services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
@@ -477,6 +481,37 @@ public sealed class RailApiTests
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["EdgeSync:ApiKey"] = EdgeKey })
                 .Build());
         });
+
+    // 2026-12-01 22:00 (+07): bốn góc đi từ controller lên web và từ web xuống controller.
+    [Fact]
+    public async Task Corners_travel_between_the_web_and_the_controller()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        await using var api = Api(options, new MemoryStorage());
+        var owner = nameof(UserRole.FarmAdministrator);
+        var jobsPath = "/api/rails/jobs?deviceCode=" + seed.DeviceCode + "&corners=";
+        const string wanted = "0,0;0,450;;";
+        Task<HttpResponseMessage> Write(string role, Guid user, string corners) => api.SendAsync(
+            role, user, HttpMethod.Put, $"/api/rails/{seed.RailId}/corners", JsonContent.Create(new { corners }));
+
+        api.Client.DefaultRequestHeaders.Add("X-Edge-Key", EdgeKey);
+        var first = await api.SendAsync(null, null, HttpMethod.Get, jobsPath + Uri.EscapeDataString(";;;"));
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.False(first.Headers.Contains(RailCornerStore.Header));
+
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await Write(nameof(UserRole.FarmManager), seed.ManagerId, wanted)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Write(owner, seed.FarmAdminId, "abc")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Write(owner, seed.FarmAdminId, wanted)).StatusCode);
+
+        var next = await api.SendAsync(null, null, HttpMethod.Get, jobsPath + Uri.EscapeDataString(";;;"));
+        Assert.Equal(wanted, next.Headers.GetValues(RailCornerStore.Header).Single());
+        var status = await DataAsync(await api.SendAsync(
+            owner, seed.FarmAdminId, HttpMethod.Get, $"/api/rails/{seed.RailId}/status"));
+        Assert.Equal(wanted, status.GetProperty("corners").GetString());
+    }
 
     private static async Task<Guid> OpenStoppedRunAsync(
         PermissionApiFactory api, DbContextOptions<AppDbContext> options, Seed seed)

@@ -115,10 +115,22 @@ public class RailCaptureBusinessTests
     }
 
     [Fact]
-    public void Recalibration_MarksStopsAndPausesSchedule()
+    // 2026-12-01 20:01 (+07): vùng mới còn chứa điểm dừng thì giữ nguyên hộp và lịch.
+    public void Recalibration_KeepsStopsStillInsideTheZone()
     {
         var rig = HomedRig();
         rig.SetLimits(RailRole.FarmAdmin, 900, 700).Code.Should().Be("BR-76");
+        rig.SetLimits(RailRole.FarmAdmin, 120, 200).Ok.Should().BeTrue();
+        rig.SchedulePaused.Should().BeFalse();
+        rig.Slots.Should().OnlyContain(s => s.StopStatus == "valid");
+        rig.ScheduledBoxes().Should().ContainSingle();
+    }
+
+    [Fact]
+    public void Recalibration_MarksStopsOutsideTheZoneAndPausesSchedule()
+    {
+        var rig = HomedRig();
+        rig.SetLimits(RailRole.FarmAdmin, 100, 700).Code.Should().Be("BR-76");
         rig.SchedulePaused.Should().BeTrue();
         rig.Slots.Should().OnlyContain(s => s.StopStatus == "needs_check");
         rig.ScheduledBoxes().Should().BeEmpty();
@@ -414,4 +426,42 @@ public class RailCaptureBrTests
         rig.ResumeSchedule(RailRole.FarmAdmin);
         return rig;
     }
+}
+
+// 2026-12-01 22:00 (+07): máy chủ chuyển hộ bốn góc giữa web và controller.
+public class RailCornerStoreTests
+{
+    [Fact]
+    public void NewCornersReachTheKioskOnceAndExpire()
+    {
+        var now = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        var store = new RailCornerStore(() => now);
+        var rail = Guid.NewGuid();
+
+        store.Write(rail, "0,0;;;").Should().BeFalse();
+        store.Exchange(rail, ";;;").Should().BeNull();
+        store.Write(rail, "0,0;;;").Should().BeTrue();
+        store.Current(rail).Should().Be("0,0;;;");
+        store.Exchange(rail, ";;;").Should().Be("0,0;;;");
+        store.Exchange(rail, "0,0;;;").Should().BeNull();
+
+        // controller khởi động lại: góc mất, không được đẩy lại góc cũ
+        store.Exchange(rail, ";;;").Should().BeNull();
+        store.Current(rail).Should().Be(";;;");
+
+        store.Write(rail, "1,1;;;");
+        now += RailCornerStore.PendingFor;
+        store.Exchange(rail, ";;;").Should().BeNull();
+        store.Current(rail).Should().Be(";;;");
+    }
+
+    [Theory]
+    [InlineData(";;;", true)]
+    [InlineData("0,0;0,450;630.5,450;-1,0", true)]
+    [InlineData("0,0", false)]
+    [InlineData("a,b;;;", false)]
+    [InlineData(";;;\n", false)]
+    [InlineData("0,0;;;;", false)]
+    public void OnlyFourPointsAreAccepted(string text, bool valid)
+        => RailCornerStore.IsValid(text).Should().Be(valid);
 }

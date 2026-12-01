@@ -274,9 +274,16 @@ public sealed class RailRig
 
         MaxX = maxX;
         MaxZ = maxZ;
-        SchedulePaused = true;
+        // 2026-12-01 20:01 (+07): chỉ hộp có điểm dừng nằm ngoài vùng mới phải kiểm lại, và khi đó mới dừng lịch.
+        // Trước đây áp dụng vùng (kể cả không đổi số) là mọi hộp thành cần kiểm tra, không chạy lịch được.
         foreach (var slot in Slots)
-            slot.StopStatus = "needs_check";
+        {
+            if (slot.StopX is decimal x && slot.StopZ is decimal z && !InsideSoftLimit(new RailPoint(x, z)))
+            {
+                slot.StopStatus = "needs_check";
+                SchedulePaused = true;
+            }
+        }
         return new RailDecision(true, "BR-76");
     }
 
@@ -445,6 +452,45 @@ public sealed class RailRig
             return new RailDecision(false, "BR-73");
         SchedulePaused = false;
         return new RailDecision(true, "BR-76");
+    }
+
+    // 2026-12-01 19:10 (+07): "Chạy lịch ngay" và "Dừng lịch". Lượt mở tay có khóa "now:giờ mở"; lượt bị dừng
+    // được đánh dấu "stopped:" để cho lịch chạy lại cũng không mở lại lượt đó.
+    public const string ManualRound = "now:";
+    public const string StoppedRound = "stopped:";
+    public const string PausedMessage = "Lịch đang dừng. Bấm \"Cho lịch chạy lại\" trước.";
+    public const string NoScheduledBoxMessage = "Chưa có hộp nào được chụp theo lịch (hộp phải đang bật và có điểm dừng hợp lệ).";
+
+    public RailDecision RunScheduleNow(RailRole role, string openedAt)
+    {
+        if (role != RailRole.FarmAdmin)
+            return new RailDecision(false, "BR-73");
+        if (MotorsReleased)
+            return new RailDecision(false, ReleasedMessage);
+        if (SchedulePaused)
+            return new RailDecision(false, PausedMessage);
+        if (Current != null)
+            return new RailDecision(false, "BR-78");
+        if (!IsHomed || InError)
+            return new RailDecision(false, "BR-74");
+        if (ScheduledBoxes().Count == 0)
+            return new RailDecision(false, NoScheduledBoxMessage);
+        RememberWindow(ManualRound + openedAt);
+        RoundLast = null;
+        return new RailDecision(true, "BR-79");
+    }
+
+    /// <summary>Tạm dừng lịch, bỏ lượt đang mở và hộp đang chụp theo lịch. Việc khác giữ nguyên.</summary>
+    public RailDecision StopSchedule(RailRole role)
+    {
+        if (role != RailRole.FarmAdmin)
+            return new RailDecision(false, "BR-73");
+        SchedulePaused = true;
+        if (RoundKey.Length > 0 && !RoundKey.StartsWith("gap:") && !RoundKey.StartsWith(StoppedRound))
+            RoundKey = StoppedRound + RoundKey;
+        if (Current?.Kind == "scheduled")
+            Current = null;
+        return new RailDecision(true, "BR-79");
     }
 
     public RailDecision PauseBox(RailRole role, Guid boxId, bool paused, string? reason)

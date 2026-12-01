@@ -35,6 +35,8 @@ public static class DependencyInjection
         services.AddScoped<RailDesk>();
         // 2026-11-30 23:00 (+07): hình xem trực tiếp từ camera khung ray, giữ trong bộ nhớ.
         services.AddSingleton<RailPreviewStore>();
+        // 2026-12-01 22:00 (+07): chuyển hộ bốn góc vùng chạy giữa web và controller.
+        services.AddSingleton<RailCornerStore>();
         services.AddScoped<RailImageReconciler>();
         services.AddScoped<IKioskProvisioningService, KioskProvisioningService>();
         services.AddScoped<IRasFlowService, RasFlowService>();

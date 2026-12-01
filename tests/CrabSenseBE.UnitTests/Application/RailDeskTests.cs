@@ -50,7 +50,8 @@ public class RailDeskTests
         await Desk(db, manager.Id).RequestCaptureAsync(railId, box.Id);
 
         var status = await Desk(db, manager.Id).StatusAsync(railId);
-        status.SchedulePaused.Should().BeTrue();
+        // 2026-12-01 20:03 (+07): áp dụng vùng khi chưa có điểm nào ngoài vùng thì không dừng lịch.
+        status.SchedulePaused.Should().BeFalse();
         status.MaxX.Should().Be(800);
         status.Waiting.Should().Be(1);
         (await db.RailBoxSlots.SingleAsync()).StopStatus.Should().Be("valid");
