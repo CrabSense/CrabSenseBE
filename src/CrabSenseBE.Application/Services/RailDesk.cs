@@ -100,7 +100,8 @@ public sealed record RailUploadTicket(
     Guid DeviceId,
     Guid? CrabId,
     Guid? ExistingMediaId,
-    Guid? StoredMediaId = null);
+    Guid? StoredMediaId = null,
+    string? DriveFolder = null);
 
 public sealed record RailRunFilter(
     Guid? BoxId = null,
@@ -1203,9 +1204,19 @@ public sealed class RailDesk
             if (saved != null && !await _uow.RailCaptureRuns.AnyAsync(x => x.MediaAssetId == saved.Id, ct))
                 stored = saved.Id;
         }
+        var box = await _uow.Boxes.GetByIdAsync(boxId, ct);
+        var row = box?.FarmingRowId is Guid rid ? await _uow.FarmingRows.GetByIdAsync(rid, ct) : null;
+        var area = await _uow.FarmingAreas.GetByIdAsync(rail.FarmingAreaId, ct);
+        var folder = MediaStorageLayout.RailCapture(
+            MediaFolderPath.Leaf(rail.FarmingAreaId, area?.Code),
+            MediaFolderPath.Leaf(row?.Id, row?.Code),
+            MediaFolderPath.Leaf(boxId, box?.Code),
+            MediaFolderPath.Leaf(rail.Id, rail.Code),
+            run.Id,
+            DateTime.UtcNow);
         return new RailUploadTicket(
             rail.Id, run.Id, rail.CameraDeviceId ?? rail.ControllerDeviceId,
-            crabs.Count == 1 ? crabs[0].Id : null, run.MediaAssetId, stored);
+            crabs.Count == 1 ? crabs[0].Id : null, run.MediaAssetId, stored, DriveFolder: folder);
     }
 
     /// <summary>Ghi chú trên bản ghi ảnh để biết ảnh thuộc lượt chụp nào.</summary>

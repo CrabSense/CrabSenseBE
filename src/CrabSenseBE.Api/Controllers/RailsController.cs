@@ -473,7 +473,10 @@ public sealed class RailsController : ControllerBase
             contentType,
             new MediaUploadMeta(
                 "image", form.BoxId, ticket.CrabId, ticket.DeviceId, null, null,
-                RailDesk.RunMark(ticket.RunId), false),
+                RailDesk.RunMark(ticket.RunId), false)
+            {
+                ServerFolder = ticket.DriveFolder
+            },
             null,
             ct);
         var mediaId = saved.Data!.Id;

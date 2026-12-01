@@ -269,6 +269,9 @@ public sealed class RailApiTests
         Assert.Equal(mediaId, run.MediaAssetId);
         var media = await check.MediaAssets.SingleAsync(x => x.Id == mediaId);
         Assert.Equal(seed.BoxId, media.BoxId);
+        var stored = Assert.Single(storage.Files.Keys);
+        Assert.Contains("02_NuoiCua/AREA-H/DAY-H/H-01/", stored, StringComparison.Ordinal);
+        Assert.Contains($"/KhungRay/RAY-H/{runId:N}/", stored, StringComparison.Ordinal);
         var job = await check.AiInferenceJobs.SingleAsync();
         Assert.Equal(mediaId, job.MediaId);
         Assert.Equal(media.DeviceId, job.DeviceId);
