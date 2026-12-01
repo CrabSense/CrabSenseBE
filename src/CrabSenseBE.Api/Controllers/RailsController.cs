@@ -83,7 +83,8 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Register([FromBody] RegisterRailBody body, CancellationToken ct)
     {
         var id = await _desk.RegisterAsync(
-            body.FarmingAreaId, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct);
+            body.FarmingAreaId, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct,
+            body.ControllerCode);
         return Ok(ApiResponse<Guid>.Ok(id));
     }
 
@@ -93,7 +94,7 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Update(Guid id, [FromBody] RailEditBody body, CancellationToken ct)
     {
         await _desk.UpdateRailAsync(
-            id, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct);
+            id, body.ControllerDeviceId, body.Code, body.KioskId, body.CameraDeviceId, ct, body.ControllerCode);
         return Ok(ApiResponse.Ok());
     }
 
@@ -567,11 +568,12 @@ internal sealed class RailPictureStore(IMediaStorageService inner) : IMediaStora
         => inner.DeleteAsync(storageKey, ct);
 }
 
+// 2026-12-01 10:25 (+07): gửi ControllerCode (mã bộ mạch) là đủ; ControllerDeviceId giữ cho bên gọi cũ.
 public sealed record RegisterRailBody(
-    Guid FarmingAreaId, Guid ControllerDeviceId, string Code, Guid? KioskId = null,
-    Guid? CameraDeviceId = null);
+    Guid FarmingAreaId, Guid? ControllerDeviceId, string Code, Guid? KioskId = null,
+    Guid? CameraDeviceId = null, string? ControllerCode = null);
 public sealed record RailEditBody(
-    Guid ControllerDeviceId, string Code, Guid? KioskId, Guid? CameraDeviceId);
+    Guid? ControllerDeviceId, string Code, Guid? KioskId, Guid? CameraDeviceId, string? ControllerCode = null);
 public sealed record RailRowBody(Guid? FarmingRowId);
 public sealed record CalibrationBody(decimal MaxX, decimal MaxZ);
 public sealed record SlotBody(Guid BoxId, int Tier, int Column);

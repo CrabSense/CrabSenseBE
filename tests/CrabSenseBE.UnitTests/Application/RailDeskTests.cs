@@ -249,6 +249,48 @@ public class RailDeskTests
         IsActive = true
     };
 
+    // 2026-12-01 10:25 (+07): đăng ký chỉ bằng mã bộ mạch; một mạch gồm cả camera và TMC2209.
+    [Fact]
+    public async Task Registering_with_a_board_code_creates_or_reuses_the_device()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-A05", Name = "Nha 5" };
+        var other = new FarmingArea { Code = "AREA-A06", Name = "Nha 6" };
+        var spare = new Device { DeviceCode = "RailCam-Spare", DeviceType = "esp32" };
+        var elsewhere = new Device { DeviceCode = "RailCam-Other", FarmingAreaId = other.Id, DeviceType = "esp32" };
+        var admin = Person(UserRole.SystemAdministrator, "qtht5");
+        db.AddRange(area, other, spare, elsewhere, admin);
+        await db.SaveChangesAsync();
+        var desk = Desk(db, admin.Id);
+
+        var first = await desk.RegisterAsync(area.Id, null, "RAY-A", controllerCode: " RailCam-New ");
+        var created = await db.Devices.SingleAsync(x => x.DeviceCode == "RailCam-New");
+        created.FarmingAreaId.Should().Be(area.Id);
+        (await db.CameraRails.SingleAsync(x => x.Id == first)).ControllerDeviceId.Should().Be(created.Id);
+
+        // Mã đã có mà chưa thuộc khu nào thì dùng lại và nhận khu này, không phân biệt hoa thường.
+        var second = await desk.RegisterAsync(area.Id, null, "RAY-B", controllerCode: "railcam-spare");
+        (await db.CameraRails.SingleAsync(x => x.Id == second)).ControllerDeviceId.Should().Be(spare.Id);
+        (await db.Devices.SingleAsync(x => x.Id == spare.Id)).FarmingAreaId.Should().Be(area.Id);
+        (await db.Devices.CountAsync()).Should().Be(3);
+
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C", controllerCode: "RailCam-Other"))
+            .Should().ThrowAsync<AppException>().WithMessage("Bộ điều khiển không thuộc khu này.");
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C", controllerCode: "RailCam-New"))
+            .Should().ThrowAsync<AppException>().WithMessage("Bộ điều khiển đã gắn khung ray khác.");
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C", controllerCode: "Mạch số 1"))
+            .Should().ThrowAsync<AppException>();
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C"))
+            .Should().ThrowAsync<AppException>().WithMessage("Nhập mã bộ mạch.");
+        (await db.CameraRails.CountAsync()).Should().Be(2);
+
+        // Đổi sang mạch khác khi sửa khung: mạch mới được tạo.
+        await desk.UpdateRailAsync(first, null, "RAY-A", null, null, controllerCode: "RailCam-Swap");
+        var swapped = await db.Devices.SingleAsync(x => x.DeviceCode == "RailCam-Swap");
+        (await db.CameraRails.SingleAsync(x => x.Id == first)).ControllerDeviceId.Should().Be(swapped.Id);
+    }
+
     private sealed class FixedUser(Guid userId) : ICurrentUserService
     {
         public Guid UserId => userId;

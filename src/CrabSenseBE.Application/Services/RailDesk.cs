@@ -192,24 +192,27 @@ public sealed class RailDesk
         _areas = new FarmAreaScope(uow, currentUser);
     }
 
+    // 2026-12-01 10:25 (+07): một bộ mạch gồm cả camera và TMC2209. Chỉ cần gõ mã bộ mạch, chưa có thiết bị thì tự tạo.
     public async Task<Guid> RegisterAsync(
         Guid areaId,
-        Guid controllerId,
+        Guid? controllerId,
         string code,
         Guid? kioskId = null,
         Guid? cameraId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? controllerCode = null)
     {
         var actor = await RequirePlatformAsync(ct);
         code = code.Trim();
         _ = await _uow.FarmingAreas.GetByIdAsync(areaId, ct)
             ?? throw AppException.NotFound("FarmingArea");
-        await CheckLinksAsync(null, areaId, controllerId, code, kioskId, cameraId, ct);
+        var device = await ResolveControllerAsync(areaId, controllerId, controllerCode, code, ct);
+        await CheckLinksAsync(null, areaId, device, code, kioskId, cameraId, ct);
 
         var rail = new CameraRail
         {
             FarmingAreaId = areaId,
-            ControllerDeviceId = controllerId,
+            ControllerDeviceId = device.Id,
             KioskId = kioskId,
             CameraDeviceId = cameraId,
             Code = code
@@ -223,22 +226,25 @@ public sealed class RailDesk
     // 2026-11-29 20:15 (+07): sửa liên kết của khung. Đổi bộ điều khiển thì phải về gốc lại.
     public async Task UpdateRailAsync(
         Guid railId,
-        Guid controllerId,
+        Guid? controllerId,
         string code,
         Guid? kioskId,
         Guid? cameraId,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? controllerCode = null)
     {
         var actor = await RequirePlatformAsync(ct);
         var rail = await LoadRailAsync(railId, ct);
         code = code.Trim();
-        await CheckLinksAsync(rail.Id, rail.FarmingAreaId, controllerId, code, kioskId, cameraId, ct);
+        var device = await ResolveControllerAsync(rail.FarmingAreaId, controllerId, controllerCode, code, ct);
+        await CheckLinksAsync(rail.Id, rail.FarmingAreaId, device, code, kioskId, cameraId, ct);
+        controllerId = device.Id;
         var controllerChanged = rail.ControllerDeviceId != controllerId;
         if (controllerChanged && rail.CurrentKind is not null)
             throw AppException.BadRequest("BR-78");
         var before = Links(rail);
         rail.Code = code;
-        rail.ControllerDeviceId = controllerId;
+        rail.ControllerDeviceId = device.Id;
         rail.KioskId = kioskId;
         rail.CameraDeviceId = cameraId;
         if (controllerChanged)
@@ -355,10 +361,54 @@ public sealed class RailDesk
         return (actor, rail);
     }
 
+    // 2026-12-01 10:25 (+07): tìm thiết bị theo mã bộ mạch; chưa có thì tạo cùng lúc với khung. Thiết bị chưa có khu thì nhận khu này.
+    private async Task<Device> ResolveControllerAsync(
+        Guid areaId,
+        Guid? controllerId,
+        string? controllerCode,
+        string railCode,
+        CancellationToken ct)
+    {
+        var typed = controllerCode?.Trim() ?? string.Empty;
+        if (typed.Length == 0)
+        {
+            if (controllerId is not Guid id || id == Guid.Empty)
+                throw AppException.BadRequest("Nhập mã bộ mạch.");
+            return await _uow.Devices.GetByIdAsync(id, ct)
+                ?? throw AppException.NotFound("Device");
+        }
+
+        if (typed.Length > 100 || typed is "." or ".."
+            || !typed.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or ':' or '-'))
+            throw AppException.BadRequest("Mã bộ mạch tối đa 100 ký tự chữ không dấu, số, dấu gạch, chấm hoặc hai chấm.");
+        var key = typed.ToLowerInvariant();
+        var device = await _uow.Devices.FirstOrDefaultAsync(d => d.DeviceCode.ToLower() == key, ct);
+        if (device is null)
+        {
+            device = new Device
+            {
+                DeviceCode = typed,
+                Name = "Camera khung ray " + railCode,
+                DeviceType = "esp32",
+                HardwareModel = "ESP32-P4, OV5647, TMC2209",
+                FarmingAreaId = areaId,
+                Status = DeviceStatus.Offline
+            };
+            await _uow.Devices.AddAsync(device, ct);
+        }
+        else if (device.FarmingAreaId is null)
+        {
+            device.FarmingAreaId = areaId;
+            _uow.Devices.Update(device);
+        }
+
+        return device;
+    }
+
     private async Task CheckLinksAsync(
         Guid? railId,
         Guid areaId,
-        Guid controllerId,
+        Device device,
         string code,
         Guid? kioskId,
         Guid? cameraId,
@@ -369,10 +419,9 @@ public sealed class RailDesk
         if (await _uow.CameraRails.AnyAsync(
                 x => x.FarmingAreaId == areaId && x.Code == code && x.Id != railId, ct))
             throw AppException.Conflict("Khu này đã có khung ray mang mã đó.");
-        var device = await _uow.Devices.GetByIdAsync(controllerId, ct)
-            ?? throw AppException.NotFound("Device");
         if (device.FarmingAreaId != areaId)
             throw AppException.BadRequest("Bộ điều khiển không thuộc khu này.");
+        var controllerId = device.Id;
         if (await _uow.CameraRails.AnyAsync(x => x.ControllerDeviceId == controllerId && x.Id != railId, ct))
             throw AppException.Conflict("Bộ điều khiển đã gắn khung ray khác.");
         if (kioskId is Guid kiosk)
