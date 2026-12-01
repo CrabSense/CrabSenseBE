@@ -37,23 +37,18 @@ internal sealed class MediaAssetAreaGuard
             await EnsureRailPictureAsync(asset, ct);
     }
 
-    // 2026-11-30 23:39 (+07): ảnh chụp từ khung ray: quản lý trại xem trong khu của mình; nhân viên chỉ xem hộp đang
-    // được giao (việc thu chưa kết thúc); quản trị viên trại không xem.
+    // 2026-12-01 10:03 (+07): ảnh chụp từ khung ray: quản lý trại xem trong khu của mình; nhân viên chỉ xem hộp đang được
+    // giao kiểm tra (việc chưa xong, chưa hủy; quá hạn vẫn còn là đang giao); quản trị viên trại không xem.
     private async Task EnsureRailPictureAsync(MediaAsset asset, CancellationToken ct)
     {
         var actor = await _scope.CurrentUserAsync(ct);
         if (actor is null || actor.Role == UserRole.FarmManager) return;
-        if (actor.Role == UserRole.FarmStaff && asset.BoxId is Guid boxId)
-        {
-            var lines = await _uow.HarvestAssignmentLines.FindAsync(x => x.BoxId == boxId, ct);
-            var ids = lines.Select(x => x.HarvestAssignmentId).Distinct().ToList();
-            if (ids.Count > 0 && await _uow.HarvestAssignments.AnyAsync(
-                    x => ids.Contains(x.Id) && x.AssignedToUserId == actor.Id
-                        && x.Status != HarvestAssignmentStatus.Completed
-                        && x.Status != HarvestAssignmentStatus.Cancelled, ct))
-                return;
-        }
-        throw AppException.Forbidden("Ảnh khung ray chỉ quản lý trại và nhân viên được giao hộp đó xem được.");
+        if (actor.Role == UserRole.FarmStaff && asset.BoxId is Guid boxId
+            && await _uow.BoxInspectionAssignments.AnyAsync(
+                x => x.BoxId == boxId && x.AssignedToUserId == actor.Id
+                    && x.Status == BoxInspectionStatus.Assigned, ct))
+            return;
+        throw AppException.Forbidden("Ảnh khung ray chỉ quản lý trại và nhân viên được giao kiểm tra hộp đó xem được.");
     }
 
     public async Task<bool> CanAccessAsync(MediaAsset asset, CancellationToken ct)

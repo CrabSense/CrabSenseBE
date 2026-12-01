@@ -89,6 +89,8 @@ public class AppDbContext : DbContext
 
     public DbSet<HarvestAssignmentLine> HarvestAssignmentLines
         => Set<HarvestAssignmentLine>();
+    // 2026-12-01 10:03 (+07): việc kiểm tra hộp.
+    public DbSet<BoxInspectionAssignment> BoxInspectionAssignments => Set<BoxInspectionAssignment>();
 
     // Sales / Market
     public DbSet<Customer> Customers => Set<Customer>();
@@ -1115,6 +1117,20 @@ public class AppDbContext : DbContext
                 .OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<ObservationEvent>().WithMany().HasForeignKey(x => x.ObservationEventId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // 2026-12-01 10:03 (+07): việc kiểm tra hộp. Xóa hộp trống thì xóa luôn việc đã giao cho hộp đó.
+        modelBuilder.Entity<BoxInspectionAssignment>(entity =>
+        {
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.Instructions).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.ResultNote).HasMaxLength(500);
+            entity.Property(x => x.CancelReason).HasMaxLength(500);
+            entity.HasIndex(x => new { x.AssignedToUserId, x.Status });
+            entity.HasIndex(x => new { x.FarmingAreaId, x.Status });
+            entity.HasIndex(x => new { x.BoxId, x.AssignedToUserId }).IsUnique()
+                .HasFilter("\"Status\" = 'Assigned'");
+            entity.HasOne<Box>().WithMany().HasForeignKey(x => x.BoxId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<HarvestAssignment>(entity =>

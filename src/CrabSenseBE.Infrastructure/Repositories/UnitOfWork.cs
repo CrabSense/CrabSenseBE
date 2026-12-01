@@ -303,6 +303,11 @@ public class UnitOfWork : IUnitOfWork
     public IRepository<HarvestAssignmentLine> HarvestAssignmentLines =>
         _harvestAssignmentLines ??= new GenericRepository<HarvestAssignmentLine>(_context);
 
+    // 2026-12-01 10:03 (+07): việc kiểm tra hộp.
+    private IRepository<BoxInspectionAssignment>? _boxInspectionAssignments;
+    public IRepository<BoxInspectionAssignment> BoxInspectionAssignments =>
+        _boxInspectionAssignments ??= new GenericRepository<BoxInspectionAssignment>(_context);
+
     public Task<int> SaveChangesAsync(CancellationToken ct = default)
         => _context.SaveChangesAsync(ct);
 

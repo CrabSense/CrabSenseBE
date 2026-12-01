@@ -180,11 +180,13 @@ public class BoxCameraService : IBoxCameraService
 {
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
+    private readonly MediaAssetAreaGuard _media;
 
     public BoxCameraService(IUnitOfWork uow, ICurrentUserService? currentUser = null)
     {
         _uow = uow;
         _areas = new FarmAreaScope(uow, currentUser);
+        _media = new MediaAssetAreaGuard(uow, currentUser);
     }
 
     public async Task<ApiResponse<BoxCameraDto>> GetCameraForBoxAsync(Guid boxId, CancellationToken ct = default)
@@ -201,26 +203,23 @@ public class BoxCameraService : IBoxCameraService
         var camera = cameras.FirstOrDefault(d => d.FarmingRowId == box.FarmingRowId)
             ?? (row is null ? null : cameras.FirstOrDefault(d => d.FarmingAreaId == row.FarmingAreaId));
 
-        // Latest box media as real preview (Drive/web link) when camera stream is unavailable.
-        var latestMedia = (await _uow.MediaAssets.FindAsync(
-                m => m.BoxId == boxId && (m.Category == "video" || m.Category == "image"), ct))
-            .OrderByDescending(m => m.CreatedAt)
-            .FirstOrDefault();
-        var preview = latestMedia?.WebViewLink ?? latestMedia?.StorageKey;
+        // 2026-12-01 10:03 (+07): ảnh xem tạm chỉ là đường dẫn web của tệp mà người đang xem được phép mở. Không trả đường dẫn
+        // tệp trên máy chủ (StorageKey) và không coi ảnh đã lưu là luồng video.
+        var (latestMedia, preview) = await LatestPreviewAsync(boxId, ct);
 
         if (camera is null)
         {
             return ApiResponse<BoxCameraDto>.Ok(new BoxCameraDto(
                 boxId,
                 null,
-                latestMedia is null ? "none" : "media-preview",
-                latestMedia is null ? "offline" : "preview",
-                StreamUrl: preview,
+                preview is null ? "none" : "media-preview",
+                preview is null ? "offline" : "preview",
+                StreamUrl: null,
                 SnapshotUrl: preview,
                 LastSeenAt: latestMedia?.CreatedAt,
-                Message: latestMedia is null
-                    ? "Chưa có camera đăng ký — quay video AI hoặc gắn device type=camera."
-                    : "Chưa có camera live — đang hiện media gần nhất của hộp."));
+                Message: preview is null
+                    ? "Chưa có camera trực tiếp cho hộp này."
+                    : "Chưa có camera trực tiếp cho hộp này. Đang có ảnh hoặc đoạn ghi mới nhất."));
         }
 
         var online = CameraConfiguration.Status(camera, DateTime.UtcNow) == "Online";
@@ -232,13 +231,26 @@ public class BoxCameraService : IBoxCameraService
             camera.Id,
             camera.DeviceCode,
             CameraConfiguration.Status(camera, DateTime.UtcNow).ToLowerInvariant(),
-            stream ?? preview,
+            stream,
             snapshot ?? preview,
-            camera.LastSeenAt ?? latestMedia?.CreatedAt,
+            camera.LastSeenAt,
             online
-                ? "Camera có heartbeat gần đây; luồng video chưa được xác minh."
-                : (preview != null
-                    ? "Camera offline — đang hiện media gần nhất của hộp."
-                    : "Camera offline hoặc mất kết nối.")));
+                ? "Camera vừa gửi tín hiệu; luồng hình chưa được kiểm tra."
+                : "Camera đang mất kết nối hoặc chưa sẵn sàng."));
+    }
+
+    private async Task<(MediaAsset? Asset, string? Link)> LatestPreviewAsync(Guid boxId, CancellationToken ct)
+    {
+        var candidates = (await _uow.MediaAssets.FindAsync(
+                m => m.BoxId == boxId && (m.Category == "video" || m.Category == "image"), ct))
+            .OrderByDescending(m => m.CreatedAt);
+        foreach (var asset in candidates)
+        {
+            if (Uri.TryCreate(asset.WebViewLink, UriKind.Absolute, out var link)
+                && (link.Scheme == Uri.UriSchemeHttp || link.Scheme == Uri.UriSchemeHttps)
+                && await _media.CanAccessAsync(asset, ct))
+                return (asset, asset.WebViewLink);
+        }
+        return (null, null);
     }
 }

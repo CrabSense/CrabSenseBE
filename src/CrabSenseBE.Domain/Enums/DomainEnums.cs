@@ -350,3 +350,12 @@ public enum HarvestAssignmentOutcome
     Harvested,
     ContinueRaising
 }
+
+
+// 2026-12-01 10:03 (+07): trạng thái việc kiểm tra hộp.
+public enum BoxInspectionStatus
+{
+    Assigned,
+    Completed,
+    Cancelled
+}

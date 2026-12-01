@@ -66,6 +66,8 @@ public static class DependencyInjection
         services.AddScoped<IOperationalEfficiencyReportService, OperationalEfficiencyReportService>();
         services.AddScoped<IHarvestAssignmentService, HarvestAssignmentService>();
         services.AddScoped<HarvestRecorder>();
+        // 2026-12-01 10:03 (+07): giao việc kiểm tra hộp.
+        services.AddScoped<IBoxInspectionService, BoxInspectionService>();
 
         services.AddHttpClient("telegram");
         services.AddHttpClient("zalo");

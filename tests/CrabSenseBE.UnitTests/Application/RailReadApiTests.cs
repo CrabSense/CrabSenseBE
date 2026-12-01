@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore;
 namespace CrabSenseBE.UnitTests.Application;
 
 // 2026-11-29 19:48 (+07): đọc ô và hộp, quyền xem khung ray, mã yêu cầu chụp, gắn ảnh vào lượt chụp.
-public class RailReadApiTests
+public partial class RailReadApiTests
 {
     [Fact]
     public async Task Rail_lists_follow_the_role_and_the_assigned_area()
@@ -375,22 +375,39 @@ public class RailReadApiTests
         (await Sees(a.AdminId, picture)).Should().BeFalse();
         (await Sees(a.StaffId, picture)).Should().BeFalse();
 
-        var task = new HarvestAssignment
+        // 2026-12-01 10:07 (+07): quyền xem theo việc kiểm tra hộp, không theo việc thu.
+        var harvest = new HarvestAssignment
         {
             AssignmentCode = "VT-1", FarmingAreaId = a.AreaId, AssignedByUserId = a.ManagerId,
             AssignedToUserId = a.StaffId, Status = HarvestAssignmentStatus.InProgress
         };
-        var line = new HarvestAssignmentLine { HarvestAssignmentId = task.Id, CrabId = Guid.NewGuid(), BoxId = a.Boxes[1] };
-        db.HarvestAssignments.Add(task);
-        db.HarvestAssignmentLines.Add(line);
+        db.HarvestAssignments.Add(harvest);
+        db.HarvestAssignmentLines.Add(new HarvestAssignmentLine
+        {
+            HarvestAssignmentId = harvest.Id, CrabId = Guid.NewGuid(), BoxId = a.Boxes[0]
+        });
         await db.SaveChangesAsync();
         (await Sees(a.StaffId, picture)).Should().BeFalse();
 
-        line.BoxId = a.Boxes[0];
+        var task = new BoxInspectionAssignment
+        {
+            FarmingAreaId = a.AreaId, BoxId = a.Boxes[1], AssignedByUserId = a.ManagerId,
+            AssignedToUserId = a.StaffId, DueAt = DateTime.UtcNow.AddHours(-1), Instructions = "Xem hộp"
+        };
+        db.BoxInspectionAssignments.Add(task);
+        await db.SaveChangesAsync();
+        (await Sees(a.StaffId, picture)).Should().BeFalse();
+
+        // Quá hạn mà chưa xong thì vẫn đang được giao.
+        task.BoxId = a.Boxes[0];
         await db.SaveChangesAsync();
         (await Sees(a.StaffId, picture)).Should().BeTrue();
 
-        task.Status = HarvestAssignmentStatus.Completed;
+        task.Status = BoxInspectionStatus.Completed;
+        await db.SaveChangesAsync();
+        (await Sees(a.StaffId, picture)).Should().BeFalse();
+
+        task.Status = BoxInspectionStatus.Cancelled;
         await db.SaveChangesAsync();
         (await Sees(a.StaffId, picture)).Should().BeFalse();
     }
