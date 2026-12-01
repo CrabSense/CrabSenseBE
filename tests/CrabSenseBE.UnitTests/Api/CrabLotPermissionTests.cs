@@ -11,6 +11,8 @@ using Moq;
 using CrabSenseBE.UnitTests;
 using System.Text.Json;
 using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
+using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Farm;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -161,6 +163,9 @@ private static readonly Guid LotC =
 
         var uow = new Mock<IUnitOfWork>();
 
+        uow.SetupSerializableExecution<
+            ApiResponse<CrabLotDto>>();
+
         uow.SetupAuthorizationGraph(
             users: users.Values,
             areas: new[]
@@ -276,6 +281,38 @@ private static readonly Guid LotC =
 
             var data = document.RootElement.GetProperty("data");
 
+            if (!data.TryGetProperty("closedAt", out var closedAt)
+                || closedAt.ValueKind != JsonValueKind.Null)
+            {
+                failures.Add(
+                    "A newly created crab lot must not have ClosedAt.");
+            }
+
+            if (!data.TryGetProperty("status", out var status)
+                || status.GetString() != CrabLotStatuses.Pending)
+            {
+                failures.Add(
+                    "A newly created crab lot must have Pending status.");
+            }
+
+            if (!data.TryGetProperty("placedCount", out var placedCount)
+                || placedCount.GetInt32() != 0)
+            {
+                failures.Add(
+                    "A newly created crab lot must have zero registered crabs.");
+            }
+
+            if (!data.TryGetProperty(
+                    "farmingAreaIds",
+                    out var farmingAreaIds)
+                || farmingAreaIds.ValueKind != JsonValueKind.Array
+                || farmingAreaIds.GetArrayLength() != 1
+                || farmingAreaIds[0].GetGuid() != AreaA)
+            {
+                failures.Add(
+                    "The creation response must contain the assigned farming area.");
+            }
+
             if (!data.TryGetProperty("stockedAt", out var stockedAt)
                 || stockedAt.ValueKind != JsonValueKind.Null)
             {
@@ -298,7 +335,117 @@ private static readonly Guid LotC =
         if (lotA is null || !_links.Any(link => link.CrabLotId == lotA.Id && link.FarmingAreaId == AreaA))
             failures.Add("Lô vừa tạo không gắn khu được phân công.");
 
+        var multiAreaLot = _lots.SingleOrDefault(
+            lot => lot.Name == "Lô A+B");
+
+        if (multiAreaLot is null)
+        {
+            failures.Add(
+                "Authorized multi-area crab lot creation failed.");
+        }
+        else
+        {
+            var linkedAreas = _links
+                .Where(link => link.CrabLotId == multiAreaLot.Id)
+                .Select(link => link.FarmingAreaId)
+                .ToList();
+
+            if (linkedAreas.Count != 2
+                || !linkedAreas.Contains(AreaA)
+                || !linkedAreas.Contains(AreaB))
+            {
+                failures.Add(
+                    "A multi-area crab lot must persist exactly its requested areas.");
+            }
+
+            if (multiAreaLot.Status != CrabLotStatuses.Pending
+                || multiAreaLot.StockedAt.HasValue
+                || multiAreaLot.ClosedAt.HasValue)
+            {
+                failures.Add(
+                    "Multi-area creation must preserve the initial workflow state.");
+            }
+
+            if (_crabs.Any(
+                crab => crab.CrabLotId == multiAreaLot.Id))
+            {
+                failures.Add(
+                    "Crab lot creation must not register individual crabs.");
+            }
+        }
+
         var savesAfterCreate = _saves;
+
+        var lotsBeforeRejectedCreation = _lots.Count;
+        var linksBeforeRejectedCreation = _links.Count;
+        var crabsBeforeRejectedCreation = _crabs.Count;
+
+        var createWithEmptyArea =
+            $"{{\"name\":\"Invalid empty area\"," +
+            $"\"quantity\":10," +
+            $"\"farmingAreaIds\":[\"{AreaA}\",\"{Guid.Empty}\"]}}";
+
+        await Expect(
+            failures,
+            "FM cannot create a lot containing an empty area identifier",
+            400,
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createWithEmptyArea);
+
+        var createWithoutAreas =
+            "{\"name\":\"Missing areas\",\"quantity\":10}";
+
+        await Expect(
+            failures,
+            "FM cannot create a lot without farming areas",
+            400,
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createWithoutAreas);
+
+        var createWithUnassignedArea =
+            $"{{\"name\":\"Unauthorized multi-area lot\"," +
+            $"\"quantity\":10," +
+            $"\"farmingAreaIds\":[\"{AreaA}\",\"{AreaB}\"]}}";
+
+        await Expect(
+            failures,
+            "FM cannot create a multi-area lot with an unassigned area",
+            403,
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createWithUnassignedArea);
+
+        var createWithCrossOwnerArea =
+            $"{{\"name\":\"Cross-owner lot\"," +
+            $"\"quantity\":10," +
+            $"\"farmingAreaIds\":[\"{AreaA}\",\"{AreaC}\"]}}";
+
+        await Expect(
+            failures,
+            "FM cannot create a lot across Farm Administrator ownership boundaries",
+            403,
+            AppRoles.FarmManager,
+            ManagerAB,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createWithCrossOwnerArea);
+
+        if (_saves != savesAfterCreate
+            || _lots.Count != lotsBeforeRejectedCreation
+            || _links.Count != linksBeforeRejectedCreation
+            || _crabs.Count != crabsBeforeRejectedCreation)
+        {
+            failures.Add(
+                "Rejected crab lot creation requests must not mutate data.");
+        }
 
 
 using (var faRead = await Send(

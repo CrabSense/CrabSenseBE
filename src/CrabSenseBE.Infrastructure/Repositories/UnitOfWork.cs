@@ -461,6 +461,14 @@ public async Task<TResult> ExecuteSerializableAsync<TResult>(
                 trackerFailure);
         }
 
+        if (IsCrabLotCodeConflict(ex))
+        {
+            throw new DbUpdateConcurrencyException(
+                "The crab lot code already exists. " +
+                "Refresh the lot code before submitting again.",
+                ex);
+        }
+
         if (IsSerializableConflict(ex))
         {
             throw new DbUpdateConcurrencyException(
@@ -553,6 +561,28 @@ private static void RecordTransactionCleanupFailure(
 
         return false;
     }
+
+    private static bool IsCrabLotCodeConflict(
+    Exception exception)
+{
+    for (
+        Exception? current = exception;
+        current is not null;
+        current = current.InnerException)
+    {
+        if (current is PostgresException postgresException
+            && postgresException.SqlState == "23505"
+            && string.Equals(
+                postgresException.ConstraintName,
+                "IX_CrabLots_LotCode",
+                StringComparison.Ordinal))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
 
     /// <summary>Đọc các liên kết Admin–khu trong một truy vấn rồi nhóm theo tài khoản.</summary>
     public async Task<IReadOnlyDictionary<Guid, IReadOnlyCollection<Guid>>> GetFarmAdministratorAreaAssignmentsAsync(

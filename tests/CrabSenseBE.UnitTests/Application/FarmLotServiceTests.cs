@@ -16,6 +16,11 @@ public class FarmLotServiceTests
     private readonly Mock<IUnitOfWork> _uow = new();
     private readonly Mock<IPublicImageStorage> _images = new();
     private FarmLotService Create() => new(_uow.Object, _images.Object, currentUser: null);
+    public FarmLotServiceTests()
+    {
+        _uow.SetupSerializableExecution<
+            ApiResponse<CrabLotDto>>();
+    }
 
     [Fact]
     public async Task CreateLot_StoresDeclaredQuantity_AndComputesAvgAndCost()
@@ -38,13 +43,17 @@ public class FarmLotServiceTests
 
         var result = await Create().CreateLotAsync(new CreateCrabLotRequest(
             Name: "Lô cua tháng 9",
-            ImportDate: DateTime.UtcNow,
+            ImportDate: new DateTime(
+                2026, 12, 1, 8, 30, 0,
+                DateTimeKind.Unspecified),
             Quantity: 100,
             LotCode: "LOT-20260905-001",
             SupplierName: "Nhà cung cấp A",
-            TotalWeightKg: 12.5m,
+            TotalWeightKg: 12.5004m,
             UnitPriceVndPerKg: 180000,
             ShippingCostVnd: 100000,
+            Condition: "medium",
+            DeadOnArrival: 5,
             OtherCostVnd: 0));
 
         result.Success.Should().BeTrue();
@@ -68,6 +77,28 @@ public class FarmLotServiceTests
         result.Data.AverageWeightGram.Should().Be(125m);
         result.Data.CrabCostVnd.Should().Be(2_250_000m);
         result.Data.TotalCostVnd.Should().Be(2_350_000m);
+        result.Data.TotalWeightKg.Should().Be(12.500m);
+
+        result.Data.Condition.Should().Be("Average");
+
+        result.Data.DeadOnArrival.Should().Be(5);
+
+        result.Data.ImportDate.Should().Be(
+            new DateTime(
+                2026, 12, 1, 8, 30, 0,
+                DateTimeKind.Utc));
+
+        result.Data.ImportDate.Kind.Should()
+            .Be(DateTimeKind.Utc);
+
+        result.Data.IsPartialScope.Should().BeFalse();
+
+        result.Data.ImageUrls.Should().BeEmpty();
+
+        crabRepo.Verify(
+            repo => repo.GetAllAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
 
         var invalidCreate = () => Create().CreateLotAsync(
             new CreateCrabLotRequest(
@@ -187,20 +218,40 @@ public class FarmLotServiceTests
     }
 
     [Fact]
-    public async Task CreateLot_DuplicateCode_ThrowsConflict()
-    {
-        var lotRepo = new Mock<IRepository<CrabLot>>();
-        lotRepo.Setup(r => r.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CrabLot, bool>>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(true);
-        _uow.Setup(u => u.CrabLots).Returns(lotRepo.Object);
+public async Task CreateLot_DuplicateCode_ThrowsConflict()
+{
+    var lotRepo = new Mock<IRepository<CrabLot>>();
 
-        var ex = await Assert.ThrowsAsync<AppException>(() =>
-            Create().CreateLotAsync(new CreateCrabLotRequest(
-                Name: "Lô",
+    lotRepo.Setup(repo => repo.AnyAsync(
+            It.IsAny<
+                System.Linq.Expressions.Expression<
+                    Func<CrabLot, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(true);
+
+    _uow.Setup(unit => unit.CrabLots)
+        .Returns(lotRepo.Object);
+
+    var exception = await Assert.ThrowsAsync<AppException>(
+        () => Create().CreateLotAsync(
+            new CreateCrabLotRequest(
+                Name: "Duplicate crab lot",
                 Quantity: 10,
                 LotCode: "LOT-001")));
-        ex.StatusCode.Should().Be(409);
-    }
+
+    exception.StatusCode.Should().Be(409);
+
+    lotRepo.Verify(
+        repo => repo.AddAsync(
+            It.IsAny<CrabLot>(),
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
 
     [Fact]
     public async Task UploadImages_StoresDriveUrlOnLot()
@@ -433,4 +484,141 @@ public async Task UpdateLot_WorkflowFieldsCannotBeChangedDirectly()
             .ReturnsAsync(items);
         return repository;
     }
+
+    [Fact]
+public async Task CreateLot_InvalidInboundData_IsRejectedWithoutPersistence()
+{
+    var lotRepo = new Mock<IRepository<CrabLot>>();
+
+    lotRepo.Setup(repo => repo.AnyAsync(
+            It.IsAny<
+                System.Linq.Expressions.Expression<
+                    Func<CrabLot, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(false);
+
+    _uow.Setup(unit => unit.CrabLots)
+        .Returns(lotRepo.Object);
+
+    var service = Create();
+
+    var validRequest = new CreateCrabLotRequest(
+        Name: "Inbound validation lot",
+        Quantity: 100,
+        LotCode: "LOT-VALIDATION");
+
+    var invalidRequests = new[]
+    {
+        validRequest with
+        {
+            Name = " "
+        },
+
+        validRequest with
+        {
+            Name = new string('A', 129)
+        },
+
+        validRequest with
+        {
+            Quantity = 0
+        },
+
+        validRequest with
+        {
+            DeadOnArrival = -1
+        },
+
+        validRequest with
+        {
+            DeadOnArrival = 101
+        },
+
+        validRequest with
+        {
+            LotCode = new string('L', 33)
+        },
+
+        validRequest with
+        {
+            TotalWeightKg = -1m
+        },
+
+        validRequest with
+        {
+            ShippingCostVnd = -100m
+        },
+
+        validRequest with
+        {
+            WeightMinGram = 200m,
+            WeightMaxGram = 100m
+        },
+
+        validRequest with
+        {
+            Condition = "UnsupportedCondition"
+        }
+    };
+
+    foreach (var request in invalidRequests)
+    {
+        var exception =
+            await Assert.ThrowsAsync<AppException>(
+                () => service.CreateLotAsync(request));
+
+        Assert.Equal(400, exception.StatusCode);
+    }
+
+    lotRepo.Verify(
+        repo => repo.AddAsync(
+            It.IsAny<CrabLot>(),
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
+
+[Fact]
+public async Task CreateLot_DerivedCostExceedsPrecision_IsRejectedWithoutPersistence()
+{
+    var lotRepo = new Mock<IRepository<CrabLot>>();
+
+    lotRepo.Setup(repo => repo.AnyAsync(
+            It.IsAny<
+                System.Linq.Expressions.Expression<
+                    Func<CrabLot, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(false);
+
+    _uow.Setup(unit => unit.CrabLots)
+        .Returns(lotRepo.Object);
+
+    var request = new CreateCrabLotRequest(
+        Name: "Derived cost overflow",
+        Quantity: 1000,
+        LotCode: "LOT-COST-OVERFLOW",
+        TotalWeightKg: 2000m,
+        UnitPriceVndPerKg: 1_000_000_000m);
+
+    var exception =
+        await Assert.ThrowsAsync<AppException>(
+            () => Create().CreateLotAsync(request));
+
+    exception.StatusCode.Should().Be(400);
+
+    lotRepo.Verify(
+        repo => repo.AddAsync(
+            It.IsAny<CrabLot>(),
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
 }

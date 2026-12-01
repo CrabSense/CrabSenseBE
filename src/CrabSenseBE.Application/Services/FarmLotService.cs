@@ -52,67 +52,243 @@ public class FarmLotService : IFarmLotService
         var scope = await _areas.AreaIdsAsync(ct);
         if (scope is { Count: 0 })
             throw AppException.Forbidden("Bạn chưa được phân công khu nuôi.");
-        var code = await PeekNextLotCodeAsync(importDate ?? DateTime.UtcNow, ct);
+        var code = await PeekNextLotCodeAsync(
+            NormalizeImportDate(importDate),
+            ct);
         return ApiResponse<NextCrabLotCodeDto>.Ok(new NextCrabLotCodeDto(code));
     }
 
-    public async Task<ApiResponse<CrabLotDto>> CreateLotAsync(CreateCrabLotRequest req, CancellationToken ct = default)
-    {
-        var name = (req.Name ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(name))
-            throw AppException.BadRequest("Name is required — tên lô cua.");
-        if (req.Quantity <= 0)
-            throw AppException.BadRequest("Quantity is required and must be > 0.");
-        if (req.DeadOnArrival < 0 || req.DeadOnArrival > req.Quantity)
-            throw AppException.BadRequest("DeadOnArrival must be between 0 and Quantity.");
 
+public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
+    CreateCrabLotRequest req,
+    CancellationToken ct = default)
+{
+    ArgumentNullException.ThrowIfNull(req);
+
+    return _uow.ExecuteSerializableAsync(
+        transactionCt => CreateLotCoreAsync(
+            req,
+            transactionCt),
+        ct);
+}
+
+    private async Task<ApiResponse<CrabLotDto>> CreateLotCoreAsync(
+        CreateCrabLotRequest req,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        // Validate required inbound information.
+        var name = (req.Name ?? "").Trim();
+
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw AppException.BadRequest(
+                "Name is required.");
+        }
+
+        if (name.Length > 128)
+        {
+            throw AppException.BadRequest(
+                "Crab lot name must not exceed 128 characters.");
+        }
+
+        if (req.Quantity <= 0)
+        {
+            throw AppException.BadRequest(
+                "Quantity is required and must be > 0.");
+        }
+
+        if (req.DeadOnArrival < 0
+            || req.DeadOnArrival > req.Quantity)
+        {
+            throw AppException.BadRequest(
+                "DeadOnArrival must be between 0 and Quantity.");
+        }
+
+        // Workflow timestamps are controlled by dedicated operations.
         if (req.StockedAt.HasValue)
         {
             throw AppException.BadRequest(
                 "StockedAt is managed by the stocking workflow.");
         }
 
-        var importDate = req.ImportDate is { } d && d != default ? d : DateTime.UtcNow;
-        var areaIds = await RequireCreateAreasAsync(req, ct);
+        // Normalize inbound information before persistence.
+        var importDate = NormalizeImportDate(req.ImportDate);
+
+        const decimal maximumTotalWeight =
+            999_999_999.999m;
+
+        const decimal maximumIndividualWeight =
+            99_999_999.99m;
+
+        const decimal maximumCost =
+            999_999_999_999.99m;
+
+        var totalWeightKg = NormalizeInboundDecimal(
+            req.TotalWeightKg,
+            nameof(req.TotalWeightKg),
+            scale: 3,
+            maximum: maximumTotalWeight,
+            zeroAsNull: true);
+
+        var weightMinGram = NormalizeInboundDecimal(
+            req.WeightMinGram,
+            nameof(req.WeightMinGram),
+            scale: 2,
+            maximum: maximumIndividualWeight,
+            zeroAsNull: true);
+
+        var weightMaxGram = NormalizeInboundDecimal(
+            req.WeightMaxGram,
+            nameof(req.WeightMaxGram),
+            scale: 2,
+            maximum: maximumIndividualWeight,
+            zeroAsNull: true);
+
+        if (req.WeightMinGram is > 0m
+            && req.WeightMaxGram is > 0m
+            && req.WeightMinGram.Value > req.WeightMaxGram.Value)
+        {
+            throw AppException.BadRequest(
+                "WeightMinGram cannot exceed WeightMaxGram.");
+        }
+
+        var unitPriceVndPerKg = NormalizeInboundDecimal(
+            req.UnitPriceVndPerKg,
+            nameof(req.UnitPriceVndPerKg),
+            scale: 2,
+            maximum: maximumCost);
+
+        var shippingCostVnd = NormalizeInboundDecimal(
+            req.ShippingCostVnd,
+            nameof(req.ShippingCostVnd),
+            scale: 2,
+            maximum: maximumCost);
+
+        var otherCostVnd = NormalizeInboundDecimal(
+            req.OtherCostVnd,
+            nameof(req.OtherCostVnd),
+            scale: 2,
+            maximum: maximumCost);
+
+        var condition = ParseCreateCondition(
+            req.Condition);
+
+        // Reuse STEP 03B.1 actor and area validation.
+        var areaIds = await RequireCreateAreasAsync(
+            req,
+            ct);
+
+        if (areaIds.Count > 0
+            && _uow.CrabLotAreas is null)
+        {
+            throw new InvalidOperationException(
+                "Crab lot area persistence is unavailable.");
+        }
+
+        // Preserve client-provided and automatic lot codes.
         var code = string.IsNullOrWhiteSpace(req.LotCode)
             ? await AllocateLotCodeAsync(importDate, ct)
             : req.LotCode.Trim();
-        if (await _uow.CrabLots.AnyAsync(l => l.LotCode == code, ct))
-            throw AppException.Conflict($"LotCode '{code}' already exists.");
 
+        if (code.Length > 32)
+        {
+            throw AppException.BadRequest(
+                "LotCode must not exceed 32 characters.");
+        }
+
+        // Friendly duplicate validation.
+        // The database unique index remains authoritative.
+        if (await _uow.CrabLots.AnyAsync(
+                lot => lot.LotCode == code,
+                ct))
+        {
+            throw AppException.Conflict(
+                $"LotCode '{code}' already exists.");
+        }
+
+        // Initialize the canonical workflow state.
         var lot = new CrabLot
         {
             LotCode = code,
             Name = name,
             ImportDate = importDate,
             Quantity = req.Quantity,
-            SupplierName = TrimOrNull(req.SupplierName),
-            TotalWeightKg = PositiveOrNull(req.TotalWeightKg),
-            WeightMinGram = PositiveOrNull(req.WeightMinGram),
-            WeightMaxGram = PositiveOrNull(req.WeightMaxGram),
-            UnitPriceVndPerKg = NonNegOrNull(req.UnitPriceVndPerKg),
-            ShippingCostVnd = NonNegOrNull(req.ShippingCostVnd),
-            OtherCostVnd = NonNegOrNull(req.OtherCostVnd),
-            Condition = ParseCondition(req.Condition),
-            Status = CrabLotStatuses.Pending,
+
+            SupplierName = TrimOrNull(
+                req.SupplierName),
+
+            TotalWeightKg = totalWeightKg,
+            WeightMinGram = weightMinGram,
+            WeightMaxGram = weightMaxGram,
+
+            UnitPriceVndPerKg = unitPriceVndPerKg,
+            ShippingCostVnd = shippingCostVnd,
+            OtherCostVnd = otherCostVnd,
+
+            Condition = condition,
             DeadOnArrival = req.DeadOnArrival,
             Notes = TrimOrNull(req.Notes),
-            StockedAt = null
+
+            Status = CrabLotStatuses.Pending,
+            StockedAt = null,
+            ClosedAt = null
         };
+
+        // Calculate and validate derived values before mutation.
         RecalcDerived(lot);
-        await _uow.CrabLots.AddAsync(lot, ct);
-        await AddAreaLinksAsync(lot.Id, areaIds, ct);
+
+        ValidateDerivedAmounts(lot);
+
+        // Capture the validated actor for the existing audit mechanism.
+        var actor = await _areas.CurrentUserAsync(ct);
+
+        // Persist the lot and all required area associations
+        // within the same serializable operation.
+        await _uow.CrabLots.AddAsync(
+            lot,
+            ct);
+
+        await AddAreaLinksAsync(
+            lot.Id,
+            areaIds,
+            ct);
+
         await ConfigAudit.WriteAsync(
-            _uow, (await _areas.CurrentUserAsync(ct))?.Id,
-            "CreateCrabLot", "CrabLot", lot.Id, lot.LotCode, ct);
+            _uow,
+            actor?.Id,
+            "CreateCrabLot",
+            "CrabLot",
+            lot.Id,
+            lot.LotCode,
+            ct);
+
         await _uow.SaveChangesAsync(ct);
 
-        var links = await LoadLinksAsync(ct);
-        var placed = await LoadPlacedCountsAsync(ct);
+        // A newly created lot has no registered crabs.
+        // Reuse validated area identifiers instead of
+        // reloading the entire lot and crab datasets.
+        var placed = new Dictionary<Guid, int>
+        {
+            [lot.Id] = 0
+        };
+
+        var links = new Dictionary<Guid, List<Guid>>
+        {
+            [lot.Id] = areaIds
+        };
+
+        var response = MapLot(
+            lot,
+            placed,
+            links);
+
         return ApiResponse<CrabLotDto>.Ok(
-            MapLot(lot, placed, links),
+            response,
             $"Imported {lot.LotCode}. Pending inspection.");
     }
+
 
     public async Task<ApiResponse<CrabLotDto>> UpdateLotAsync(Guid id, UpdateCrabLotRequest req, CancellationToken ct = default)
     {
@@ -471,15 +647,82 @@ public class FarmLotService : IFarmLotService
             partial ? null : ResolveWorkflowStatus(l.Status));
     }
 
-    private async Task<List<Guid>> RequireCreateAreasAsync(CreateCrabLotRequest req, CancellationToken ct)
+    private async Task<List<Guid>> RequireCreateAreasAsync(
+        CreateCrabLotRequest req,
+        CancellationToken ct)
     {
-        var requested = NormalizeAreaIds(req.FarmingAreaIds, req.FarmingAreaId);
+        ct.ThrowIfCancellationRequested();
+
         var user = await _areas.CurrentUserAsync(ct);
+
+        if (user is not null
+            && user.Role != UserRole.FarmManager)
+        {
+            throw AppException.Forbidden(
+                "Only Farm Managers can create crab lots.");
+        }
+
+        if (req.FarmingAreaId == Guid.Empty
+            || req.FarmingAreaIds?.Any(
+                id => id == Guid.Empty) == true)
+        {
+            throw AppException.BadRequest(
+                "Farming area identifiers must not be empty.");
+        }
+
+        var requested = NormalizeAreaIds(
+            req.FarmingAreaIds,
+            req.FarmingAreaId);
+
+        // Preserve the explicitly enabled legacy unit test path.
+        // FarmAreaScope denies missing authentication context
+        // in normal production execution.
         if (user is null)
+        {
             return requested;
+        }
+
         if (requested.Count == 0)
-            throw AppException.BadRequest("Lô cua phải gắn với ít nhất một khu nuôi.");
-        await _areas.EnsureAllAssignedAsync(requested, ct);
+        {
+            throw AppException.BadRequest(
+                "A crab lot must be associated with at least one farming area.");
+        }
+
+        // Reuse the existing ownership and assignment authorization.
+        await _areas.EnsureAllAssignedAsync(
+            requested,
+            ct);
+
+        var source = _uow.FarmingAreas.Query();
+
+        if (source is null)
+        {
+            throw new InvalidOperationException(
+                "Farming area validation is unavailable.");
+        }
+
+        var activeAreaQuery = source
+            .Where(area =>
+                requested.Contains(area.Id)
+                && area.IsActive
+                && area.Status == FarmStatus.Active)
+            .Select(area => area.Id);
+
+        var activeAreaIds =
+            activeAreaQuery.Provider
+                is Microsoft.EntityFrameworkCore.Query.IAsyncQueryProvider
+            ? await activeAreaQuery.ToListAsync(ct)
+            : activeAreaQuery.ToList();
+
+        var activeAreaIdSet = activeAreaIds.ToHashSet();
+
+        if (requested.Any(
+            id => !activeAreaIdSet.Contains(id)))
+        {
+            throw AppException.Conflict(
+                "All farming areas associated with a new crab lot must be active.");
+        }
+
         return requested;
     }
 
@@ -665,6 +908,68 @@ public class FarmLotService : IFarmLotService
         }
     }
 
+    private static DateTime NormalizeImportDate(DateTime? value)
+    {
+        if (!value.HasValue || value.Value == default)
+            return DateTime.UtcNow;
+
+        var importDate = value.Value;
+
+        return importDate.Kind switch
+        {
+            DateTimeKind.Utc => importDate,
+
+            DateTimeKind.Local => importDate.ToUniversalTime(),
+
+            DateTimeKind.Unspecified =>
+                DateTime.SpecifyKind(importDate, DateTimeKind.Utc),
+
+            _ => throw AppException.BadRequest(
+                "Invalid import date.")
+        };
+    }
+
+    private static decimal? NormalizeInboundDecimal(
+        decimal? value,
+        string fieldName,
+        int scale,
+        decimal maximum,
+        bool zeroAsNull = false)
+    {
+        if (!value.HasValue)
+            return null;
+
+        if (value.Value < 0m)
+        {
+            throw AppException.BadRequest(
+                $"{fieldName} cannot be negative.");
+        }
+
+        if (zeroAsNull && value.Value == 0m)
+            return null;
+
+        var normalized = Math.Round(
+            value.Value,
+            scale,
+            MidpointRounding.AwayFromZero);
+
+        if (normalized > maximum)
+        {
+            throw AppException.BadRequest(
+                $"{fieldName} exceeds the supported numeric range.");
+        }
+
+        if (zeroAsNull
+            && value.Value > 0m
+            && normalized == 0m)
+        {
+            throw AppException.BadRequest(
+                $"{fieldName} is below the supported numeric precision.");
+        }
+
+        return normalized;
+    }
+
     private static void RecalcDerived(CrabLot lot)
     {
         if (lot.TotalWeightKg is > 0 && lot.Quantity > 0)
@@ -680,6 +985,33 @@ public class FarmLotService : IFarmLotService
             lot.TotalCostVnd = null;
     }
 
+    private static void ValidateDerivedAmounts(CrabLot lot)
+    {
+        const decimal maximumAverageWeight =
+            99_999_999.99m;
+
+        const decimal maximumCost =
+            999_999_999_999.99m;
+
+        if (lot.AverageWeightGram > maximumAverageWeight)
+        {
+            throw AppException.BadRequest(
+                "Calculated average weight exceeds the supported numeric range.");
+        }
+
+        if (lot.CrabCostVnd > maximumCost)
+        {
+            throw AppException.BadRequest(
+                "Calculated crab cost exceeds the supported numeric range.");
+        }
+
+        if (lot.TotalCostVnd > maximumCost)
+        {
+            throw AppException.BadRequest(
+                "Calculated total cost exceeds the supported numeric range.");
+        }
+    }
+
     private async Task<string> AllocateLotCodeAsync(DateTime importDate, CancellationToken ct)
     {
         for (var i = 0; i < 8; i++)
@@ -691,20 +1023,43 @@ public class FarmLotService : IFarmLotService
         throw AppException.Conflict("Could not allocate a unique lot code. Retry.");
     }
 
-    private async Task<string> PeekNextLotCodeAsync(DateTime importDate, CancellationToken ct)
+    private async Task<string> PeekNextLotCodeAsync(
+        DateTime importDate,
+        CancellationToken ct)
     {
-        var day = importDate.Kind == DateTimeKind.Unspecified
-            ? DateTime.SpecifyKind(importDate.Date, DateTimeKind.Utc)
-            : importDate.ToUniversalTime().Date;
+        var day = NormalizeImportDate(
+            importDate).Date;
+
         var prefix = $"LOT-{day:yyyyMMdd}-";
+
         var lots = await _uow.CrabLots.GetAllAsync(ct);
+
         var max = 0;
+
         foreach (var lot in lots)
         {
-            if (!lot.LotCode.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!lot.LotCode.StartsWith(
+                    prefix,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             var suffix = lot.LotCode[prefix.Length..];
-            if (int.TryParse(suffix, out var n) && n > max) max = n;
+
+            if (int.TryParse(suffix, out var number)
+                && number > max)
+            {
+                max = number;
+            }
         }
+
+        if (max == int.MaxValue)
+        {
+            throw AppException.Conflict(
+                "The lot code sequence for this import date is exhausted.");
+        }
+
         return $"{prefix}{(max + 1):D3}";
     }
 
@@ -723,6 +1078,36 @@ public class FarmLotService : IFarmLotService
 
     private static bool IsLiving(CrabStatus status) =>
         status is CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined;
+
+    private static string ParseCreateCondition(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "Good";
+
+        var key = raw.Trim()
+            .ToLowerInvariant()
+            .Replace(" ", "", StringComparison.Ordinal);
+
+        return key switch
+        {
+            "good" or
+            "tot" or
+            "t\u1ED1t" => "Good",
+
+            "average" or
+            "medium" or
+            "trungbinh" or
+            "trungb\u00ECnh" => "Average",
+
+            "problem" or
+            "bad" or
+            "covande" or
+            "c\u00F3v\u1EA5n\u0111\u1EC1" => "Problem",
+
+            _ => throw AppException.BadRequest(
+                "Condition must be Good, Average, or Problem.")
+        };
+    }
 
     private static string ParseCondition(string? raw)
     {
