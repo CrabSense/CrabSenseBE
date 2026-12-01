@@ -196,6 +196,67 @@ public class MortalityServiceTests
     }
 
     [Fact]
+    public async Task Mortality_allowsConfirmedMoltPendingForContinueRaisingAssignment()
+    {
+        var crab = GivenCrab();
+        var line = new HarvestAssignmentLine
+        {
+            CrabId = crab.Id,
+            Status = HarvestAssignmentLineStatus.InProgress,
+            Outcome = HarvestAssignmentOutcome.ContinueRaising,
+            PendingMoltConfirmed = true
+        };
+        var repo = new Mock<IRepository<HarvestAssignmentLine>>();
+        repo.Setup(r => r.AnyAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<HarvestAssignmentLine, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                System.Linq.Expressions.Expression<Func<HarvestAssignmentLine, bool>> predicate,
+                CancellationToken _) => predicate.Compile()(line));
+        _uow.Setup(u => u.HarvestAssignmentLines).Returns(repo.Object);
+
+        await Create().RecordMortalityAsync(
+            Guid.NewGuid(),
+            new RecordMortalityRequest(
+                crab.Id,
+                null,
+                MortalityCause.Unknown,
+                "Phát hiện chết sau khi xác nhận lột"));
+
+        crab.Status.Should().Be(CrabStatus.Dead);
+        _saved.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Mortality_stillRejectsHarvestedOutcomePendingInAssignment()
+    {
+        var crab = GivenCrab();
+        var line = new HarvestAssignmentLine
+        {
+            CrabId = crab.Id,
+            Status = HarvestAssignmentLineStatus.InProgress,
+            Outcome = HarvestAssignmentOutcome.Harvested
+        };
+        var repo = new Mock<IRepository<HarvestAssignmentLine>>();
+        repo.Setup(r => r.AnyAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<HarvestAssignmentLine, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                System.Linq.Expressions.Expression<Func<HarvestAssignmentLine, bool>> predicate,
+                CancellationToken _) => predicate.Compile()(line));
+        _uow.Setup(u => u.HarvestAssignmentLines).Returns(repo.Object);
+
+        var action = () => Create().RecordMortalityAsync(
+            Guid.NewGuid(),
+            new RecordMortalityRequest(crab.Id, null, MortalityCause.Unknown, null));
+
+        (await action.Should().ThrowAsync<CrabSenseBE.Application.Common.AppException>())
+            .Which.StatusCode.Should().Be(409);
+        crab.Status.Should().Be(CrabStatus.Alive);
+        _saved.Should().BeNull();
+    }
+
+    [Fact]
     public void CauseAcceptsStringAndNumber()
     {
         // Cấu hình giống Program.cs: camelCase.

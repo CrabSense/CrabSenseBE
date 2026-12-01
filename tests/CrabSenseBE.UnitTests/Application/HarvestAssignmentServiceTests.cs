@@ -338,7 +338,7 @@ public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
             new CompleteHarvestAssignmentRequest());
         Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
         Assert.Equal(CrabStatus.Alive, crab.Status);
-        Assert.Equal(CrabCondition.Softshell, crab.Condition);
+        Assert.Equal(CrabCondition.Normal, crab.Condition);
         Assert.NotNull(crab.MoltedAt);
 
         var moltRecord = Assert.Single(fixture.MoltingRecords);
@@ -350,6 +350,165 @@ public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
         Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
         Assert.Empty(fixture.Vouchers);
         Assert.Equal("Completed", result.Data!.AssignmentStatus);
+    }
+
+    [Theory]
+    [InlineData("Dead", null)]
+    [InlineData("Normal", "pre-molt")]
+    public async Task SubmitResults_RejectsInvalidCurrentConditionAndStage(
+        string currentCondition,
+        string? currentStage)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var line = fixture.Lines[0];
+
+        await Assert.ThrowsAsync<AppException>(() =>
+            fixture.Service.SubmitAssignmentResultsAsync(
+                fixture.Assignment.Id,
+                new SubmitHarvestAssignmentResultsRequest(
+                [
+                    new HarvestAssignmentResultRequest(
+                        AssignmentLineId: line.Id,
+                        Outcome: HarvestAssignmentOutcome.ContinueRaising,
+                        Reason: "Tiếp tục nuôi",
+                        CurrentCondition: currentCondition,
+                        CurrentMoltingStage: currentStage)
+                ])));
+
+        Assert.Null(line.Outcome);
+        Assert.Null(line.PendingCondition);
+        Assert.Null(line.PendingMoltingStage);
+    }
+
+    [Fact]
+    public async Task ContinueRaising_AppliesSubmittedConditionAndStageOnlyOnCompletion()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var crab = fixture.Crabs[0];
+        var line = fixture.Lines[0];
+
+        await fixture.Service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id,
+            new SubmitHarvestAssignmentResultsRequest(
+            [
+                new HarvestAssignmentResultRequest(
+                    AssignmentLineId: line.Id,
+                    Outcome: HarvestAssignmentOutcome.ContinueRaising,
+                    Reason: "Đã lột, tiếp tục nuôi",
+                    MoltConfirmed: true,
+                    CurrentCondition: "Premolt",
+                    CurrentMoltingStage: "pre-molt")
+            ]));
+
+        Assert.Equal(CrabCondition.Normal, crab.Condition);
+        Assert.Equal(string.Empty, crab.MoltingStage);
+        Assert.Equal(CrabCondition.Premolt, line.PendingCondition);
+        Assert.Equal("pre-molt", line.PendingMoltingStage);
+
+        await fixture.Service.CompleteAssignmentAsync(
+            fixture.Assignment.Id,
+            new CompleteHarvestAssignmentRequest());
+
+        Assert.Equal(CrabStatus.Alive, crab.Status);
+        Assert.Equal(CrabCondition.Premolt, crab.Condition);
+        Assert.Equal("pre-molt", crab.MoltingStage);
+
+        var history = Assert.Single(fixture.UnitOfWork.Object
+            .CrabStatusHistories.Query());
+        Assert.Equal(CrabCondition.Normal, history.OldCondition);
+        Assert.Equal(CrabCondition.Premolt, history.NewCondition);
+    }
+
+    [Fact]
+    public async Task ChangingConfirmedContinueRaisingToHarvestedClearsPendingMolt()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var line = fixture.Lines[0];
+
+        await fixture.Service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id,
+            new SubmitHarvestAssignmentResultsRequest(
+            [
+                new HarvestAssignmentResultRequest(
+                    AssignmentLineId: line.Id,
+                    Outcome: HarvestAssignmentOutcome.ContinueRaising,
+                    Reason: "Đã lột",
+                    MoltConfirmed: true)
+            ]));
+
+        await fixture.Service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id,
+            new SubmitHarvestAssignmentResultsRequest(
+            [
+                new HarvestAssignmentResultRequest(
+                    AssignmentLineId: line.Id,
+                    Outcome: HarvestAssignmentOutcome.Harvested,
+                    WeightGram: 350,
+                    Grade: "M",
+                    CarapaceLengthMm: 72,
+                    CarapaceWidthMm: 85,
+                    HarvestedAt: DateTimeOffset.UtcNow,
+                    MoltConfirmed: false)
+            ]));
+
+        Assert.False(line.PendingMoltConfirmed);
+
+        await fixture.Service.CompleteAssignmentAsync(
+            fixture.Assignment.Id,
+            new CompleteHarvestAssignmentRequest());
+
+        Assert.Empty(fixture.MoltingRecords);
+    }
+
+    [Fact]
+    public async Task ChangingConfirmedContinueRaisingToDiedRequiresNewMoltConfirmation()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var crab = fixture.Crabs[0];
+        var line = fixture.Lines[0];
+
+        await fixture.Service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id,
+            new SubmitHarvestAssignmentResultsRequest(
+            [
+                new HarvestAssignmentResultRequest(
+                    AssignmentLineId: line.Id,
+                    Outcome: HarvestAssignmentOutcome.ContinueRaising,
+                    Reason: "Đã lột",
+                    MoltConfirmed: true)
+            ]));
+
+        var deathBoxId = crab.BoxId;
+        crab.Status = CrabStatus.Dead;
+        crab.Condition = CrabCondition.Dead;
+        crab.BoxId = null;
+        fixture.MortalityRecords.Add(new CrabMortalityRecord
+        {
+            CrabId = crab.Id,
+            BoxId = deathBoxId,
+            MortalityDate = DateTime.UtcNow,
+            Cause = MortalityCause.Unknown,
+            RecordedBy = Guid.NewGuid()
+        });
+
+        await fixture.Service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id,
+            new SubmitHarvestAssignmentResultsRequest(
+            [
+                new HarvestAssignmentResultRequest(
+                    AssignmentLineId: line.Id,
+                    Outcome: HarvestAssignmentOutcome.Died,
+                    Notes: "Phát hiện chết",
+                    MoltConfirmed: false)
+            ]));
+
+        Assert.False(line.PendingMoltConfirmed);
+
+        await fixture.Service.CompleteAssignmentAsync(
+            fixture.Assignment.Id,
+            new CompleteHarvestAssignmentRequest());
+
+        Assert.Empty(fixture.MoltingRecords);
     }
 
     [Fact]
@@ -390,6 +549,95 @@ public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
         Assert.Equal(voucher.Lines.Single().Id, frozenItem.HarvestLineId);
         Assert.Equal("PendingInbound", frozenItem.StockState);
         Assert.Equal(frozenItem.BarcodeValue, Assert.Single(result.Data.CrabLabels!).BarcodeValue);
+    }
+
+    [Fact]
+    public async Task CompleteAssignment_WithDiedCrabCompletesLineWithoutSkippingOrCreatingVoucher()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var crab = fixture.Crabs[0];
+        var line = fixture.Lines[0];
+        crab.Status = CrabStatus.Dead;
+        crab.Condition = CrabCondition.Dead;
+        crab.BoxId = null;
+        fixture.MortalityRecords.Add(new CrabMortalityRecord
+        {
+            CrabId = crab.Id,
+            MortalityDate = DateTime.UtcNow,
+            Cause = MortalityCause.Unknown,
+            RecordedBy = Guid.NewGuid()
+        });
+
+        await fixture.Service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id,
+            new SubmitHarvestAssignmentResultsRequest(
+            [
+                new HarvestAssignmentResultRequest(
+                    AssignmentLineId: line.Id,
+                    Outcome: HarvestAssignmentOutcome.Died,
+                    Notes: "Phát hiện cua chết")
+            ]));
+
+        Assert.Equal(HarvestAssignmentLineStatus.InProgress, line.Status);
+        Assert.Equal(HarvestAssignmentOutcome.Died, line.Outcome);
+        Assert.Equal("Phát hiện cua chết", line.Notes);
+
+        var result = await fixture.Service.CompleteAssignmentAsync(
+            fixture.Assignment.Id,
+            new CompleteHarvestAssignmentRequest("Không có cua thu hoạch"));
+
+        Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
+        Assert.Equal(HarvestAssignmentLineStatus.Died, line.Status);
+        Assert.Empty(fixture.Vouchers);
+        Assert.Null(result.Data!.VoucherId);
+        Assert.Equal(1, result.Data.DiedCount);
+    }
+
+    [Fact]
+    public async Task CompleteAssignment_WithDiedCrabAndConfirmedMoltRecordsBothEvents()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var crab = fixture.Crabs[0];
+        var line = fixture.Lines[0];
+        var deathBoxId = crab.BoxId;
+        crab.Status = CrabStatus.Dead;
+        crab.Condition = CrabCondition.Dead;
+        crab.BoxId = null;
+        fixture.MortalityRecords.Add(new CrabMortalityRecord
+        {
+            CrabId = crab.Id,
+            MortalityDate = DateTime.UtcNow,
+            Cause = MortalityCause.Unknown,
+            RecordedBy = Guid.NewGuid(),
+            BoxId = deathBoxId
+        });
+
+        await fixture.Service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id,
+            new SubmitHarvestAssignmentResultsRequest(
+            [
+                new HarvestAssignmentResultRequest(
+                    AssignmentLineId: line.Id,
+                    Outcome: HarvestAssignmentOutcome.Died,
+                    Notes: "Dấu hiệu đã lột trước khi chết",
+                    MoltConfirmed: true)
+            ]));
+
+        var result = await fixture.Service.CompleteAssignmentAsync(
+            fixture.Assignment.Id,
+            new CompleteHarvestAssignmentRequest());
+
+        Assert.Equal(CrabStatus.Dead, crab.Status);
+        Assert.Equal(CrabCondition.Dead, crab.Condition);
+        Assert.NotNull(crab.MoltedAt);
+        Assert.Equal(HarvestAssignmentLineStatus.Died, line.Status);
+        Assert.Empty(fixture.Vouchers);
+        Assert.Null(result.Data!.VoucherId);
+
+        var moltRecord = Assert.Single(fixture.MoltingRecords);
+        Assert.Equal(deathBoxId, moltRecord.BoxId);
+        Assert.Equal("mortality-observation", moltRecord.Source);
+        Assert.Contains("observed molt signs", moltRecord.Notes);
     }
 
     [Fact]
@@ -1238,6 +1486,7 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
         public List<FrozenCrabItem> FrozenCrabItems { get; }
         public List<HarvestVoucher> Vouchers { get; }
         public List<MoltingRecord> MoltingRecords { get; }
+        public List<CrabMortalityRecord> MortalityRecords { get; }
 
 
         /// <summary>
@@ -1382,6 +1631,7 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
 
             Vouchers = new List<HarvestVoucher>();
             MoltingRecords = new List<MoltingRecord>();
+            MortalityRecords = new List<CrabMortalityRecord>();
 
             var harvestLines = new List<HarvestLine>();
             var harvestHistories = new List<CrabHarvestHistory>();
@@ -1523,6 +1773,8 @@ UnitOfWork.Setup(x => x.FarmingAreas)
                 .Returns(CreateRepository(crabStatusHistories).Object);
             UnitOfWork.Setup(x => x.MoltingRecords)
                 .Returns(CreateRepository(MoltingRecords).Object);
+            UnitOfWork.Setup(x => x.CrabMortalityRecords)
+                .Returns(CreateRepository(MortalityRecords).Object);
             UnitOfWork.Setup(x => x.BoxStatusHistories)
                 .Returns(CreateRepository(boxStatusHistories).Object);
             UnitOfWork.Setup(x => x.CrabBoxAllocations)

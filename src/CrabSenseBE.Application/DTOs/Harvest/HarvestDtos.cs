@@ -275,7 +275,9 @@ public record HarvestAssignmentResultRequest(
     decimal? CarapaceWidthMm = null, // Chiều rộng mai
     DateTimeOffset? HarvestedAt = null, // Thời điểm thu hoạch
     IReadOnlyList<string>? PhotoUrls = null,
-    bool MoltConfirmed = false); // để biết cua thu hoạch do lột hay do hết ngày quy định nhưng vẫn chưa lột
+    bool MoltConfirmed = false, // để biết cua thu hoạch do lột hay do hết ngày quy định nhưng vẫn chưa lột
+    string? CurrentCondition = null,
+    string? CurrentMoltingStage = null);
 
 public record SubmitHarvestAssignmentResultsRequest(
     IReadOnlyCollection<HarvestAssignmentResultRequest> Lines,
@@ -290,7 +292,8 @@ public record HarvestAssignmentResultDto(
     int HarvestedCount,
     int DeferredCount,
     Guid? FrozenLotId = null,
-    IReadOnlyList<HarvestCrabLabelDto>? CrabLabels = null);
+    IReadOnlyList<HarvestCrabLabelDto>? CrabLabels = null,
+    int DiedCount = 0);
 
 public record HarvestAssignmentListItemDto(
 Guid Id,
@@ -305,7 +308,8 @@ int LineCount,
 int HarvestedCount,
 int DeferredCount,
 int VoucherCount,
-int SkippedCount = 0);
+int SkippedCount = 0,
+int DiedCount = 0);
 
 public record HarvestAssignmentLineDetailDto(
     Guid Id,
@@ -332,7 +336,9 @@ public record HarvestAssignmentLineDetailDto(
     decimal? PendingCarapaceWidthMm,
     DateTime? PendingHarvestedAt,
     IReadOnlyList<string>? PendingPhotoUrls,
-    bool? PendingMoltConfirmed = null);
+    bool? PendingMoltConfirmed = null,
+    string? PendingCurrentCondition = null,
+    string? PendingCurrentMoltingStage = null);
 
 public record HarvestAssignmentVoucherDto(
     Guid Id,

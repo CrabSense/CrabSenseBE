@@ -325,6 +325,7 @@ public enum HarvestAssignmentLineStatus
     // Staff đã kiểm tra nhưng cua chưa đạt; cua tiếp tục được nuôi.
     // Lần kiểm tra tiếp theo sẽ nằm trong Assignment mới.
     Deferred,
+    Died,
 
     // Giữ lại cho trường hợp không đủ điều kiện hoặc các luồng hiện hữu.
     Ineligible,
@@ -348,5 +349,6 @@ public enum HarvestReviewStatus
 public enum HarvestAssignmentOutcome
 {
     Harvested,
-    ContinueRaising
+    ContinueRaising,
+    Died
 }

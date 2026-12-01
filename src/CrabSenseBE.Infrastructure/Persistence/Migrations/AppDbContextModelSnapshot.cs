@@ -3486,6 +3486,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("Outcome")
                         .HasColumnType("text");
 
+                    b.Property<string>("PendingCondition")
+                        .HasColumnType("text");
+
                     b.Property<DateTime?>("PendingHarvestedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3493,6 +3496,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
                         .HasDefaultValue(false);
+
+                    b.Property<string>("PendingMoltingStage")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<string>("Status")
                         .IsRequired()
