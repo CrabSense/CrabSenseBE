@@ -1195,6 +1195,10 @@ public class AppDbContext : DbContext
 
             entity.Property(x => x.Outcome)
                 .HasConversion<string>();
+            entity.Property(x => x.PendingCondition)
+                .HasConversion<string>();
+            entity.Property(x => x.PendingMoltingStage)
+                .HasMaxLength(32);
             entity.Property(x => x.HarvestCarapaceLengthMm).HasPrecision(10, 2);
             entity.Property(x => x.HarvestCarapaceWidthMm).HasPrecision(10, 2);
             entity.Property(x => x.PendingMoltConfirmed).HasDefaultValue(false);
