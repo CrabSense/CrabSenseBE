@@ -27,7 +27,7 @@ public sealed class RailsController : ControllerBase
         _configuration = configuration;
     }
 
-    // 2026-11-30 23:39 (+07): quản trị hệ thống chỉ thêm, nối, cho dùng hoặc khóa, gỡ. Quản trị viên trại thiết lập và
+    // 2026-12-01 11:49 (+07): quản trị hệ thống chỉ xem danh sách và cho dùng hoặc khóa. Quản trị viên trại thêm, thiết lập và
     // điều khiển. Quản lý trại dùng. RailDesk còn lọc theo khu được giao.
     private const string FarmReaders = AppRoles.FarmManage + "," + AppRoles.FarmManager;
 
@@ -87,8 +87,15 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Detail(Guid id, CancellationToken ct)
         => Ok(ApiResponse<RailStatus>.Ok(await _desk.StatusAsync(id, ct)));
 
+    // 2026-12-01 11:49 (+07): mạch đang chờ được chọn cho khung ray.
+    [HttpGet("boards")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> Boards(CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailBoardView>>.Ok(await _desk.BoardsAsync(ct)));
+
+    // 2026-12-01 11:49 (+07): thêm, đổi mạch và gỡ khung do quản trị viên trại làm; chọn mạch là duyệt.
     [HttpPost]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Register([FromBody] RegisterRailBody body, CancellationToken ct)
     {
         var id = await _desk.RegisterAsync(
@@ -99,7 +106,7 @@ public sealed class RailsController : ControllerBase
 
     // 2026-11-29 20:15 (+07): sửa liên kết, xóa khung chưa dùng, gỡ hộp khỏi ô, xác nhận đã về gốc.
     [HttpPut("{id:guid}")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Update(Guid id, [FromBody] RailEditBody body, CancellationToken ct)
     {
         await _desk.UpdateRailAsync(
@@ -108,7 +115,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
     {
         await _desk.DeleteRailAsync(id, ct);

@@ -145,7 +145,10 @@ public sealed record RailLayoutView(
     Guid FarmingAreaId,
     Guid? FarmingRowId,
     int Tiers,
-    int Columns);
+    int Columns,
+    // 2026-12-01 13:33 (+07): quản trị viên trại xem và đổi controller của khung.
+    Guid ControllerDeviceId,
+    string ControllerCode);
 
 // 2026-11-30 00:20 (+07): dãy trong khu, dùng cho ô chọn dãy khi đăng ký khung ray.
 public sealed record RailRowView(
@@ -166,6 +169,15 @@ public sealed record RailSlotView(
     string StopStatus,
     // 2026-11-30 23:00 (+07): mã các con cua đang ở hộp. Đúng một con thì ảnh chụp được gắn với con đó.
     IReadOnlyList<string> CrabCodes);
+
+// 2026-12-01 11:49 (+07): mạch khung ray đã nối Kiosk mà chưa gắn khung nào, để quản trị viên trại chọn.
+public sealed record RailBoardView(
+    Guid DeviceId,
+    string DeviceCode,
+    Guid FarmingAreaId,
+    string FarmingAreaName,
+    string KioskCode,
+    string? IpAddress);
 
 /// <summary>
 /// Ghi luật khung ray vào khu, hộp và bộ điều khiển đang có.
@@ -203,11 +215,14 @@ public sealed class RailDesk
         CancellationToken ct = default,
         string? controllerCode = null)
     {
-        var actor = await RequirePlatformAsync(ct);
+        var actor = await RequireAsync(ct);
         code = code.Trim();
         _ = await _uow.FarmingAreas.GetByIdAsync(areaId, ct)
             ?? throw AppException.NotFound("FarmingArea");
+        await _areas.EnsureAsync(areaId, manage: true, ct);
         var device = await ResolveControllerAsync(areaId, controllerId, controllerCode, code, ct);
+        RequireRailBoard(device);
+        kioskId = device.KioskId ?? kioskId;
         await CheckLinksAsync(null, areaId, device, code, kioskId, cameraId, ct);
 
         var rail = new CameraRail
@@ -218,7 +233,9 @@ public sealed class RailDesk
             CameraDeviceId = cameraId,
             Code = code
         };
+        await AcceptBoardAsync(device, ct);
         await _uow.CameraRails.AddAsync(rail, ct);
+        await LinkOnlyAiServiceAsync(device.Id, ct);
         await AuditAsync(actor.Id, rail.Id, "register", "=> " + code, ct);
         await _uow.SaveChangesAsync(ct);
         return rail.Id;
@@ -234,15 +251,28 @@ public sealed class RailDesk
         CancellationToken ct = default,
         string? controllerCode = null)
     {
-        var actor = await RequirePlatformAsync(ct);
-        var rail = await LoadRailAsync(railId, ct);
+        var (actor, rail) = await RequireSetupAsync(railId, ct);
         code = code.Trim();
         var device = await ResolveControllerAsync(rail.FarmingAreaId, controllerId, controllerCode, code, ct);
+        var controllerChanged = rail.ControllerDeviceId != device.Id;
+        if (controllerChanged)
+        {
+            RequireRailBoard(device);
+            kioskId = device.KioskId;
+        }
+        else
+        {
+            kioskId = device.KioskId ?? kioskId;
+        }
         await CheckLinksAsync(rail.Id, rail.FarmingAreaId, device, code, kioskId, cameraId, ct);
         controllerId = device.Id;
-        var controllerChanged = rail.ControllerDeviceId != controllerId;
         if (controllerChanged && rail.CurrentKind is not null)
             throw AppException.BadRequest("BR-78");
+        if (controllerChanged)
+        {
+            await AcceptBoardAsync(device, ct);
+            await LinkOnlyAiServiceAsync(device.Id, ct);
+        }
         var before = Links(rail);
         rail.Code = code;
         rail.ControllerDeviceId = device.Id;
@@ -262,8 +292,7 @@ public sealed class RailDesk
     // 2026-11-29 20:15 (+07): chỉ xóa khung chưa có lịch sử chụp, ví dụ đăng ký nhầm.
     public async Task DeleteRailAsync(Guid railId, CancellationToken ct = default)
     {
-        var actor = await RequirePlatformAsync(ct);
-        var rail = await LoadRailAsync(railId, ct);
+        var (actor, rail) = await RequireSetupAsync(railId, ct);
         if (rail.CurrentKind is not null)
             throw AppException.BadRequest("BR-78");
         if (await _uow.RailCaptureRuns.AnyAsync(x => x.CameraRailId == railId, ct))
@@ -297,6 +326,72 @@ public sealed class RailDesk
         _uow.CameraRails.Update(rail);
         await AuditAsync(actor.Id, rail.Id, enabled ? "enable" : "disable", Links(rail), ct);
         await _uow.SaveChangesAsync(ct);
+    }
+
+    // 2026-12-01 11:49 (+07): mạch đã báo lên qua Kiosk của khu mình quản trị và chưa gắn khung nào.
+    public async Task<IReadOnlyList<RailBoardView>> BoardsAsync(CancellationToken ct = default)
+    {
+        var actor = await RequireAsync(ct);
+        if (actor.Role != UserRole.FarmAdministrator)
+            throw AppException.Forbidden("BR-73");
+        var areaIds = (await _areas.AreaIdsAsync(ct))?.ToList() ?? new List<Guid>();
+        var devices = (await _uow.Devices.FindAsync(
+                d => d.KioskId != null && d.FarmingAreaId != null && areaIds.Contains(d.FarmingAreaId.Value)
+                    && d.DeviceCode.ToLower().StartsWith("railcam-")
+                    && d.EdgeState != "Rejected" && d.EdgeState != "Revoked", ct))
+            .ToList();
+        var deviceIds = devices.Select(d => d.Id).ToList();
+        var used = (await _uow.CameraRails.FindAsync(r => deviceIds.Contains(r.ControllerDeviceId), ct))
+            .Select(r => r.ControllerDeviceId).ToHashSet();
+        var kiosks = (await _uow.FarmKiosks.FindAsync(k => areaIds.Contains(k.FarmingAreaId), ct))
+            .Where(k => k.Status != "Revoked")
+            .ToDictionary(k => k.Id);
+        var areas = (await _uow.FarmingAreas.FindAsync(a => areaIds.Contains(a.Id), ct))
+            .ToDictionary(a => a.Id, a => a.Name);
+        return devices
+            .Where(d => !used.Contains(d.Id) && kiosks.ContainsKey(d.KioskId!.Value))
+            .Select(d => new RailBoardView(
+                d.Id, d.DeviceCode, d.FarmingAreaId!.Value, areas.GetValueOrDefault(d.FarmingAreaId.Value, string.Empty),
+                kiosks[d.KioskId!.Value].Code, d.IpAddress))
+            .OrderBy(x => x.FarmingAreaName).ThenBy(x => x.DeviceCode)
+            .ToList();
+    }
+
+    public static bool IsRailBoard(string? deviceCode)
+        => deviceCode?.StartsWith("RailCam-", StringComparison.OrdinalIgnoreCase) == true;
+
+    private static void RequireRailBoard(Device device)
+    {
+        if (!IsRailBoard(device.DeviceCode))
+            throw AppException.BadRequest("Mã controller khung ray có dạng RailCam-XXXX.");
+    }
+
+    // 2026-12-01 11:49 (+07): chọn mạch cho khung là duyệt. Mạch khung ray không dùng khóa riêng nên không cấp khóa.
+    private async Task AcceptBoardAsync(Device device, CancellationToken ct)
+    {
+        if (device.EdgeState is "Rejected" or "Revoked")
+            throw AppException.Conflict("Controller này đã bị từ chối hoặc thu hồi, chưa chọn được.");
+        if (device.KioskId is Guid kioskId
+            && (await _uow.FarmKiosks.GetByIdAsync(kioskId, ct))?.Status == "Revoked")
+            throw AppException.Conflict("Kiosk của controller này đã bị thu hồi.");
+        if (device.EdgeState != "Pending")
+            return;
+        device.EdgeState = "Approved";
+        device.PendingSecret = null;
+        _uow.Devices.Update(device);
+    }
+
+    // 2026-12-01 11:49 (+07): chỉ có đúng một dịch vụ AI đang bật thì nối luôn, nhiều hơn thì quản trị hệ thống chọn.
+    private async Task LinkOnlyAiServiceAsync(Guid deviceId, CancellationToken ct)
+    {
+        var services = (await _uow.AiManagedServices.FindAsync(x => x.IsEnabled, ct)).Take(2).ToList();
+        if (services.Count != 1)
+            return;
+        var serviceId = services[0].Id;
+        if (await _uow.AiCameraAssignments.AnyAsync(x => x.AiServiceId == serviceId && x.DeviceId == deviceId, ct))
+            return;
+        await _uow.AiCameraAssignments.AddAsync(
+            new AiCameraAssignment { AiServiceId = serviceId, DeviceId = deviceId }, ct);
     }
 
     public async Task<IReadOnlyList<RailPlatformView>> PlatformListAsync(CancellationToken ct = default)
@@ -365,6 +460,10 @@ public sealed class RailDesk
         var device = await _uow.Devices.GetByIdAsync(rail.ControllerDeviceId, ct)
             ?? throw AppException.NotFound("Device");
         device.FarmingAreaId = areaId;
+        // 2026-12-01 13:57 (+07): controller rời khu thì nhả Kiosk cũ, để nối được Kiosk của khu mới.
+        if (device.KioskId is Guid ownKiosk
+            && (await _uow.FarmKiosks.GetByIdAsync(ownKiosk, ct))?.FarmingAreaId != areaId)
+            device.KioskId = null;
         _uow.Devices.Update(device);
         // Camera khai riêng ở khu cũ thì bỏ liên kết, không kéo thiết bị khác đi theo.
         if (rail.CameraDeviceId is Guid cameraId && cameraId != device.Id
@@ -401,6 +500,7 @@ public sealed class RailDesk
     }
 
     // 2026-11-30 23:39 (+07): thiết lập khung chỉ dành cho quản trị viên của đúng khu, và khung đang được cho dùng.
+    // 2026-12-01 11:49 (+07): gồm cả thêm, đổi mạch và gỡ khung; quản trị hệ thống chỉ còn xem danh sách và cho dùng hoặc khóa.
     private async Task<(AppUser Actor, CameraRail Rail)> RequireSetupAsync(Guid railId, CancellationToken ct)
     {
         var actor = await RequireAsync(ct);
@@ -423,14 +523,14 @@ public sealed class RailDesk
         if (typed.Length == 0)
         {
             if (controllerId is not Guid id || id == Guid.Empty)
-                throw AppException.BadRequest("Nhập mã bộ mạch.");
+                throw AppException.BadRequest("Chọn controller.");
             return await _uow.Devices.GetByIdAsync(id, ct)
                 ?? throw AppException.NotFound("Device");
         }
 
         if (typed.Length > 100 || typed is "." or ".."
             || !typed.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or ':' or '-'))
-            throw AppException.BadRequest("Mã bộ mạch tối đa 100 ký tự chữ không dấu, số, dấu gạch, chấm hoặc hai chấm.");
+            throw AppException.BadRequest("Mã controller tối đa 100 ký tự chữ không dấu, số, dấu gạch, chấm hoặc hai chấm.");
         var key = typed.ToLowerInvariant();
         var device = await _uow.Devices.FirstOrDefaultAsync(d => d.DeviceCode.ToLower() == key, ct);
         if (device is null)
@@ -607,11 +707,19 @@ public sealed class RailDesk
     }
 
     // 2026-11-29 19:48 (+07): quản trị trại lắp hộp vào ô nên cần thấy danh sách khung và các ô.
+    // 2026-12-01 13:33 (+07): kèm mã controller của từng khung.
     public async Task<IReadOnlyList<RailLayoutView>> LayoutsAsync(CancellationToken ct = default)
-        => (await VisibleRailsAsync(ct))
+    {
+        var rails = (await VisibleRailsAsync(ct)).ToList();
+        var deviceIds = rails.Select(x => x.ControllerDeviceId).ToList();
+        var codes = (await _uow.Devices.FindAsync(d => deviceIds.Contains(d.Id), ct))
+            .ToDictionary(d => d.Id, d => d.DeviceCode);
+        return rails
             .Select(x => new RailLayoutView(
-                x.Id, x.Code, x.FarmingAreaId, x.FarmingRowId, x.TierCount, x.ColumnCount))
+                x.Id, x.Code, x.FarmingAreaId, x.FarmingRowId, x.TierCount, x.ColumnCount,
+                x.ControllerDeviceId, codes.GetValueOrDefault(x.ControllerDeviceId, string.Empty)))
             .ToList();
+    }
 
     // 2026-11-30 23:39 (+07): dãy trong khu cho ô chọn dãy ở màn thiết lập của trại.
     public async Task<IReadOnlyList<RailRowView>> RowsAsync(Guid areaId, CancellationToken ct = default)

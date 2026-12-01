@@ -13,6 +13,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace CrabSenseBE.UnitTests.Api;
 
+// 2026-12-01 13:26 (+07): thêm khung ray nay do quản trị viên trại làm, không còn quản trị hệ thống.
 // 2026-11-29 19:48 (+07): gọi qua HTTP thật của máy chủ thử để kiểm đường dẫn, quyền và dữ liệu trả về.
 public sealed class RailApiTests
 {
@@ -584,7 +585,7 @@ public sealed class RailApiTests
         await db.SaveChangesAsync();
 
         RailDesk Desk(Guid userId) => new(new UnitOfWork(db), new FixedUser(userId));
-        var railId = await Desk(admin.Id).RegisterAsync(area.Id, device.Id, "RAY-H");
+        var railId = await Desk(farmAdmin.Id).RegisterAsync(area.Id, device.Id, "RAY-H");
         await Desk(farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
