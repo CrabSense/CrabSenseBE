@@ -471,7 +471,7 @@ public class RailRoundTests
             AssignedByUserId = farmAdmin.Id
         });
         await db.SaveChangesAsync();
-        var railId = await new RailDesk(new UnitOfWork(db), new FixedUser(admin.Id))
+        var railId = await new RailDesk(new UnitOfWork(db), new FixedUser(farmAdmin.Id))
             .RegisterAsync(area.Id, device.Id, "RAY-" + mark);
         var desk = new RailDesk(new UnitOfWork(db), new FixedUser(farmAdmin.Id));
         await desk.SetLimitsAsync(railId, 800, 600);

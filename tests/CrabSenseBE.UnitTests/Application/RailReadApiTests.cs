@@ -326,7 +326,7 @@ public partial class RailReadApiTests
         var device = new Device { DeviceCode = "RailCam-A2", FarmingAreaId = a.AreaId, DeviceType = "esp32" };
         db.Devices.Add(device);
         await db.SaveChangesAsync();
-        var second = await Desk(db, a.AdminId).RegisterAsync(a.AreaId, device.Id, "RAY-A2");
+        var second = await Desk(db, a.FarmAdminId).RegisterAsync(a.AreaId, device.Id, "RAY-A2");
         await ((Func<Task>)(() => Desk(db, a.FarmAdminId).SetRowAsync(second, row.Id)))
             .Should().ThrowAsync<AppException>().WithMessage("Dãy đã có khung ray khác.");
 
@@ -346,8 +346,8 @@ public partial class RailReadApiTests
         db.Devices.AddRange(inB, inA);
         await db.SaveChangesAsync();
 
-        await Desk(db, a.AdminId).RegisterAsync(b.AreaId, inB.Id, "RAY-A");
-        await ((Func<Task>)(() => Desk(db, a.AdminId).RegisterAsync(a.AreaId, inA.Id, "RAY-A")))
+        await Desk(db, b.FarmAdminId).RegisterAsync(b.AreaId, inB.Id, "RAY-A");
+        await ((Func<Task>)(() => Desk(db, a.FarmAdminId).RegisterAsync(a.AreaId, inA.Id, "RAY-A")))
             .Should().ThrowAsync<AppException>().WithMessage("Khu này đã có khung ray mang mã đó.");
     }
 
@@ -458,7 +458,7 @@ public partial class RailReadApiTests
             });
             await db.SaveChangesAsync();
 
-            var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
+            var railId = await Desk(db, farmAdmin.Id).RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
             await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
             for (var i = 0; i < boxRows.Count; i++)
             {

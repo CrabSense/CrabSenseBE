@@ -584,7 +584,7 @@ public sealed class RailApiTests
         await db.SaveChangesAsync();
 
         RailDesk Desk(Guid userId) => new(new UnitOfWork(db), new FixedUser(userId));
-        var railId = await Desk(admin.Id).RegisterAsync(area.Id, device.Id, "RAY-H");
+        var railId = await Desk(farmAdmin.Id).RegisterAsync(area.Id, device.Id, "RAY-H");
         await Desk(farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);

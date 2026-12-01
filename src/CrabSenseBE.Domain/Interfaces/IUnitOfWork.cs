@@ -74,6 +74,9 @@ public interface IUnitOfWork : IDisposable
     IRepository<ObservationEvent> ObservationEvents { get; }
     IRepository<TrainingLabel> TrainingLabels { get; }
     IRepository<EdgeCommand> EdgeCommands { get; }
+    // 2026-12-01 11:49 (+07): nối mạch khung ray với dịch vụ AI.
+    IRepository<AiManagedService> AiManagedServices { get; }
+    IRepository<AiCameraAssignment> AiCameraAssignments { get; }
     IRepository<CameraRail> CameraRails { get; }
     IRepository<RailBoxSlot> RailBoxSlots { get; }
     IRepository<RailCaptureRequest> RailCaptureRequests { get; }
