@@ -66,6 +66,12 @@ public class FarmLotService : IFarmLotService
         if (req.DeadOnArrival < 0 || req.DeadOnArrival > req.Quantity)
             throw AppException.BadRequest("DeadOnArrival must be between 0 and Quantity.");
 
+        if (req.StockedAt.HasValue)
+        {
+            throw AppException.BadRequest(
+                "StockedAt is managed by the stocking workflow.");
+        }
+
         var importDate = req.ImportDate is { } d && d != default ? d : DateTime.UtcNow;
         var areaIds = await RequireCreateAreasAsync(req, ct);
         var code = string.IsNullOrWhiteSpace(req.LotCode)
@@ -88,10 +94,10 @@ public class FarmLotService : IFarmLotService
             ShippingCostVnd = NonNegOrNull(req.ShippingCostVnd),
             OtherCostVnd = NonNegOrNull(req.OtherCostVnd),
             Condition = ParseCondition(req.Condition),
-            Status = "Pending",
+            Status = CrabLotStatuses.Pending,
             DeadOnArrival = req.DeadOnArrival,
             Notes = TrimOrNull(req.Notes),
-            StockedAt = req.StockedAt is { } stocked && stocked != default ? stocked : importDate
+            StockedAt = null
         };
         RecalcDerived(lot);
         await _uow.CrabLots.AddAsync(lot, ct);
@@ -103,8 +109,9 @@ public class FarmLotService : IFarmLotService
 
         var links = await LoadLinksAsync(ct);
         var placed = await LoadPlacedCountsAsync(ct);
-        return ApiResponse<CrabLotDto>.Ok(MapLot(lot, placed, links),
-            $"Imported {lot.LotCode}. Next: place crabs into boxes.");
+        return ApiResponse<CrabLotDto>.Ok(
+            MapLot(lot, placed, links),
+            $"Imported {lot.LotCode}. Pending inspection.");
     }
 
     public async Task<ApiResponse<CrabLotDto>> UpdateLotAsync(Guid id, UpdateCrabLotRequest req, CancellationToken ct = default)
@@ -114,7 +121,12 @@ public class FarmLotService : IFarmLotService
         var links = await LoadLinksAsync(ct);
         await EnsureLotManageAsync(links, lot.Id, ct);
         if (lot.ClosedAt is not null)
-            throw AppException.Conflict("Lô đã kết thúc, không sửa thông tin.");
+        {
+            throw AppException.Conflict(
+                "Lô đã kết thúc, không sửa thông tin.");
+        }
+
+        EnsureWorkflowFieldsUnchanged(lot, req);
 
         IReadOnlyList<Guid>? replacementAreas = null;
         if (req.FarmingAreaIds is not null)
@@ -153,15 +165,8 @@ public class FarmLotService : IFarmLotService
         if (lot.Quantity < registeredCount + lot.DeadOnArrival)
             throw AppException.Conflict(
                 $"Quantity không được nhỏ hơn RegisteredCount ({registeredCount}) + DeadOnArrival ({lot.DeadOnArrival}).");
-        if (req.Notes is not null) lot.Notes = TrimOrNull(req.Notes);
-        if (req.StockedAt is { } stocked && stocked != default) lot.StockedAt = stocked;
-        if (req.Status is not null)
-        {
-            var next = ParseWorkflowStatus(req.Status, allowCancel: true);
-            if (next is "Completed" or "Allocating")
-                throw AppException.BadRequest("Trạng thái phân bổ không dùng để kết thúc lô. Gọi POST /api/crab-lots/{id}/close.");
-            lot.Status = next;
-        }
+        if (req.Notes is not null)
+            lot.Notes = TrimOrNull(req.Notes);
         if (replacementAreas is not null)
             await ReplaceAreaLinksAsync(lot.Id, replacementAreas, ct);
         RecalcDerived(lot);
@@ -441,10 +446,14 @@ public class FarmLotService : IFarmLotService
             partial ? 0 : l.DeadOnArrival,
             partial ? null : l.Notes,
             l.ClosedAt is not null
-                ? "Closed"
-                : partial
-                    ? IsCancelled(l.Status) ? "Cancelled" : count > 0 ? "Allocating" : "Pending"
-                    : ResolveWorkflowStatus(l.Status, displayedCount, l.Quantity),
+            ? "Closed"
+            : partial
+                ? IsCancelled(l.Status)
+                    ? CrabLotStatuses.Cancelled
+                    : count > 0
+                        ? CrabLotStatuses.Allocating
+                        : CrabLotStatuses.Pending
+                : ResolveWorkflowStatus(l.Status),
             partial ? Array.Empty<string>() : JsonStringList.Parse(l.ImageUrlsJson),
             l.StockedAt,
             l.ClosedAt,
@@ -458,7 +467,8 @@ public class FarmLotService : IFarmLotService
             partial ? null : l.HarvestedCountAtClose,
             partial ? null : l.DeadCountAtClose,
             partial ? null : l.UnstockedCountAtClose,
-            partial ? null : l.MissingCountAtClose);
+            partial ? null : l.MissingCountAtClose,
+            partial ? null : ResolveWorkflowStatus(l.Status));
     }
 
     private async Task<List<Guid>> RequireCreateAreasAsync(CreateCrabLotRequest req, CancellationToken ct)
@@ -607,6 +617,54 @@ public class FarmLotService : IFarmLotService
         return ids.Distinct().ToList();
     }
 
+    /// <summary>
+    /// Prevents generic lot updates from changing workflow-controlled
+    /// properties. Unchanged values are accepted for API compatibility.
+    /// </summary>
+    private static void EnsureWorkflowFieldsUnchanged(
+        CrabLot lot,
+        UpdateCrabLotRequest request)
+    {
+        if (request.Status is not null)
+        {
+            var currentStatus =
+                CrabLotStatuses.Normalize(lot.Status);
+
+            var requestedStatus =
+                CrabLotStatuses.Normalize(request.Status);
+
+            if (requestedStatus is null)
+            {
+                throw AppException.BadRequest(
+                    "Invalid crab lot workflow status.");
+            }
+
+            if (currentStatus is null)
+            {
+                throw AppException.Conflict(
+                    "The crab lot has an unsupported workflow status.");
+            }
+
+            if (!string.Equals(
+                    currentStatus,
+                    requestedStatus,
+                    StringComparison.Ordinal))
+            {
+                throw AppException.Conflict(
+                    "Crab lot status can only be changed " +
+                    "through dedicated workflow operations.");
+            }
+        }
+
+        if (request.StockedAt.HasValue
+            && request.StockedAt != lot.StockedAt)
+        {
+            throw AppException.Conflict(
+                "StockedAt can only be changed " +
+                "through the stocking workflow.");
+        }
+    }
+
     private static void RecalcDerived(CrabLot lot)
     {
         if (lot.TotalWeightKg is > 0 && lot.Quantity > 0)
@@ -650,35 +708,21 @@ public class FarmLotService : IFarmLotService
         return $"{prefix}{(max + 1):D3}";
     }
 
-    private static string ResolveWorkflowStatus(string? stored, int placed, int quantity)
+    /// <summary>
+    /// Resolves the persisted workflow status without deriving
+    /// completion from the number of registered crabs.
+    /// </summary>
+    private static string ResolveWorkflowStatus(string stored)
     {
-        if (IsCancelled(stored)) return "Cancelled";
-        if (placed <= 0) return "Pending";
-        if (placed < quantity) return "Allocating";
-        return "Completed";
+        return CrabLotStatuses.Normalize(stored) ?? stored;
     }
 
-    private static bool IsCancelled(string? raw)
-    {
-        var key = (raw ?? "").Trim().ToLowerInvariant().Replace(" ", "", StringComparison.Ordinal);
-        return key is "cancelled" or "canceled" or "dahuy" or "đãhủy";
-    }
+    private static bool IsCancelled(string? raw) =>
+    CrabLotStatuses.Normalize(raw)
+        == CrabLotStatuses.Cancelled;
 
     private static bool IsLiving(CrabStatus status) =>
         status is CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined;
-
-    private static string ParseWorkflowStatus(string raw, bool allowCancel)
-    {
-        var key = raw.Trim().ToLowerInvariant().Replace(" ", "", StringComparison.Ordinal);
-        return key switch
-        {
-            "cancelled" or "canceled" or "dahuy" or "đãhủy" when allowCancel => "Cancelled",
-            "pending" or "choxuly" or "chờxửlý" => "Pending",
-            "allocating" or "inprogress" or "dangphanhop" or "đangphânhộp" => "Allocating",
-            "completed" or "done" or "hoantat" or "đãhoàntất" => "Completed",
-            _ => allowCancel && IsCancelled(raw) ? "Cancelled" : "Pending"
-        };
-    }
 
     private static string ParseCondition(string? raw)
     {

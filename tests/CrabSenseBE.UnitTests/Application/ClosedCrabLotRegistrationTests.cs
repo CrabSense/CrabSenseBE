@@ -6,6 +6,7 @@ using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.Domain.Enums;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -87,6 +88,58 @@ public sealed class ClosedCrabLotRegistrationTests
             unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()),
             Times.Never);
     }
+
+    [Fact]
+public async Task CreateCrab_ProtectedWorkflowStates_AreRejectedWithoutMutation()
+{
+    var lot = new CrabLot
+    {
+        Id = Guid.NewGuid(),
+        Quantity = 10,
+        Status = CrabLotStatuses.PendingApproval
+    };
+
+    var fixture = Fixture(lot);
+
+    var pendingApproval = () => fixture.Service.CreateCrabAsync(
+        new CreateCrabRequest(lot.Id));
+
+    var pendingError = await pendingApproval
+        .Should().ThrowAsync<AppException>();
+
+    pendingError.Which.StatusCode.Should().Be(409);
+
+    lot.Status = CrabLotStatuses.Completed;
+
+    var completed = () => fixture.Service.CreateCrabAsync(
+        new CreateCrabRequest(lot.Id));
+
+    var completedError = await completed
+        .Should().ThrowAsync<AppException>();
+
+    completedError.Which.StatusCode.Should().Be(409);
+
+    lot.Status = "InvalidStatus";
+
+    var invalid = () => fixture.Service.CreateCrabAsync(
+        new CreateCrabRequest(lot.Id));
+
+    var invalidError = await invalid
+        .Should().ThrowAsync<AppException>();
+
+    invalidError.Which.StatusCode.Should().Be(409);
+
+    fixture.Crabs.Verify(
+        repo => repo.AddAsync(
+            It.IsAny<Crab>(),
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+
+    fixture.UnitOfWork.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
 
     [Fact]
     public void UpdateCrabRequest_DoesNotExposeCrabLotId()

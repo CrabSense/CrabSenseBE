@@ -20,10 +20,21 @@ public sealed class CrabLotCloseSnapshotTests
     {
         var stockedAt = DateTime.UtcNow.AddDays(-2);
         var lot = Lot(stockedAt, quantity: 10, deadOnArrival: 2);
+
+        lot.Status = CrabLotStatuses.Allocating;
+
         var fixture = Fixture(lot);
 
         var result = await fixture.Service.CloseLotAsync(
             lot.Id, new CloseCrabLotRequest(ClosedAt: stockedAt.AddDays(1)));
+
+        lot.Status.Should().Be(CrabLotStatuses.Allocating);
+        lot.ClosedAt.Should().Be(stockedAt.AddDays(1));
+
+        result.Data!.Status.Should().Be("Closed");
+
+        result.Data.WorkflowStatus.Should()
+            .Be(CrabLotStatuses.Allocating);
 
         result.Data!.RegisteredCountAtClose.Should().Be(0);
         result.Data.AliveCountAtClose.Should().Be(0);

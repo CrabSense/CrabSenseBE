@@ -4,6 +4,7 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Common;
 using CrabSenseBE.Domain.Entities;
+using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
@@ -51,10 +52,45 @@ public class FarmLotServiceTests
         result.Data.Name.Should().Be("Lô cua tháng 9");
         result.Data.Quantity.Should().Be(100);
         result.Data.PlacedCount.Should().Be(0);
-        result.Data.Status.Should().Be("Pending");
+        result.Data.Status.Should().Be(CrabLotStatuses.Pending);
+        result.Data.WorkflowStatus.Should().Be(CrabLotStatuses.Pending);
+        result.Data.StockedAt.Should().BeNull();
+        result.Data.ClosedAt.Should().BeNull();
+
+        lotRepo.Verify(
+            repo => repo.AddAsync(
+                It.Is<CrabLot>(lot =>
+                    lot.Status == CrabLotStatuses.Pending
+                    && lot.StockedAt == null
+                    && lot.ClosedAt == null),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         result.Data.AverageWeightGram.Should().Be(125m);
         result.Data.CrabCostVnd.Should().Be(2_250_000m);
         result.Data.TotalCostVnd.Should().Be(2_350_000m);
+
+        var invalidCreate = () => Create().CreateLotAsync(
+            new CreateCrabLotRequest(
+                Name: "Invalid stocking timestamp",
+                Quantity: 10,
+                LotCode: "LOT-INVALID-STOCKED-AT",
+                StockedAt: DateTime.UtcNow));
+
+        var error = await invalidCreate.Should()
+            .ThrowAsync<AppException>();
+
+        error.Which.StatusCode.Should().Be(400);
+
+        lotRepo.Verify(
+            repo => repo.AddAsync(
+                It.IsAny<CrabLot>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [Fact]
@@ -91,7 +127,36 @@ public class FarmLotServiceTests
         var lot = result.Data!.Single();
         lot.Quantity.Should().Be(100);
         lot.PlacedCount.Should().Be(3);
-        lot.Status.Should().Be("Allocating");
+        lot.Status.Should().Be(CrabLotStatuses.Pending);
+        lot.WorkflowStatus.Should().Be(CrabLotStatuses.Pending);
+
+        lotRepo.Setup(
+                repo => repo.GetAllAsync(
+                    It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new CrabLot
+                {
+                    Id = lotId,
+                    LotCode = "L1",
+                    Name = "Full registration",
+                    ImportDate = DateTime.UtcNow,
+                    Quantity = 3,
+                    Status = CrabLotStatuses.Allocating
+                }
+            });
+
+        var fullyRegistered = (await Create().GetLotsAsync())
+            .Data!.Single();
+
+        fullyRegistered.Quantity.Should().Be(3);
+        fullyRegistered.PlacedCount.Should().Be(3);
+
+        fullyRegistered.Status.Should()
+            .Be(CrabLotStatuses.Allocating);
+
+        fullyRegistered.WorkflowStatus.Should()
+            .Be(CrabLotStatuses.Allocating);
     }
 
     [Fact]
@@ -280,7 +345,85 @@ public class FarmLotServiceTests
         var lot = (await Create().GetLotsAsync()).Data!.Single();
 
         lot.Status.Should().Be("Closed");
+        lot.WorkflowStatus.Should().Be(CrabLotStatuses.Completed);
+        lot.ClosedAt.Should().NotBeNull();
     }
+
+    [Fact]
+public async Task UpdateLot_WorkflowFieldsCannotBeChangedDirectly()
+{
+    var lot = new CrabLot
+    {
+        Id = Guid.NewGuid(),
+        LotCode = "LOT-WORKFLOW",
+        Name = "Original name",
+        Quantity = 10,
+        Status = CrabLotStatuses.Pending,
+        StockedAt = null
+    };
+
+    var lots = new Mock<IRepository<CrabLot>>();
+
+    lots.Setup(repo => repo.GetByIdAsync(
+            lot.Id,
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(lot);
+
+    _uow.Setup(unit => unit.CrabLots)
+        .Returns(lots.Object);
+
+    _uow.Setup(unit => unit.CrabLotAreas)
+        .Returns(RepoWithAll<CrabLotArea>().Object);
+
+    var service = Create();
+
+    var invalidStatus = () => service.UpdateLotAsync(
+        lot.Id,
+        new UpdateCrabLotRequest(
+            Name: "Unauthorized change",
+            Status: "InvalidStatus"));
+
+    var invalidStatusError = await invalidStatus
+        .Should().ThrowAsync<AppException>();
+
+    invalidStatusError.Which.StatusCode.Should().Be(400);
+
+    var statusBypass = () => service.UpdateLotAsync(
+        lot.Id,
+        new UpdateCrabLotRequest(
+            Name: "Unauthorized change",
+            Status: CrabLotStatuses.Allocating));
+
+    var statusError = await statusBypass
+        .Should().ThrowAsync<AppException>();
+
+    statusError.Which.StatusCode.Should().Be(409);
+
+    var timestampBypass = () => service.UpdateLotAsync(
+        lot.Id,
+        new UpdateCrabLotRequest(
+            Name: "Unauthorized change",
+            StockedAt: DateTime.UtcNow));
+
+    var timestampError = await timestampBypass
+        .Should().ThrowAsync<AppException>();
+
+    timestampError.Which.StatusCode.Should().Be(409);
+
+    lot.Name.Should().Be("Original name");
+    lot.Status.Should().Be(CrabLotStatuses.Pending);
+    lot.StockedAt.Should().BeNull();
+    lot.ConcurrencyVersion.Should().Be(0u);
+
+    lots.Verify(
+        repo => repo.Update(It.IsAny<CrabLot>()),
+        Times.Never);
+
+    _uow.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
 
     private static Mock<IRepository<T>> RepoWithAll<T>(params T[] items)
         where T : BaseEntity

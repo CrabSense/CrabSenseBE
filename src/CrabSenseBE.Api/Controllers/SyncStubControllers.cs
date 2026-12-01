@@ -728,15 +728,34 @@ private async Task ValidateSyncCommitAsync()
                     ? parsedLotId
                     : null;
             var validLots = new List<CrabLot>();
+
             foreach (var candidate in lots)
             {
-                if (requestedLotId.HasValue && candidate.Id != requestedLotId.Value)
+                if (requestedLotId.HasValue
+                    && candidate.Id != requestedLotId.Value)
+                {
                     continue;
-                var placed = await _uow.Crabs.CountAsync(
-                    row => row.CrabLotId == candidate.Id,
-                    HttpContext.RequestAborted);
-                if (placed < candidate.Quantity - candidate.DeadOnArrival)
+                }
+
+                // Automatic selection must only consider
+                // eligible registration candidates.
+                if (!requestedLotId.HasValue
+                    && !CrabLotRegistrationGuard
+                        .IsRegistrationCandidate(candidate))
+                {
+                    continue;
+                }
+
+                var remaining =
+                    await CrabLotRegistrationGuard.RemainingCapacityAsync(
+                        _uow,
+                        candidate,
+                        HttpContext.RequestAborted);
+
+                if (remaining > 0)
+                {
                     validLots.Add(candidate);
+                }
             }
             if (validLots.Count == 0)
             {

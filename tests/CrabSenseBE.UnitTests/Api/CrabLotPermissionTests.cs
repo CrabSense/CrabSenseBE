@@ -255,12 +255,41 @@ private static readonly Guid LotC =
             $"{{\"name\":\"Lô A+B\",\"quantity\":6,\"farmingAreaIds\":[\"{AreaA}\",\"{AreaB}\"]}}";
         var rename = "{\"name\":\"Sửa trái khu\"}";
 
-        var created = await Send(AppRoles.FarmManager, ManagerA, HttpMethod.Post, "/api/crab-lots", createA);
+        var created = await Send(
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createA);
+
         var createdBody = await created.Content.ReadAsStringAsync();
+
         if ((int)created.StatusCode is not (200 or 201))
-            failures.Add($"FM tạo lô đúng khu: mong đợi 200, nhận {(int)created.StatusCode}. {createdBody}");
-        if (!createdBody.Contains("stockedAt", StringComparison.OrdinalIgnoreCase))
-            failures.Add("Lô mới không lưu ngày bắt đầu thả cua.");
+        {
+            failures.Add(
+                $"FM tạo lô đúng khu: mong đợi 200, " +
+                $"nhận {(int)created.StatusCode}. {createdBody}");
+        }
+        else
+        {
+            using var document = JsonDocument.Parse(createdBody);
+
+            var data = document.RootElement.GetProperty("data");
+
+            if (!data.TryGetProperty("stockedAt", out var stockedAt)
+                || stockedAt.ValueKind != JsonValueKind.Null)
+            {
+                failures.Add(
+                    "A newly created crab lot must not have StockedAt.");
+            }
+
+            if (!data.TryGetProperty("workflowStatus", out var workflowStatus)
+                || workflowStatus.GetString() != CrabLotStatuses.Pending)
+            {
+                failures.Add(
+                    "A newly created crab lot must have Pending workflow status.");
+            }
+        }
         await Expect(failures, "FM đủ quyền A+B tạo lô nhiều khu", 200,
             AppRoles.FarmManager, ManagerAB, HttpMethod.Post,
             "/api/crab-lots", createAB);
@@ -389,7 +418,43 @@ using (var fsRead = await Send(
                 failures.Add("Request thêm khu chưa được phân công đã thay đổi dữ liệu lô.");
             }
 
-            _crabs.Add(new Crab { CrabLotId = lotA.Id, Code = "CUA-1", Status = CrabStatus.Alive, MoltedAt = null });
+            // A newly created lot cannot be closed before stocking starts.
+            var savesBeforeStocking = _saves;
+
+            await Expect(
+                failures,
+                "FM cannot close a lot before stocking starts",
+                400,
+                AppRoles.FarmManager,
+                ManagerA,
+                HttpMethod.Post,
+                $"/api/crab-lots/{lotA.Id}/close",
+                "{\"disposition\":\"Continue raising\"}");
+
+            if (lotA.StockedAt is not null
+                || lotA.ClosedAt is not null
+                || _saves != savesBeforeStocking)
+            {
+                failures.Add(
+                    "Closing a lot before stocking starts must not mutate data.");
+            }
+
+            // Arrange a started stocking workflow.
+            // The dedicated Start Stocking operation is implemented
+            // in a later WF-01 step.
+            var stockingStartedAt = DateTime.UtcNow;
+
+            lotA.Status = CrabLotStatuses.Allocating;
+            lotA.StockedAt = stockingStartedAt;
+
+            _crabs.Add(new Crab
+            {
+                CrabLotId = lotA.Id,
+                Code = "CUA-1",
+                Status = CrabStatus.Alive,
+                MoltedAt = null,
+                StockedAt = stockingStartedAt
+            });
             await Expect(failures, "FM kết thúc khi còn cua chưa lột mà không có phương án", 400,
                 AppRoles.FarmManager, ManagerA, HttpMethod.Post, $"/api/crab-lots/{lotA.Id}/close", "{}");
             if (lotA.ClosedAt is not null)
@@ -404,8 +469,12 @@ using (var fsRead = await Send(
                 failures.Add("Kết thúc lô không ghi ngày kết thúc, số cua chưa lột và phương án xử lý.");
             if (lotA.UpdatedAt == lotA.ClosedAt)
                 failures.Add("Ngày kết thúc lô đang lấy từ UpdatedAt.");
-            if (lotA.Status is "Completed")
-                failures.Add("Kết thúc lô bị gán nhầm thành trạng thái phân bổ Completed.");
+            if (lotA.Status != CrabLotStatuses.Allocating)
+            {
+                failures.Add(
+                    "Closing the farming lifecycle must preserve " +
+                    "the existing workflow status.");
+            }
 
             var savesAfterClose = _saves;
             var closedName = lotA.Name;

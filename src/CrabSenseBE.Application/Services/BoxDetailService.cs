@@ -416,8 +416,12 @@ public class BoxDetailService : IBoxDetailService
             var candidates = new List<CrabLot>();
             foreach (var candidate in areaLots)
             {
-                if (!CrabLotRegistrationGuard.IsOpen(candidate))
+                if (!CrabLotRegistrationGuard
+                        .IsRegistrationCandidate(candidate))
+                {
                     continue;
+                }
+
                 if (await CrabLotRegistrationGuard.RemainingCapacityAsync(
                         _uow, candidate, ct) > 0)
                 {
