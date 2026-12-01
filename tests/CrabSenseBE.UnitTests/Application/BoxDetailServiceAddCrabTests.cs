@@ -158,6 +158,21 @@ public class BoxDetailServiceAddCrabTests
                     })
                     .Where(predicate.Compile())
                     .ToList());
+
+        // Legacy registration fixtures represent crab lots that
+        // do not yet have an inbound inspection assignment.
+        var inspectionAssignments =
+            new Mock<IRepository<CrabLotInspectionAssignment>>();
+
+        inspectionAssignments.Setup(
+                repository => repository.AnyAsync(
+                    It.IsAny<Expression<Func<CrabLotInspectionAssignment, bool>>>(),
+                    It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        _uow.Setup(
+                unit => unit.CrabLotInspectionAssignments)
+            .Returns(inspectionAssignments.Object);
         _uow.Setup(u => u.Boxes).Returns(boxes.Object);
         _uow.Setup(u => u.Crabs).Returns(crabs.Object);
         _uow.Setup(u => u.CrabLots).Returns(lots.Object);

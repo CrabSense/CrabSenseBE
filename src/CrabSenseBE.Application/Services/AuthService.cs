@@ -182,19 +182,46 @@ public class AuthService : IAuthService
             }, ct);
     }
 
-    public async Task<ApiResponse> LogoutAsync(Guid userId, CancellationToken ct = default)
+
+    public async Task<ApiResponse> LogoutAsync(
+        Guid userId,
+        CancellationToken ct = default)
     {
-        var user = await _uow.Users.GetByIdAsync(userId, ct)
+        var user = await _uow.Users.GetByIdAsync(
+            userId,
+            ct)
             ?? throw AppException.NotFound("User");
+
+        var nextRefreshTokenVersion =
+            checked(user.RefreshTokenVersion + 1);
+
+        var nextTokenVersion =
+            checked(user.TokenVersion + 1);
+
         user.RefreshToken = null;
         user.RefreshTokenHash = null;
         user.RefreshTokenExpiry = null;
-        user.RefreshTokenVersion++;
-        user.TokenVersion++;
+
+        user.RefreshTokenVersion = nextRefreshTokenVersion;
+        user.TokenVersion = nextTokenVersion;
+
         _uow.Users.Update(user);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok("Logged out successfully.");
+
+        try
+        {
+            await _uow.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict(
+                "The account session was concurrently modified. " +
+                "Reload the current account state before retrying.");
+        }
+
+        return ApiResponse.Ok(
+            "Logged out successfully.");
     }
+
 
     public Task<ApiResponse<UserDto>> RegisterAsync(
         RegisterRequest request,
@@ -479,25 +506,63 @@ await identityGuard.RequireAvailableIdentifierAsync(
         return userCode;
     }
 
-    public async Task<ApiResponse> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default)
+
+    public async Task<ApiResponse> ChangePasswordAsync(
+        Guid userId,
+        ChangePasswordRequest request,
+        CancellationToken ct = default)
     {
-        var user = await _uow.Users.GetByIdAsync(userId, ct)
+        var user = await _uow.Users.GetByIdAsync(
+            userId,
+            ct)
             ?? throw AppException.NotFound("User");
 
-        if (!BCrypt.Net.BCrypt.Verify(request.CurrentPassword, user.PasswordHash))
-            throw AppException.BadRequest("Current password is incorrect.");
+        if (!BCrypt.Net.BCrypt.Verify(
+                request.CurrentPassword,
+                user.PasswordHash))
+        {
+            throw AppException.BadRequest(
+                "Current password is incorrect.");
+        }
 
-        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
+        var nextRefreshTokenVersion =
+            checked(user.RefreshTokenVersion + 1);
+
+        var nextTokenVersion =
+            checked(user.TokenVersion + 1);
+
+        var passwordHash =
+            BCrypt.Net.BCrypt.HashPassword(
+                request.NewPassword);
+
+        user.PasswordHash = passwordHash;
+
         user.RefreshToken = null;
         user.RefreshTokenHash = null;
         user.RefreshTokenExpiry = null;
-        user.RefreshTokenVersion++;
-        user.TokenVersion++;
+
+        user.RefreshTokenVersion = nextRefreshTokenVersion;
+        user.TokenVersion = nextTokenVersion;
+
         user.UpdatedAt = DateTime.UtcNow;
+
         _uow.Users.Update(user);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok("Password changed successfully.");
+
+        try
+        {
+            await _uow.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict(
+                "The account credentials were concurrently modified. " +
+                "Reload the current account state before retrying.");
+        }
+
+        return ApiResponse.Ok(
+            "Password changed successfully.");
     }
+
 
     public async Task<ApiResponse<UserDto>> GetMeAsync(Guid userId, CancellationToken ct = default)
     {

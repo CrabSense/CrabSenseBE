@@ -160,11 +160,22 @@ private static readonly Guid LotC =
             .ReturnsAsync((System.Linq.Expressions.Expression<Func<Crab, bool>> predicate, CancellationToken _) =>
                 _crabs.Where(predicate.Compile()).ToList());
 
-
         var uow = new Mock<IUnitOfWork>();
 
         uow.SetupSerializableExecution<
             ApiResponse<CrabLotDto>>();
+
+        uow.SetupSerializableExecution<
+            ApiResponse>();
+
+        var inspectionAssignments =
+            AuthorizationRepository(
+                () => Array.Empty<CrabLotInspectionAssignment>());
+
+        uow.Setup(
+                unit => unit.CrabLotInspectionAssignments)
+            .Returns(inspectionAssignments.Object);
+
 
         uow.SetupAuthorizationGraph(
             users: users.Values,

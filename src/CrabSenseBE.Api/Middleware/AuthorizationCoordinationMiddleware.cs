@@ -6,6 +6,8 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using CrabSenseBE.Api.Controllers;
+using Microsoft.AspNetCore.Mvc.Controllers;
 
 namespace CrabSenseBE.Api.Middleware;
 
@@ -78,10 +80,19 @@ public sealed class AuthorizationCoordinationMiddleware
                 "Authenticated security claims are invalid.");
         }
 
+        var isSelfSessionRevocation =
+            IsSelfSessionRevocation(context);
+
         var isAdministrativeMutation =
             (role is UserRole.FarmAdministrator
                 or UserRole.SystemAdministrator)
             && IsMutation(context.Request.Method);
+
+        // Self-session revocation must be coordinated exclusively
+        // with operational requests using the existing lock namespace.
+        var requiresExclusiveCoordination =
+            isAdministrativeMutation
+            || isSelfSessionRevocation;
 
         var connectionString =
             db.Database.GetConnectionString();
@@ -117,10 +128,10 @@ public sealed class AuthorizationCoordinationMiddleware
         try
         {
             await AcquireLockAsync(
-                connection,
-                transaction,
-                isAdministrativeMutation,
-                ct);
+            connection,
+            transaction,
+            requiresExclusiveCoordination,
+            ct);
         }
         catch (PostgresException ex)
             when (ex.SqlState == "55P03")
@@ -167,17 +178,20 @@ public sealed class AuthorizationCoordinationMiddleware
 
 
 
-        // Bind operational account authorization to the business DbContext.
+        // Explicit self-session revocation changes the authenticated
+        // account's security generation by design.
         //
-        // The separate coordination transaction provides request-level
-        // ordering, while the business transaction must independently
-        // protect account authorization at commit time.
+        // These narrowly identified actions are coordinated exclusively
+        // and retain the existing live account validation and optimistic
+        // account concurrency protection.
         //
-        // Preserve the existing Staff behavior and extend the same
-        // protection to Farm Manager operations.
+        // All other Staff and Manager operations retain commit-time
+        // authorization protection.
         var protectOperationalCommit =
-            role is UserRole.FarmStaff
-                or UserRole.FarmManager;
+            !isSelfSessionRevocation
+            && role is (
+                UserRole.FarmStaff
+                or UserRole.FarmManager);
 
         if (protectOperationalCommit)
         {
@@ -205,6 +219,32 @@ public sealed class AuthorizationCoordinationMiddleware
         // Disposing it releases the transaction-level lock.
 
     }
+
+
+private static bool IsSelfSessionRevocation(
+    HttpContext context)
+{
+    if (!HttpMethods.IsPost(context.Request.Method))
+    {
+        return false;
+    }
+
+    var action = context.GetEndpoint()?
+        .Metadata
+        .GetMetadata<ControllerActionDescriptor>();
+
+    if (action is null
+        || action.ControllerTypeInfo.AsType()
+            != typeof(AuthController))
+    {
+        return false;
+    }
+
+    return action.MethodInfo.Name is
+        nameof(AuthController.Logout)
+        or nameof(AuthController.ChangePassword);
+}
+
 
     private static bool IsMutation(string method)
     {

@@ -16,11 +16,24 @@ public class FarmLotServiceTests
     private readonly Mock<IUnitOfWork> _uow = new();
     private readonly Mock<IPublicImageStorage> _images = new();
     private FarmLotService Create() => new(_uow.Object, _images.Object, currentUser: null);
+
     public FarmLotServiceTests()
     {
         _uow.SetupSerializableExecution<
             ApiResponse<CrabLotDto>>();
+
+        _uow.SetupSerializableExecution<
+            ApiResponse>();
+
+        var inspectionAssignments =
+            AuthorizationFixtureExtensions.AuthorizationRepository(
+                () => Array.Empty<CrabLotInspectionAssignment>());
+
+        _uow.Setup(
+                unit => unit.CrabLotInspectionAssignments)
+            .Returns(inspectionAssignments.Object);
     }
+
 
     [Fact]
     public async Task CreateLot_StoresDeclaredQuantity_AndComputesAvgAndCost()
@@ -288,6 +301,12 @@ public async Task CreateLot_DuplicateCode_ThrowsConflict()
 
         result.Success.Should().BeTrue();
         result.Data.Should().HaveCount(1);
+        lot.ConcurrencyVersion.Should().Be(1u);
+
+        _uow.Verify(
+            unit => unit.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Once);
         JsonStringList.Parse(lot.ImageUrlsJson).Should().ContainSingle()
             .Which.Should().Contain("drive-file");
     }

@@ -1746,6 +1746,191 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.ToTable("CrabLotAreaReviewItems", "be");
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.CrabLotInspectionAssignment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("AssignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("AssignedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("ConcurrencyVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("CrabLotId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("FarmingAreaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("InspectionMode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("InspectorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id")
+                        .HasName("PK_CrabLotInspectionAssignments");
+
+                    b.HasIndex("CrabLotId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_CrabLotInspectionAssignments_CrabLotId");
+
+                    b.HasIndex("FarmingAreaId")
+                        .HasDatabaseName("IX_CrabLotInspectionAssignments_FarmingAreaId");
+
+                    b.HasIndex("AssignedByUserId", "Status")
+                        .HasDatabaseName("IX_CrabLotInspectionAssignments_AssignedByUserId_Status");
+
+                    b.HasIndex("InspectorUserId", "Status")
+                        .HasDatabaseName("IX_CrabLotInspectionAssignments_InspectorUserId_Status");
+
+                    b.ToTable("CrabLotInspectionAssignments", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_ModeArea", "(\r\n    \"InspectionMode\" = 'SelfInspection'\r\n    AND \"FarmingAreaId\" IS NULL\r\n)\r\nOR\r\n(\r\n    \"InspectionMode\" = 'StaffInspection'\r\n    AND \"FarmingAreaId\" IS NOT NULL\r\n)");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_ModeInspector", "(\r\n    \"InspectionMode\" = 'SelfInspection'\r\n    AND \"AssignedByUserId\" = \"InspectorUserId\"\r\n)\r\nOR\r\n(\r\n    \"InspectionMode\" = 'StaffInspection'\r\n    AND \"AssignedByUserId\" <> \"InspectorUserId\"\r\n)");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_SelfInspectionStatus", "\"InspectionMode\" <> 'SelfInspection'\r\nOR \"Status\" = 'Completed'");
+                        });
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.CrabLotInspectionReport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ActualDeadOnArrival")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ActualQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("ConcurrencyVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ConditionNotes")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("DeclaredDeadOnArrival")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("DeclaredQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("EvidenceUrlsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("InspectedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("InspectionAssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("InspectorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RejectionReason")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("Result")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("ReviewNotes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReviewedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("RevisionNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime>("SubmittedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id")
+                        .HasName("PK_CrabLotInspectionReports");
+
+                    b.HasIndex("InspectionAssignmentId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CrabLotInspectionReports_CurrentReport")
+                        .HasFilter("\"Status\" IN ('Submitted', 'Accepted')");
+
+                    b.HasIndex("ReviewedByUserId")
+                        .HasDatabaseName("IX_CrabLotInspectionReports_ReviewedByUserId");
+
+                    b.HasIndex("InspectionAssignmentId", "RevisionNumber")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CrabLotInspectionReports_AssignmentRevision");
+
+                    b.HasIndex("InspectorUserId", "Status")
+                        .HasDatabaseName("IX_CrabLotInspectionReports_InspectorUserId_Status");
+
+                    b.ToTable("CrabLotInspectionReports", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_DeclaredQuantity", "\"DeclaredQuantity\" > 0\r\nAND \"DeclaredDeadOnArrival\" >= 0\r\nAND \"DeclaredDeadOnArrival\" <= \"DeclaredQuantity\"");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_GoodQuantity", "\"Result\" <> 'Good'\r\nOR \"ActualQuantity\" > \"ActualDeadOnArrival\"");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_Quantity", "\"ActualQuantity\" > 0\r\nAND \"ActualDeadOnArrival\" >= 0\r\nAND \"ActualDeadOnArrival\" <= \"ActualQuantity\"");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_RejectionReason", "\"Result\" = 'Bad'\r\nOR \"RejectionReason\" IS NULL");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_Result", "\"Result\" IN ('Good', 'Bad')");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_ReviewState", "(\r\n    \"Status\" = 'Submitted'\r\n    AND \"ReviewedByUserId\" IS NULL\r\n    AND \"ReviewedAt\" IS NULL\r\n)\r\nOR\r\n(\r\n    \"Status\" IN ('Accepted', 'ChangesRequested')\r\n    AND \"ReviewedByUserId\" IS NOT NULL\r\n    AND \"ReviewedAt\" IS NOT NULL\r\n)");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_Revision", "\"RevisionNumber\" >= 1");
+
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_Status", "\"Status\" IN (\r\n    'Submitted',\r\n    'Accepted',\r\n    'ChangesRequested'\r\n)");
+                        });
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.CrabMortalityRecord", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6978,6 +7163,73 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("CrabLot");
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.CrabLotInspectionAssignment", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.AppUser", "AssignedByUser")
+                        .WithMany()
+                        .HasForeignKey("AssignedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_CrabLotInspectionAssignments_AppUsers_AssignedByUserId");
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.CrabLot", "CrabLot")
+                        .WithOne()
+                        .HasForeignKey("CrabSenseBE.Domain.Entities.CrabLotInspectionAssignment", "CrabLotId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_CrabLotInspectionAssignments_CrabLots_CrabLotId");
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.FarmingArea", "FarmingArea")
+                        .WithMany()
+                        .HasForeignKey("FarmingAreaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_CrabLotInspectionAssignments_FarmingAreas_FarmingAreaId");
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.AppUser", "InspectorUser")
+                        .WithMany()
+                        .HasForeignKey("InspectorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_CrabLotInspectionAssignments_AppUsers_InspectorUserId");
+
+                    b.Navigation("AssignedByUser");
+
+                    b.Navigation("CrabLot");
+
+                    b.Navigation("FarmingArea");
+
+                    b.Navigation("InspectorUser");
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.CrabLotInspectionReport", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.CrabLotInspectionAssignment", "InspectionAssignment")
+                        .WithMany()
+                        .HasForeignKey("InspectionAssignmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_CrabLotInspectionReports_CrabLotInspectionAssignments_Inspe~");
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.AppUser", "InspectorUser")
+                        .WithMany()
+                        .HasForeignKey("InspectorUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("FK_CrabLotInspectionReports_AppUsers_InspectorUserId");
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.AppUser", "ReviewedByUser")
+                        .WithMany()
+                        .HasForeignKey("ReviewedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_CrabLotInspectionReports_AppUsers_ReviewedByUserId");
+
+                    b.Navigation("InspectionAssignment");
+
+                    b.Navigation("InspectorUser");
+
+                    b.Navigation("ReviewedByUser");
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.CrabMortalityRecord", b =>

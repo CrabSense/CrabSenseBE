@@ -628,11 +628,44 @@ public async Task<ApiResponse> DeleteLotAsync(
             urls.Add(url);
         }
 
+
+        // Register new images against the current lot generation.
+        //
+        // Advancing the same concurrency token used by inspection,
+        // lot updates, and registration prevents competing operations
+        // from silently overwriting each other's lot state.
+        var nextConcurrencyVersion =
+            checked(lot.ConcurrencyVersion + 1);
+
         lot.ImageUrlsJson = JsonStringList.Serialize(
-            JsonStringList.Merge(lot.ImageUrlsJson, urls, ImageUploadRules.MaxUrls), ImageUploadRules.MaxUrls);
+            JsonStringList.Merge(
+                lot.ImageUrlsJson,
+                urls,
+                ImageUploadRules.MaxUrls),
+            ImageUploadRules.MaxUrls);
+
+        lot.UpdatedAt = DateTime.UtcNow;
+
+        lot.ConcurrencyVersion =
+            nextConcurrencyVersion;
+
         _uow.CrabLots.Update(lot);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse<IReadOnlyList<CrabImageDto>>.Ok(results, "Uploaded.");
+
+        try
+        {
+            await _uow.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict(
+                "The crab lot was concurrently modified. " +
+                "Reload the current crab lot state before uploading again.");
+        }
+
+        return ApiResponse<IReadOnlyList<CrabImageDto>>.Ok(
+            results,
+            "Uploaded.");
+
     }
 
     public async Task<CrabImageContent?> GetPhotoAsync(Guid lotId, int index, CancellationToken ct = default)

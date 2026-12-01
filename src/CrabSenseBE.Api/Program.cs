@@ -213,6 +213,8 @@ app.UseCors("AllowFrontend");
 app.UseRateLimiter();
 if (builder.Configuration.GetValue("Https:Redirect", false))
     app.UseHttpsRedirection();
+app.UseRouting();
+
 app.UseAuthentication();
 
 app.UseMiddleware<AuthorizationCoordinationMiddleware>();

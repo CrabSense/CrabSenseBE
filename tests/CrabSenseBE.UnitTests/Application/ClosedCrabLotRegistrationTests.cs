@@ -185,6 +185,22 @@ public async Task CreateCrab_ProtectedWorkflowStates_AreRejectedWithoutMutation(
                     FarmingAreaId = areaA.Id
                 }));
         var uow = new Mock<IUnitOfWork>();
+
+        // This scenario verifies area authorization for a legacy
+        // crab lot without an inbound inspection assignment.
+        var inspectionAssignments =
+            new Mock<IRepository<CrabLotInspectionAssignment>>();
+
+        inspectionAssignments.Setup(
+                repository => repository.AnyAsync(
+                    It.IsAny<System.Linq.Expressions.Expression<
+                        Func<CrabLotInspectionAssignment, bool>>>(),
+                    It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        uow.Setup(
+                unit => unit.CrabLotInspectionAssignments)
+            .Returns(inspectionAssignments.Object);
         uow.Setup(unit => unit.CrabLots).Returns(lots.Object);
         uow.Setup(unit => unit.FarmingAreas).Returns(areas.Object);
         uow.Setup(unit => unit.FarmingRows).Returns(rows.Object);
