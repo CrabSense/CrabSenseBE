@@ -6,6 +6,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Infrastructure.Persistence;
 using CrabSenseBE.Infrastructure.Repositories;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -132,5 +133,33 @@ public partial class RailReadApiTests
         await Inspections(db, a.ManagerId).CreateAsync(Job(a));
         (await Camera(a.StaffId).GetCameraForBoxAsync(a.Boxes[0])).Data!
             .SnapshotUrl.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Box_uses_the_rail_camera_not_a_camera_on_the_row()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A");
+        var box = await db.Boxes.SingleAsync(x => x.Id == a.Boxes[0]);
+        db.Devices.Add(new Device
+        {
+            DeviceCode = "BOX-CAM", DeviceType = "camera",
+            FarmingAreaId = a.AreaId, FarmingRowId = box.FarmingRowId
+        });
+        await db.SaveChangesAsync();
+        var none = (await new BoxCameraService(new UnitOfWork(db), new FixedUser(a.ManagerId))
+            .GetCameraForBoxAsync(a.Boxes[0])).Data!;
+        none.DeviceCode.Should().Be("none");
+        none.StreamUrl.Should().BeNull();
+
+        var railCam = new Device { DeviceCode = "RAY-CAM", DeviceType = "camera", FarmingAreaId = a.AreaId };
+        db.Devices.Add(railCam);
+        (await db.CameraRails.SingleAsync()).CameraDeviceId = railCam.Id;
+        await db.SaveChangesAsync();
+        var rail = (await new BoxCameraService(new UnitOfWork(db), new FixedUser(a.ManagerId))
+            .GetCameraForBoxAsync(a.Boxes[0])).Data!;
+        rail.DeviceCode.Should().Be("RAY-CAM");
+        rail.DeviceId.Should().Be(railCam.Id);
+        rail.StreamUrl.Should().BeNull();
     }
 }

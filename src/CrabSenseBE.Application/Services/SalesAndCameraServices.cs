@@ -194,55 +194,53 @@ public class BoxCameraService : IBoxCameraService
         await _areas.EnsureBoxAsync(boxId, manage: false, ct);
         var box = await _uow.Boxes.GetByIdAsync(boxId, ct) ?? throw AppException.NotFound("Box");
         var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, ct);
+        // 2026-12-01 11:26 (+07): không còn cam gắn một hộp. Ảnh hộp do cam trên khung ray.
+        Device? camera = null;
+        if (row is not null)
+        {
+            var rails = (await _uow.CameraRails.FindAsync(
+                x => x.FarmingAreaId == row.FarmingAreaId && x.IsEnabled, ct)).ToList();
+            var rail = rails.FirstOrDefault(x => x.FarmingRowId == box.FarmingRowId)
+                ?? rails.FirstOrDefault(x => x.FarmingRowId == null)
+                ?? rails.FirstOrDefault();
+            if (rail?.CameraDeviceId is Guid camId)
+                camera = await _uow.Devices.GetByIdAsync(camId, ct);
+        }
 
-        // Ưu tiên camera gắn đúng dãy của hộp → camera tổng quan khu → camera bất kỳ mới hoạt động nhất.
-        var cameras = (await _uow.Devices.GetAllAsync(ct))
-            .Where(CameraConfiguration.IsCamera)
-            .OrderByDescending(d => d.LastSeenAt ?? d.CreatedAt)
-            .ToList();
-        var camera = cameras.FirstOrDefault(d => d.FarmingRowId == box.FarmingRowId)
-            ?? (row is null ? null : cameras.FirstOrDefault(d => d.FarmingAreaId == row.FarmingAreaId));
-
-        // 2026-12-01 10:03 (+07): ảnh xem tạm chỉ là đường dẫn web của tệp mà người đang xem được phép mở. Không trả đường dẫn
-        // tệp trên máy chủ (StorageKey) và không coi ảnh đã lưu là luồng video.
+        // Ảnh xem tạm chỉ là đường dẫn web của tệp mà người đang xem được phép mở.
         var (latestMedia, preview) = await LatestPreviewAsync(boxId, ct);
+        const string note = "Cam trên khung ray chụp từng hộp. Không còn cam gắn một hộp.";
 
         if (camera is null)
         {
             return ApiResponse<BoxCameraDto>.Ok(new BoxCameraDto(
                 boxId,
                 null,
-                preview is null ? "none" : "media-preview",
+                preview is null ? "none" : "rail",
                 preview is null ? "offline" : "preview",
                 StreamUrl: null,
                 SnapshotUrl: preview,
                 LastSeenAt: latestMedia?.CreatedAt,
-                Message: preview is null
-                    ? "Chưa có camera trực tiếp cho hộp này."
-                    : "Chưa có camera trực tiếp cho hộp này. Đang có ảnh hoặc đoạn ghi mới nhất."));
+                Message: preview is null ? note + " Chưa có ảnh." : note));
         }
 
-        var online = CameraConfiguration.Status(camera, DateTime.UtcNow) == "Online";
-
-        var stream = CameraConfiguration.SafeUrl(camera.StreamUrl);
-        var snapshot = CameraConfiguration.SafeUrl(camera.SnapshotUrl, snapshot: true);
         return ApiResponse<BoxCameraDto>.Ok(new BoxCameraDto(
             boxId,
             camera.Id,
             camera.DeviceCode,
-            CameraConfiguration.Status(camera, DateTime.UtcNow).ToLowerInvariant(),
-            stream,
-            snapshot ?? preview,
-            camera.LastSeenAt,
-            online
-                ? "Camera vừa gửi tín hiệu; luồng hình chưa được kiểm tra."
-                : "Camera đang mất kết nối hoặc chưa sẵn sàng."));
+            preview is null
+                ? CameraConfiguration.Status(camera, DateTime.UtcNow).ToLowerInvariant()
+                : "preview",
+            StreamUrl: null,
+            SnapshotUrl: preview,
+            camera.LastSeenAt ?? latestMedia?.CreatedAt,
+            note));
     }
 
     private async Task<(MediaAsset? Asset, string? Link)> LatestPreviewAsync(Guid boxId, CancellationToken ct)
     {
         var candidates = (await _uow.MediaAssets.FindAsync(
-                m => m.BoxId == boxId && (m.Category == "video" || m.Category == "image"), ct))
+                m => m.BoxId == boxId && m.Category == "image", ct))
             .OrderByDescending(m => m.CreatedAt);
         foreach (var asset in candidates)
         {

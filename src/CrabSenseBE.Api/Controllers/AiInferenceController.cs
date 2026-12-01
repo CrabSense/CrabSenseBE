@@ -25,9 +25,9 @@ public sealed class AiInferenceController(AppDbContext db, IMediaService mediaSe
         // Reuse the existing media authorization boundary, including all linked entities.
         await mediaService.GetByIdAsync(request.MediaId, ct);
         var media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == request.MediaId, ct) ?? throw AppException.NotFound("Media");
-        if (media.Category is not ("image" or "video") || media.SizeBytes <= 0 || media.SizeBytes > 100L * 1024 * 1024 ||
+        if (media.Category != "image" || media.SizeBytes <= 0 || media.SizeBytes > 100L * 1024 * 1024 ||
             media.DeviceId is not Guid deviceId || media.BoxId is not Guid boxId)
-            throw AppException.BadRequest("Cần media ảnh/video <=100 MB có camera và hộp nguồn.");
+            throw AppException.BadRequest("Cần ảnh có camera và hộp. AI nhận diện cua đã lột không nhận video.");
         var candidates = await (from assignment in db.AiCameraAssignments.AsNoTracking()
                                 join serviceRow in db.AiManagedServices.AsNoTracking() on assignment.AiServiceId equals serviceRow.Id
                                 where assignment.DeviceId == deviceId && serviceRow.IsEnabled

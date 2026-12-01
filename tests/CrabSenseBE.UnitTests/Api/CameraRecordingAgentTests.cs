@@ -86,4 +86,33 @@ public sealed class CameraRecordingAgentTests
         await api.Heartbeat(camera.Id,new("v2",0,2,"Failed",now.AddSeconds(-1)),default);
         Assert.Equal("Verified",agent.StreamProbeStatus);
     }
+
+    [Fact]
+    public async Task Box_video_capture_is_retired()
+    {
+        await using var db=Db();
+        var area=Guid.NewGuid();
+        var camera=new Device{DeviceCode="CAM-RETIRE",DeviceType="camera",FarmingAreaId=area};
+        var kiosk=new FarmKiosk{Code="K1",FarmingAreaId=area,Status="Online"};
+        var key=new string('k',40);
+        var schedule=new CameraSchedule{Mode="Continuous",Enabled=true,Version=1};
+        db.Devices.Add(camera);db.FarmKiosks.Add(kiosk);db.CameraSchedules.Add(schedule);
+        db.CameraScheduleAssignments.Add(new(){DeviceId=camera.Id,ScheduleId=schedule.Id});
+        db.CameraRecordingAgents.Add(new(){DeviceId=camera.Id,KioskId=kiosk.Id,Enabled=true});
+        db.KioskCredentials.Add(new KioskCredential{KioskId=kiosk.Id,SecretHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))});
+        await db.SaveChangesAsync();
+        var runtime=new CameraRecordingRuntimeController(db,new ConfigurationBuilder().Build())
+            {ControllerContext=new ControllerContext{HttpContext=new DefaultHttpContext()}};
+        runtime.Request.Headers["X-Kiosk-Key"]=key;
+        var ok=Assert.IsType<OkObjectResult>(await runtime.Configuration(camera.Id,default));
+        var json=System.Text.Json.JsonSerializer.Serialize(ok.Value);
+        using var doc=System.Text.Json.JsonDocument.Parse(json);
+        var data=doc.RootElement.TryGetProperty("data",out var camel)?camel:doc.RootElement.GetProperty("Data");
+        Assert.False(data.GetProperty("shouldRecord").GetBoolean());
+        Assert.Equal("BoxVideoRetired",data.GetProperty("reason").GetString());
+        Assert.Equal(409,(await Assert.ThrowsAsync<AppException>(()=>
+            runtime.Start(camera.Id,new CameraRecordingRuntimeController.StartRequest(Guid.NewGuid(),schedule.Id,1),default))).StatusCode);
+        Assert.Equal(409,(await Assert.ThrowsAsync<AppException>(()=>
+            runtime.Upload(camera.Id,Guid.NewGuid(),null!,default))).StatusCode);
+    }
 }

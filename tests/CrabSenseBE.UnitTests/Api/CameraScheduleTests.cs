@@ -64,18 +64,13 @@ public sealed class CameraScheduleTests
         var api=new CameraRecordingRuntimeController(db,config){ControllerContext=new ControllerContext{HttpContext=new DefaultHttpContext()}};
         await Assert.ThrowsAsync<AppException>(()=>api.Configuration(camera.Id,default));
         api.Request.Headers["X-Camera-Agent-Key"]=key;
-        var id=Guid.NewGuid();
-        await Assert.ThrowsAsync<AppException>(()=>api.Start(camera.Id,new(id,schedule.Id,2),default));
-        await api.Start(camera.Id,new(id,schedule.Id,1),default);
-        await api.Start(camera.Id,new(id,schedule.Id,1),default);
-        Assert.Single(await db.CameraRecordingExecutions.ToListAsync());
-        await Assert.ThrowsAsync<AppException>(()=>api.Start(camera.Id,new(Guid.NewGuid(),schedule.Id,1),default));
-        await api.Finish(camera.Id,id,new("Failed","test recording failure",null),default);
-        Assert.Equal("Failed",(await db.CameraRecordingExecutions.SingleAsync()).Status);
+        Assert.IsType<OkObjectResult>(await api.Configuration(camera.Id,default));
+        Assert.Equal(409,(await Assert.ThrowsAsync<AppException>(()=>api.Start(camera.Id,new(Guid.NewGuid(),schedule.Id,1),default))).StatusCode);
+        Assert.Equal(409,(await Assert.ThrowsAsync<AppException>(()=>api.Start(camera.Id,new(Guid.NewGuid(),schedule.Id,2),default))).StatusCode);
         var failedId=Guid.NewGuid();
         await api.Failure(camera.Id,new(failedId,schedule.Id,1,"FFmpeg failed"),default);
         await api.Failure(camera.Id,new(failedId,schedule.Id,1,"FFmpeg failed"),default);
-        Assert.Equal(2,await db.CameraRecordingExecutions.CountAsync());
+        Assert.Single(await db.CameraRecordingExecutions.ToListAsync());
         Assert.Equal("Failed",(await db.CameraRecordingExecutions.SingleAsync(x=>x.Id==failedId)).Status);
     }
 }
