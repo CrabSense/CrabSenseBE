@@ -31,6 +31,9 @@ public class CameraRail : BaseEntity
     public int CaptureRetries { get; set; } = 2;
     public string? JogAxis { get; set; }
     public decimal? JogDistanceMm { get; set; }
+    // 2026-12-01 10:33 (+07): điểm đến của lệnh "đưa camera tới điểm" đang chờ.
+    public decimal? TargetXmm { get; set; }
+    public decimal? TargetZmm { get; set; }
     public bool IsHomed { get; set; }
     public bool InError { get; set; }
     public bool SchedulePaused { get; set; }

@@ -1231,6 +1231,9 @@ public class AppDbContext : DbContext
             entity.Property(x => x.JogAxis).HasMaxLength(1);
             entity.Property(x => x.ScheduleRound).HasMaxLength(80);
             entity.Property(x => x.JogDistanceMm).HasPrecision(8, 2);
+            // 2026-12-01 10:33 (+07): điểm đến của lệnh đưa camera tới điểm.
+            entity.Property(x => x.TargetXmm).HasPrecision(8, 2);
+            entity.Property(x => x.TargetZmm).HasPrecision(8, 2);
             // 2026-11-29 20:15 (+07): vị trí khung và camera gắn trên khung.
             entity.Property(x => x.PositionXmm).HasPrecision(8, 2);
             entity.Property(x => x.PositionZmm).HasPrecision(8, 2);

@@ -950,6 +950,14 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(20);
 
+                    b.Property<decimal?>("TargetXmm")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
+                    b.Property<decimal?>("TargetZmm")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)");
+
                     b.Property<int>("TierCount")
                         .HasColumnType("integer");
 

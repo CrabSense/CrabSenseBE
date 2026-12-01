@@ -255,6 +255,71 @@ public class RailDeviceFlowTests
         rail.CurrentPhase.Should().Be("stopped");
     }
 
+    // 2026-12-01 10:33 (+07): đưa camera tới một điểm.
+    [Fact]
+    public async Task Move_to_point_sends_both_coordinates_and_finishes_with_moved()
+    {
+        var farm = await Farm.CreateAsync("goto", homed: true);
+        var before = await farm.Rail();
+        var x = before.MaxXmm - 20;
+        var z = before.MaxZmm - 30;
+
+        await farm.FarmAdmin.MoveToAsync(farm.RailId, x, z);
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.Kind.Should().Be("goto");
+        job.X.Should().Be(x);
+        job.Z.Should().Be(z);
+        job.Axis.Should().BeNull();
+        job.IssuedAt.Should().NotBeNull();
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "moved", RunId: job.RunId, X: x, Z: z));
+        var rail = await farm.Rail();
+        rail.CurrentKind.Should().BeNull();
+        rail.IsHomed.Should().BeTrue();
+        rail.TargetXmm.Should().BeNull();
+        rail.TargetZmm.Should().BeNull();
+        rail.PositionXmm.Should().Be(x);
+        rail.PositionZmm.Should().Be(z);
+        var run = await farm.Db.RailCaptureRuns.SingleAsync();
+        run.Kind.Should().Be("goto");
+        run.Phase.Should().Be("done");
+    }
+
+    [Fact]
+    public async Task Move_to_point_needs_the_origin_the_limits_and_a_free_rail()
+    {
+        var unhomed = await Farm.CreateAsync("gotounhomed");
+        await unhomed.FarmAdmin.Awaiting(a => a.MoveToAsync(unhomed.RailId, 20, 20))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-74");
+
+        var farm = await Farm.CreateAsync("gotolimit", homed: true);
+        var rail = await farm.Rail();
+        await farm.FarmAdmin.Awaiting(a => a.MoveToAsync(farm.RailId, rail.MaxXmm, 20))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-75");
+        await farm.FarmAdmin.Awaiting(a => a.MoveToAsync(farm.RailId, 20, -1))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-75");
+        await farm.Manager.Awaiting(a => a.MoveToAsync(farm.RailId, 20, 20))
+            .Should().ThrowAsync<AppException>();
+        (await farm.Rail()).CurrentKind.Should().BeNull();
+
+        await farm.FarmAdmin.MoveToAsync(farm.RailId, 20, 20);
+        await farm.FarmAdmin.Awaiting(a => a.MoveToAsync(farm.RailId, 30, 30))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-78");
+    }
+
+    [Fact]
+    public async Task Lost_origin_drops_a_waiting_move_to_point()
+    {
+        var farm = await Farm.CreateAsync("gotolost", homed: true);
+        await farm.FarmAdmin.MoveToAsync(farm.RailId, 20, 20);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "unhomed", Reason: "Mạch mất gốc"));
+
+        var rail = await farm.Rail();
+        rail.CurrentKind.Should().BeNull();
+        rail.TargetXmm.Should().BeNull();
+        (await farm.Db.RailCaptureRuns.SingleAsync()).Phase.Should().Be("failed");
+    }
+
     [Fact]
     public async Task Job_carries_what_the_kiosk_needs()
     {

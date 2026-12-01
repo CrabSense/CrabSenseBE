@@ -219,6 +219,9 @@ public sealed class RailRig
             MarkAsk(Current.BoxId, "failed");
             Current = null;
         }
+        // 2026-12-01 10:33 (+07): mất gốc thì điểm đến đang chờ không còn đúng, bỏ luôn.
+        if (Current?.Kind == "goto")
+            Current = null;
         return new RailDecision(true, "unhomed");
     }
 
@@ -232,7 +235,7 @@ public sealed class RailRig
 
     public RailDecision FinishManual()
     {
-        if (Current?.Kind != "manual")
+        if (Current?.Kind is not ("manual" or "goto"))
             return new RailDecision(false, "BR-78");
         Current = null;
         return new RailDecision(true, "moved");
@@ -452,6 +455,23 @@ public sealed class RailRig
         if (Current != null)
             return new RailDecision(false, "BR-78");
         Current = new RailWork { Kind = "manual" };
+        return new RailDecision(true, "BR-79");
+    }
+
+    // 2026-12-01 10:33 (+07): đưa camera thẳng tới một điểm. Cần đã đặt gốc và điểm nằm trong giới hạn mềm.
+    public RailDecision PointMove(RailRole role, RailPoint target)
+    {
+        if (role != RailRole.FarmAdmin)
+            return new RailDecision(false, "BR-73");
+        if (MotorsReleased)
+            return new RailDecision(false, ReleasedMessage);
+        if (Current != null)
+            return new RailDecision(false, "BR-78");
+        if (!IsHomed || InError)
+            return new RailDecision(false, "BR-74");
+        if (!InsideSoftLimit(target))
+            return new RailDecision(false, "BR-75");
+        Current = new RailWork { Kind = "goto" };
         return new RailDecision(true, "BR-79");
     }
 

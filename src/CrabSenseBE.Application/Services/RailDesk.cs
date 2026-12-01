@@ -666,6 +666,17 @@ public sealed class RailDesk
             });
     }
 
+    // 2026-12-01 10:33 (+07): đưa camera tới tọa độ (mm). Mạch chạy hai trục cùng lúc theo đường thẳng.
+    public Task MoveToAsync(Guid railId, decimal x, decimal z, CancellationToken ct = default)
+        => ChangeAsync(railId, manage: true,
+            (rig, role) => rig.PointMove(role, new RailPoint(x, z)),
+            ct,
+            rail =>
+            {
+                rail.TargetXmm = Math.Round(x, 2);
+                rail.TargetZmm = Math.Round(z, 2);
+            });
+
     public Task CancelAsync(Guid railId, CancellationToken ct = default)
         => ChangeAsync(railId, manage: true,
             (rig, role) => rig.Cancel(role), ct);
@@ -919,6 +930,11 @@ public sealed class RailDesk
         decimal? x = null;
         decimal? z = null;
         string? boxCode = null;
+        if (rail.CurrentKind == "goto")
+        {
+            x = rail.TargetXmm;
+            z = rail.TargetZmm;
+        }
         if (rail.CurrentBoxId is Guid boxId)
         {
             var slot = await _uow.RailBoxSlots.FirstOrDefaultAsync(
@@ -1258,6 +1274,11 @@ public sealed class RailDesk
         {
             rail.JogAxis = null;
             rail.JogDistanceMm = null;
+        }
+        if (rig.Current?.Kind != "goto")
+        {
+            rail.TargetXmm = null;
+            rail.TargetZmm = null;
         }
         _uow.CameraRails.Update(rail);
 
