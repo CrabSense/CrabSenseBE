@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.UnitTests.Application;
 
+// 2026-12-01 13:26 (+07): thêm khung ray nay do quản trị viên trại làm, không còn quản trị hệ thống.
 // 2026-11-29 19:48 (+07): đọc ô và hộp, quyền xem khung ray, mã yêu cầu chụp, gắn ảnh vào lượt chụp.
 public partial class RailReadApiTests
 {
@@ -34,7 +35,9 @@ public partial class RailReadApiTests
         (await Desk(db, a.FarmAdminId).ListAsync()).Select(x => x.Id).Should().Equal(a.RailId);
         (await Desk(db, a.ManagerId).LayoutsAsync()).Select(x => x.Id).Should().Equal(a.RailId);
         var own = (await Desk(db, b.FarmAdminId).LayoutsAsync()).Should().ContainSingle().Subject;
-        own.Should().Be(new RailLayoutView(b.RailId, "RAY-B", b.AreaId, null, 3, 2));
+        // 2026-12-01 13:36 (+07): danh sách khung có thêm controller đang dùng.
+        var controllerId = (await db.CameraRails.SingleAsync(x => x.Id == b.RailId)).ControllerDeviceId;
+        own.Should().Be(new RailLayoutView(b.RailId, "RAY-B", b.AreaId, null, 3, 2, controllerId, "RailCam-B"));
 
         await Forbidden(() => Desk(db, b.FarmAdminId).StatusAsync(a.RailId));
         await Forbidden(() => Desk(db, b.FarmAdminId).RunsAsync(a.RailId));
@@ -326,7 +329,7 @@ public partial class RailReadApiTests
         var device = new Device { DeviceCode = "RailCam-A2", FarmingAreaId = a.AreaId, DeviceType = "esp32" };
         db.Devices.Add(device);
         await db.SaveChangesAsync();
-        var second = await Desk(db, a.AdminId).RegisterAsync(a.AreaId, device.Id, "RAY-A2");
+        var second = await Desk(db, a.FarmAdminId).RegisterAsync(a.AreaId, device.Id, "RAY-A2");
         await ((Func<Task>)(() => Desk(db, a.FarmAdminId).SetRowAsync(second, row.Id)))
             .Should().ThrowAsync<AppException>().WithMessage("Dãy đã có khung ray khác.");
 
@@ -346,8 +349,8 @@ public partial class RailReadApiTests
         db.Devices.AddRange(inB, inA);
         await db.SaveChangesAsync();
 
-        await Desk(db, a.AdminId).RegisterAsync(b.AreaId, inB.Id, "RAY-A");
-        await ((Func<Task>)(() => Desk(db, a.AdminId).RegisterAsync(a.AreaId, inA.Id, "RAY-A")))
+        await Desk(db, b.FarmAdminId).RegisterAsync(b.AreaId, inB.Id, "RAY-A");
+        await ((Func<Task>)(() => Desk(db, a.FarmAdminId).RegisterAsync(a.AreaId, inA.Id, "RAY-A")))
             .Should().ThrowAsync<AppException>().WithMessage("Khu này đã có khung ray mang mã đó.");
     }
 
@@ -458,7 +461,7 @@ public partial class RailReadApiTests
             });
             await db.SaveChangesAsync();
 
-            var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
+            var railId = await Desk(db, farmAdmin.Id).RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
             await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
             for (var i = 0; i < boxRows.Count; i++)
             {

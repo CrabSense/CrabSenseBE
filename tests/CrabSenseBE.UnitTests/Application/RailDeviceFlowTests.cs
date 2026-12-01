@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.UnitTests.Application;
 
+// 2026-12-01 13:26 (+07): thêm khung ray nay do quản trị viên trại làm, không còn quản trị hệ thống.
 // 2026-11-29 20:15 (+07): luồng giữa máy chủ và thiết bị tại trại, và các luật cấu hình còn thiếu.
 public class RailDeviceFlowTests
 {
@@ -332,7 +333,7 @@ public class RailDeviceFlowTests
         };
         farm.Db.Add(camera);
         await farm.Db.SaveChangesAsync();
-        await farm.Admin.UpdateRailAsync(farm.RailId, farm.ControllerId, "RAY-job", null, camera.Id);
+        await farm.FarmAdmin.UpdateRailAsync(farm.RailId, farm.ControllerId, "RAY-job", null, camera.Id);
         await farm.Manager.RequestCaptureAsync(farm.RailId, farm.Boxes[0]);
         await farm.FarmAdmin.StartNextAsync(farm.RailId);
 
@@ -440,7 +441,7 @@ public class RailDeviceFlowTests
         var device = new Device { DeviceCode = "RailCam-rules-2", FarmingAreaId = farm.AreaId, DeviceType = "esp32" };
         farm.Db.Add(device);
         await farm.Db.SaveChangesAsync();
-        var second = await farm.Admin.RegisterAsync(farm.AreaId, device.Id, "RAY-rules-2", null, null);
+        var second = await farm.FarmAdmin.RegisterAsync(farm.AreaId, device.Id, "RAY-rules-2", null, null);
         await farm.FarmAdmin.Awaiting(d => d.AssignSlotAsync(second, farm.Boxes[0], 0, 0))
             .Should().ThrowAsync<AppException>().WithMessage("BR-87");
     }
@@ -522,7 +523,7 @@ public class RailDeviceFlowTests
     {
         var farm = await Farm.CreateAsync("del", homed: true);
         await farm.Manager.Awaiting(d => d.DeleteRailAsync(farm.RailId)).Should().ThrowAsync<AppException>();
-        await farm.Admin.DeleteRailAsync(farm.RailId);
+        await farm.FarmAdmin.DeleteRailAsync(farm.RailId);
         (await farm.Db.CameraRails.CountAsync()).Should().Be(0);
         (await farm.Db.RailBoxSlots.CountAsync()).Should().Be(0);
 
@@ -530,7 +531,7 @@ public class RailDeviceFlowTests
         await used.Manager.RequestCaptureAsync(used.RailId, used.Boxes[0]);
         await used.FarmAdmin.StartNextAsync(used.RailId);
         await used.FarmAdmin.CancelAsync(used.RailId);
-        await used.Admin.Awaiting(d => d.DeleteRailAsync(used.RailId))
+        await used.FarmAdmin.Awaiting(d => d.DeleteRailAsync(used.RailId))
             .Should().ThrowAsync<AppException>().Where(x => x.StatusCode == 409);
     }
 
@@ -581,7 +582,7 @@ public class RailDeviceFlowTests
 
             var farm = new Farm(db, area.Id, device.Id, device.DeviceCode, Guid.Empty,
                 admin.Id, farmAdmin.Id, manager.Id, boxRows.Select(x => x.Id).ToList());
-            var railId = await farm.Admin.RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
+            var railId = await farm.FarmAdmin.RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
             farm = farm with { RailId = railId };
             await farm.FarmAdmin.SetLimitsAsync(railId, 800, 600);
             for (var i = 0; i < boxRows.Count; i++)

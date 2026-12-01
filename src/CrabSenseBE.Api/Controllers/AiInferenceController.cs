@@ -17,6 +17,7 @@ namespace CrabSenseBE.Api.Controllers;
 public sealed class AiInferenceController(AppDbContext db, IMediaService mediaService, IUnitOfWork uow, ICurrentUserService currentUser) : ControllerBase
 {
     private readonly FarmAreaScope scope = new(uow, currentUser);
+    private const long MaxImageBytes = 100L * 1024 * 1024; // 2026-12-01 13:47 (+07): dùng chung cho gửi và danh sách ảnh.
     public record QueueRequest(Guid MediaId, Guid? AiServiceId = null);
 
     [HttpPost]
@@ -25,7 +26,7 @@ public sealed class AiInferenceController(AppDbContext db, IMediaService mediaSe
         // Reuse the existing media authorization boundary, including all linked entities.
         await mediaService.GetByIdAsync(request.MediaId, ct);
         var media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == request.MediaId, ct) ?? throw AppException.NotFound("Media");
-        if (media.Category != "image" || media.SizeBytes <= 0 || media.SizeBytes > 100L * 1024 * 1024 ||
+        if (media.Category != "image" || media.SizeBytes <= 0 || media.SizeBytes > MaxImageBytes ||
             media.DeviceId is not Guid deviceId || media.BoxId is not Guid boxId)
             throw AppException.BadRequest("Cần ảnh có camera và hộp. AI nhận diện cua đã lột không nhận video.");
         var candidates = await (from assignment in db.AiCameraAssignments.AsNoTracking()
@@ -58,6 +59,50 @@ public sealed class AiInferenceController(AppDbContext db, IMediaService mediaSe
         return Ok(ApiResponse<object>.Ok(View(job)));
     }
 
+
+    // 2026-12-01 13:47 (+07): app chọn ảnh và dịch vụ AI từ danh sách, không gõ Media ID / Service ID.
+    [HttpGet("options")]
+    public async Task<IActionResult> Options([FromQuery] int take = 50, CancellationToken ct = default)
+    {
+        var allowed = await scope.AreaIdsAsync(ct);
+        take = Math.Clamp(take, 1, 100);
+        // Cùng điều kiện với Queue: ảnh có camera và hộp, camera đúng vị trí của hộp, hộp thuộc khu được gán.
+        var query = from media in db.MediaAssets.AsNoTracking()
+                    join box in db.Boxes.AsNoTracking() on media.BoxId equals (Guid?)box.Id
+                    join row in db.FarmingRows.AsNoTracking() on box.FarmingRowId equals row.Id
+                    join device in db.Devices.AsNoTracking() on media.DeviceId equals (Guid?)device.Id
+                    where media.Category == "image" && media.SizeBytes > 0 && media.SizeBytes <= MaxImageBytes
+                        && (device.FarmingRowId == null || device.FarmingRowId == row.Id)
+                        && (device.FarmingAreaId == null || device.FarmingAreaId == row.FarmingAreaId)
+                        && (device.FarmingRowId != null || device.FarmingAreaId != null)
+                    select new { media, box, row.FarmingAreaId, device };
+        if (allowed is not null) query = query.Where(x => allowed.Contains(x.FarmingAreaId));
+        var images = await query.OrderByDescending(x => x.media.CreatedAt).ThenBy(x => x.media.Id).Take(take)
+            .Select(x => new { MediaId = x.media.Id, x.media.FileName, x.media.CreatedAt, BoxId = x.box.Id, BoxCode = x.box.Code, DeviceId = x.device.Id, x.device.DeviceCode })
+            .ToListAsync(ct);
+
+        var deviceIds = images.Select(x => x.DeviceId).Distinct().ToList();
+        var assigned = await (from assignment in db.AiCameraAssignments.AsNoTracking()
+                              join service in db.AiManagedServices.AsNoTracking() on assignment.AiServiceId equals service.Id
+                              where deviceIds.Contains(assignment.DeviceId) && service.IsEnabled
+                              select new { assignment.DeviceId, service }).ToListAsync(ct);
+        var serviceIds = assigned.Select(x => x.service.Id).Distinct().ToList();
+        var models = await db.AiModelVersions.AsNoTracking().Where(x => serviceIds.Contains(x.AiServiceId))
+            .Select(x => new { x.AiServiceId, x.Version }).ToListAsync(ct);
+        var now = DateTime.UtcNow;
+        var ready = assigned.Where(x => AiRuntimeState.Health(x.service, now) == "Online" && !x.service.Status.EndsWith("Requested")
+            && models.Any(m => m.AiServiceId == x.service.Id && m.Version == x.service.Version)).ToList();
+
+        return Ok(ApiResponse<object>.Ok(new
+        {
+            images = images.Select(x => new
+            {
+                x.MediaId, x.FileName, x.CreatedAt, x.BoxId, x.BoxCode, x.DeviceId, x.DeviceCode,
+                services = ready.Where(r => r.DeviceId == x.DeviceId).OrderBy(r => r.service.Name)
+                    .Select(r => new { r.service.Id, r.service.Name }).ToList()
+            }).ToList()
+        }));
+    }
 
     [HttpGet("{jobId:guid}")]
     public async Task<IActionResult> Get(Guid jobId, CancellationToken ct)
