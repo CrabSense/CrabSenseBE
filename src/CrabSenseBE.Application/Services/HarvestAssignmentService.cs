@@ -323,10 +323,6 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                     throw AppException.Conflict(
                         "Hãy ghi nhận tử vong trước khi đánh dấu cua đã chết trong Assignment.");
 
-                if (result.MoltConfirmed)
-                    throw AppException.BadRequest(
-                        "Không gửi xác nhận lột trong kết quả cua đã chết.");
-
                 continue;
             }
 
@@ -415,14 +411,12 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                 line.HarvestCarapaceLengthMm = null;
                 line.HarvestCarapaceWidthMm = null;
                 line.PendingHarvestedAt = null;
-                line.PendingMoltConfirmed = false;
                 line.PendingCondition = null;
                 line.PendingMoltingStage = null;
                 line.HarvestIsSoftshell = null;
                 line.HarvestConditionLabel = null;
                 line.HarvestNotes = null;
                 line.HarvestPhotoUrlsJson = "[]";
-                line.Status = HarvestAssignmentLineStatus.Skipped;
 
                 _uow.HarvestAssignmentLines.Update(line);
                 continue;
@@ -480,6 +474,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
 
         var deferredCount = assignmentLines.Count(
             line => IsActiveLine(line) && line.Outcome == HarvestAssignmentOutcome.ContinueRaising);
+        var diedCount = assignmentLines.Count(
+            line => IsActiveLine(line) && line.Outcome == HarvestAssignmentOutcome.Died);
 
         return ApiResponse<HarvestAssignmentResultDto>.Ok(
             new HarvestAssignmentResultDto(
@@ -489,7 +485,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                 VoucherId: null,
                 VoucherCode: null,
                 HarvestedCount: harvestedCount,
-                DeferredCount: deferredCount),
+                DeferredCount: deferredCount,
+                DiedCount: diedCount),
             "Đã lưu kết quả xử lý cua.");
     }
 
@@ -601,7 +598,12 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                     x => IsActiveLine(x) && x.Outcome == HarvestAssignmentOutcome.ContinueRaising
                         || x.Status == HarvestAssignmentLineStatus.Deferred),
                 vouchersByAssignment.GetValueOrDefault(assignment.Id),
-                assignmentLines.Count(x => x.Status == HarvestAssignmentLineStatus.Skipped));
+                assignmentLines.Count(
+                    x => x.Status == HarvestAssignmentLineStatus.Skipped
+                        && x.Outcome != HarvestAssignmentOutcome.Died),
+                assignmentLines.Count(
+                    x => x.Outcome == HarvestAssignmentOutcome.Died
+                        || x.Status == HarvestAssignmentLineStatus.Died));
         }).ToList();
 
         return ApiResponse<IEnumerable<HarvestAssignmentListItemDto>>.Ok(result);
@@ -810,7 +812,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             throw AppException.Conflict("Chỉ có thể hoàn tất nhiệm vụ đang xử lý.");
 
         var now = DateTime.UtcNow;
-        var (lines, harvestedLines, deferredLines) =
+        var (lines, harvestedLines, deferredLines, diedLines) =
             await ValidateCompletionAsync(assignment, now, ct);
         //Gán cua vào lot cấp đông nếu có cua được thu hoạch
         FrozenLot? openLot = null;
@@ -1005,6 +1007,12 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             line.Status = HarvestAssignmentLineStatus.Deferred;
         }
 
+        foreach (var line in diedLines)
+        {
+            await ApplyMoltConfirmationAsync(assignment, line, now, ct);
+            line.Status = HarvestAssignmentLineStatus.Died;
+        }
+
         assignment.Status = HarvestAssignmentStatus.Completed;
         assignment.CompletedAt = now;
         foreach (var line in lines)
@@ -1029,7 +1037,8 @@ createdCrabItems
         item.CrabId,
         item.CrabCode,
         item.BarcodeValue))
-    .ToList()),
+    .ToList(),
+                diedLines.Count),
             "Đã hoàn tất nhiệm vụ thu hoạch.");
     }
 
@@ -1172,7 +1181,7 @@ createdCrabItems
         => ApiResponse<HarvestAssignmentResultDto>.Ok(new HarvestAssignmentResultDto(
             assignment.Id, assignment.AssignmentCode, assignment.Status.ToString(), null, null, 0, 0), message);
 
-    private async Task<(List<HarvestAssignmentLine> Lines, List<HarvestAssignmentLine> Harvested, List<HarvestAssignmentLine> Deferred)>
+    private async Task<(List<HarvestAssignmentLine> Lines, List<HarvestAssignmentLine> Harvested, List<HarvestAssignmentLine> Deferred, List<HarvestAssignmentLine> Died)>
         ValidateCompletionAsync(HarvestAssignment assignment, DateTime now, CancellationToken ct)
     {
         var lines = (await _uow.HarvestAssignmentLines.FindAsync(
@@ -1187,6 +1196,9 @@ createdCrabItems
         if (lines.Any(x => x.Outcome is null))
             throw AppException.Conflict("Cần xử lý tất cả cua trước khi hoàn tất task.");
 
+        var diedLines = lines
+            .Where(x => x.Outcome == HarvestAssignmentOutcome.Died)
+            .ToList();
         var harvestedLines = lines
             .Where(x => x.Outcome == HarvestAssignmentOutcome.Harvested)
             .ToList();
@@ -1200,17 +1212,37 @@ createdCrabItems
 
         // Revalidate ALL pending outcomes, including deferred crabs, before
         // creating a voucher or applying any molt/harvest effects.
-        await _harvestRecorder.ValidateCrabsAsync(
-            lines.Select(line => line.CrabId).Distinct().ToList(),
-            assignment.FarmingAreaId, checkAlreadyHarvested: true,
-            currentVoucherId: null, ct: ct, currentAssignmentId: assignment.Id);
-        foreach (var line in lines)
+        var livingOutcomeLines = lines
+            .Where(line => line.Outcome != HarvestAssignmentOutcome.Died)
+            .ToList();
+        if (livingOutcomeLines.Count > 0)
+        {
+            await _harvestRecorder.ValidateCrabsAsync(
+                livingOutcomeLines.Select(line => line.CrabId).Distinct().ToList(),
+                assignment.FarmingAreaId, checkAlreadyHarvested: true,
+                currentVoucherId: null, ct: ct, currentAssignmentId: assignment.Id);
+        }
+
+        foreach (var line in livingOutcomeLines)
         {
             var crab = await _uow.Crabs.GetByIdAsync(line.CrabId, ct)
                 ?? throw AppException.Conflict($"Không tìm thấy cua {line.CrabCode}.");
             EnsureAssignmentLocation(line, crab);
             if (line.Outcome == HarvestAssignmentOutcome.Harvested && line.PendingHarvestedAt is DateTime at)
                 EnsureHarvestTime(crab, at, now);
+        }
+
+        foreach (var line in diedLines)
+        {
+            var crab = await _uow.Crabs.GetByIdAsync(line.CrabId, ct)
+                ?? throw AppException.Conflict($"Không tìm thấy cua {line.CrabCode}.");
+            var hasMortalityRecord = await _uow.CrabMortalityRecords.AnyAsync(
+                record => record.CrabId == crab.Id,
+                ct);
+
+            if (crab.Status != CrabStatus.Dead || !hasMortalityRecord)
+                throw AppException.Conflict(
+                    $"Cần có bản ghi tử vong hợp lệ cho cua {line.CrabCode} trước khi hoàn tất.");
         }
 
         foreach (var line in deferredLines)
@@ -1265,7 +1297,7 @@ createdCrabItems
 
         }
 
-        return (lines, harvestedLines, deferredLines);
+        return (lines, harvestedLines, deferredLines, diedLines);
     }
 
     public async Task<ApiResponse<IEnumerable<HarvestAssignmentStaffDto>>>
@@ -1394,7 +1426,10 @@ createdCrabItems
         var crab = await _uow.Crabs.GetByIdAsync(line.CrabId, ct)
             ?? throw AppException.Conflict($"Không tìm thấy cua {line.CrabCode}.");
 
-        if (crab.Status is not (CrabStatus.Alive or CrabStatus.Molting))
+        var deathRecordedForOutcome = line.Outcome == HarvestAssignmentOutcome.Died
+            && crab.Status == CrabStatus.Dead;
+        if (crab.Status is not (CrabStatus.Alive or CrabStatus.Molting)
+            && !deathRecordedForOutcome)
         {
             throw AppException.Conflict(
                 $"Cua {line.CrabCode} không còn ở trạng thái hợp lệ để xác nhận lột.");
@@ -1412,20 +1447,34 @@ createdCrabItems
             throw AppException.Conflict(
                 $"Thời điểm xác nhận lột của cua {line.CrabCode} cũ hơn lần lột trước.");
         }
+
+        var mortalityRecord = deathRecordedForOutcome
+            ? await _uow.CrabMortalityRecords.FirstOrDefaultAsync(
+                record => record.CrabId == crab.Id,
+                ct)
+            : null;
+        if (deathRecordedForOutcome && mortalityRecord is null)
+            throw AppException.Conflict(
+                $"Không tìm thấy bản ghi tử vong của cua {line.CrabCode}.");
+
         var oldStatus = crab.Status;
         var oldCondition = crab.Condition;
 
         var record = new MoltingRecord
         {
             CrabId = crab.Id,
-            BoxId = crab.BoxId,
+            BoxId = mortalityRecord?.BoxId ?? crab.BoxId ?? line.BoxId,
             MoltTime = confirmedAt,
             WeightAfterGram = line.HarvestWeightGram,
             ShellWidthAfterMm = line.HarvestCarapaceWidthMm,
             ShellLengthAfterMm = line.HarvestCarapaceLengthMm,
             Result = "success",
-            Source = "harvest-assignment",
-            Notes = line.Notes ?? assignment.AssignmentCode,
+            Source = deathRecordedForOutcome
+                ? "mortality-observation"
+                : "harvest-assignment",
+            Notes = deathRecordedForOutcome
+                ? $"Staff observed molt signs at {confirmedAt:O} while recording mortality. {line.Notes ?? assignment.AssignmentCode}"
+                : line.Notes ?? assignment.AssignmentCode,
             PhotoUrlsJson = line.HarvestPhotoUrlsJson
         };
 
