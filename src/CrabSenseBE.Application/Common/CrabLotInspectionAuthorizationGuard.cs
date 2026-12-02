@@ -487,7 +487,7 @@ internal sealed class CrabLotInspectionAuthorizationGuard
     /// Conflicting Manager or supervisory assignments
     /// invalidate Staff eligibility.
     /// </summary>
-    private async Task<FarmStaffAssignment>
+    internal async Task<FarmStaffAssignment>
         RequireValidStaffMembershipAsync(
             AppUser staff,
             Guid responsibleManagerId,
@@ -580,7 +580,7 @@ internal sealed class CrabLotInspectionAuthorizationGuard
     /// Manager ownership and operational assignments are
     /// validated without impersonating the Manager.
     /// </summary>
-    private async Task<AppUser>
+    internal async Task<AppUser>
         RequirePersistedWholeLotManagerAsync(
             Guid managerUserId,
             Guid farmAdministratorId,
@@ -716,7 +716,7 @@ internal sealed class CrabLotInspectionAuthorizationGuard
     /// Client-supplied farming area identifiers must never
     /// be used as authorization evidence.
     /// </summary>
-    private async Task<IReadOnlyList<Guid>>
+    internal async Task<IReadOnlyList<Guid>>
         RequirePersistedLotAreaIdsAsync(
             Guid crabLotId,
             CancellationToken ct)

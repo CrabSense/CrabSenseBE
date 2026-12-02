@@ -36,6 +36,11 @@ public static class DependencyInjection
             provider => provider
                 .GetRequiredService<CrabLotInspectionService>());
 
+        // WF-01: Independent crab lot stocking authorization.
+        services.AddScoped<
+            ICrabLotStockingService,
+            CrabLotStockingService>();
+
         services.AddScoped<IHarvestService, HarvestService>();
         services.AddScoped<IFrozenStorageService, FrozenStorageService>();
         services.AddScoped<IFarmHistoryService, FarmHistoryService>();

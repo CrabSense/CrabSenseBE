@@ -409,17 +409,17 @@ private static void EnsureInspectionReassignmentAllowed(
 
 /// <summary>
 /// Ensures the lot concurrency version can be advanced
-/// without overflow.
+/// without overflowing its unsigned integer range.
 /// </summary>
 private static void EnsureInspectionLotVersionCanAdvance(
     CrabLot lot)
 {
-    if (lot.ConcurrencyVersion < 0L ||
-        lot.ConcurrencyVersion == long.MaxValue)
+    ArgumentNullException.ThrowIfNull(lot);
+
+    if (lot.ConcurrencyVersion == uint.MaxValue)
     {
         throw AppException.Conflict(
-            "The crab lot concurrency version is invalid " +
-            "or cannot be advanced.");
+            "The crab lot concurrency version cannot be advanced.");
     }
 }
 
