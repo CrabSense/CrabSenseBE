@@ -176,7 +176,9 @@ ALTER TABLE be."Alerts" ALTER COLUMN "IncidentId" TYPE varchar(64);
 INSERT INTO be."Alerts" ("Id","IncidentId","Message","Severity","Status","OccurrenceCount","CreatedAt")
 VALUES ('60000000-0000-0000-0000-000000000004','legacy-incident','legacy alert','Warning','Active',1,now());
 '@ | Out-Null
-    Update-Database "legacy_migration"
+    # 2026-12-02 13:20 (+07): chỉ nâng đến migration sửa IncidentId, vì lùi từ bản mới nhất
+    # sẽ đi qua ReconcileCrabLotInspectionSchema (cố ý không cho hoàn tác).
+    Update-Database "legacy_migration" "20261113123000_RepairAlertIncidentIdText"
     $incidentType = Invoke-Psql "legacy_migration" 'SELECT data_type FROM information_schema.columns WHERE table_schema = ''be'' AND table_name = ''Alerts'' AND column_name = ''IncidentId'';'
     if ($incidentType -ne "text") { throw "Legacy IncidentId was not repaired: $incidentType" }
     $legacyIncident = Invoke-Psql "legacy_migration" 'SELECT "IncidentId" FROM be."Alerts" WHERE "Id" = ''60000000-0000-0000-0000-000000000004'';'
