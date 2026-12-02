@@ -761,12 +761,14 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                             SELECT COUNT(*)
                             FROM pg_constraint
                             WHERE conrelid = assignment_table
+                            AND contype <> 'n'
                         ) <> 6
                         OR
                         (
                             SELECT COUNT(*)
                             FROM pg_constraint
                             WHERE conrelid = report_table
+                            AND contype <> 'n'
                         ) <> 12
                         THEN
                             RAISE EXCEPTION
@@ -995,17 +997,21 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         END IF;
                     END LOOP;
 
+                    -- 2026-12-02 13:00 (+07): các câu đếm ràng buộc bỏ qua NOT NULL
+                    -- (contype 'n'), vì PostgreSQL 18 lưu cả NOT NULL trong pg_constraint.
                     IF
                     (
                         SELECT COUNT(*)
                         FROM pg_constraint
                         WHERE conrelid = assignment_table
+                        AND contype <> 'n'
                     ) <> 8
                     OR
                     (
                         SELECT COUNT(*)
                         FROM pg_constraint
                         WHERE conrelid = report_table
+                        AND contype <> 'n'
                     ) <> 12
                     THEN
                         RAISE EXCEPTION
