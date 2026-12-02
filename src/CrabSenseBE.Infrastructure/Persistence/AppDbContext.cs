@@ -167,6 +167,11 @@ public class AppDbContext : DbContext
 
     public DbSet<CrabLotInspectionReport> CrabLotInspectionReports =>
         Set<CrabLotInspectionReport>();
+
+    // Crab lot stocking authorization.
+
+    public DbSet<CrabLotStockingAssignment> CrabLotStockingAssignments =>
+        Set<CrabLotStockingAssignment>();
     public DbSet<OperationLog> OperationLogs => Set<OperationLog>();
     public DbSet<CrabBoxAllocation> CrabBoxAllocations => Set<CrabBoxAllocation>();
     public DbSet<MoltingRecord> MoltingRecords => Set<MoltingRecord>();
@@ -1072,239 +1077,473 @@ public class AppDbContext : DbContext
         });
 
 
-// Crab lot inbound inspection reports.
-modelBuilder.Entity<CrabLotInspectionReport>(entity =>
-{
-    entity.ToTable(
-        "CrabLotInspectionReports",
-        "be",
-        table =>
+        // Crab lot inbound inspection reports.
+        modelBuilder.Entity<CrabLotInspectionReport>(entity =>
         {
-            table.HasCheckConstraint(
-                "CK_CrabLotInspectionReports_DeclaredQuantity",
-                """
-                "DeclaredQuantity" > 0
-                AND "DeclaredDeadOnArrival" >= 0
-                AND "DeclaredDeadOnArrival" <= "DeclaredQuantity"
-                """);
+            entity.ToTable(
+                "CrabLotInspectionReports",
+                "be",
+                table =>
+                    {
+                        table.HasCheckConstraint(
+                            "CK_CrabLotInspectionReports_DeclaredQuantity",
+                            """
+                            "DeclaredQuantity" > 0
+                            AND "DeclaredDeadOnArrival" >= 0
+                            AND "DeclaredDeadOnArrival" <= "DeclaredQuantity"
+                            """);
 
-            table.HasCheckConstraint(
-                "CK_CrabLotInspectionReports_Quantity",
-                """
-                "ActualQuantity" > 0
-                AND "ActualDeadOnArrival" >= 0
-                AND "ActualDeadOnArrival" <= "ActualQuantity"
-                """);
+                        table.HasCheckConstraint(
+                            "CK_CrabLotInspectionReports_Quantity",
+                            """
+                            "ActualQuantity" > 0
+                            AND "ActualDeadOnArrival" >= 0
+                            AND "ActualDeadOnArrival" <= "ActualQuantity"
+                            """);
 
-            table.HasCheckConstraint(
-                "CK_CrabLotInspectionReports_GoodQuantity",
-                """
-                "Result" <> 'Good'
-                OR "ActualQuantity" > "ActualDeadOnArrival"
-                """);
+                        table.HasCheckConstraint(
+                            "CK_CrabLotInspectionReports_GoodQuantity",
+                            """
+                            "Result" <> 'Good'
+                            OR "ActualQuantity" > "ActualDeadOnArrival"
+                            """);
 
-            table.HasCheckConstraint(
-                "CK_CrabLotInspectionReports_Result",
-                """
-                "Result" IN ('Good', 'Bad')
-                """);
+                        table.HasCheckConstraint(
+                            "CK_CrabLotInspectionReports_Result",
+                            """
+                            "Result" IN ('Good', 'Bad')
+                            """);
 
-            table.HasCheckConstraint(
-                "CK_CrabLotInspectionReports_Status",
-                """
-                "Status" IN (
-                    'Submitted',
-                    'Accepted',
-                    'ChangesRequested'
-                )
-                """);
+                        table.HasCheckConstraint(
+                            "CK_CrabLotInspectionReports_Status",
+                            """
+                            "Status" IN (
+                                'Submitted',
+                                'Accepted',
+                                'ChangesRequested'
+                            )
+                            """);
 
-            table.HasCheckConstraint(
-                "CK_CrabLotInspectionReports_Revision",
-                """
-                "RevisionNumber" >= 1
-                """);
+                        table.HasCheckConstraint(
+                            "CK_CrabLotInspectionReports_Revision",
+                            """
+                            "RevisionNumber" >= 1
+                            """);
 
-            table.HasCheckConstraint(
-                "CK_CrabLotInspectionReports_ReviewState",
-                """
-                (
-                    "Status" = 'Submitted'
-                    AND "ReviewedByUserId" IS NULL
-                    AND "ReviewedAt" IS NULL
-                )
-                OR
-                (
-                    "Status" IN ('Accepted', 'ChangesRequested')
-                    AND "ReviewedByUserId" IS NOT NULL
-                    AND "ReviewedAt" IS NOT NULL
-                )
-                """);
+                        table.HasCheckConstraint(
+                            "CK_CrabLotInspectionReports_ReviewState",
+                            """
+                            (
+                                "Status" = 'Submitted'
+                                AND "ReviewedByUserId" IS NULL
+                                AND "ReviewedAt" IS NULL
+                            )
+                            OR
+                            (
+                                "Status" IN ('Accepted', 'ChangesRequested')
+                                AND "ReviewedByUserId" IS NOT NULL
+                                AND "ReviewedAt" IS NOT NULL
+                            )
+                            """);
 
-            // A rejection reason is optional for Bad inspections.
-            // A Good inspection must not contain a rejection reason.
-            table.HasCheckConstraint(
-                "CK_CrabLotInspectionReports_RejectionReason",
-                """
-                "Result" = 'Bad'
-                OR "RejectionReason" IS NULL
-                """);
+                        // A rejection reason is optional for Bad inspections.
+                        // A Good inspection must not contain a rejection reason.
+                        table.HasCheckConstraint(
+                            "CK_CrabLotInspectionReports_RejectionReason",
+                            """
+                            "Result" = 'Bad'
+                            OR "RejectionReason" IS NULL
+                            """);
+                    }
+                );
+
+                // Primary key.
+                entity.HasKey(x => x.Id)
+                    .HasName("PK_CrabLotInspectionReports");
+
+                entity.Property(x => x.Id)
+                    .HasColumnType("uuid");
+
+                entity.Property(x => x.InspectionAssignmentId)
+                    .HasColumnType("uuid")
+                    .IsRequired();
+
+                entity.Property(x => x.InspectorUserId)
+                    .HasColumnType("uuid")
+                    .IsRequired();
+
+                entity.Property(x => x.RevisionNumber)
+                    .HasColumnType("integer")
+                    .IsRequired();
+
+                // Declared inbound quantity snapshot.
+                entity.Property(x => x.DeclaredQuantity)
+                    .HasColumnType("integer")
+                    .IsRequired();
+
+                entity.Property(x => x.DeclaredDeadOnArrival)
+                    .HasColumnType("integer")
+                    .IsRequired();
+
+                // Actual inspection quantity.
+                entity.Property(x => x.ActualQuantity)
+                    .HasColumnType("integer")
+                    .IsRequired();
+
+                entity.Property(x => x.ActualDeadOnArrival)
+                    .HasColumnType("integer")
+                    .IsRequired();
+
+                // Derived value, not a physical database column.
+                entity.Ignore(x => x.ActualLiveQuantity);
+
+                // Preserve the historical NOT NULL column.
+                // The domain normalizes missing notes to an empty string.
+                entity.Property(x => x.ConditionNotes)
+                    .HasMaxLength(2000)
+                    .IsRequired();
+
+                entity.Property(x => x.Result)
+                    .HasConversion<string>()
+                    .HasMaxLength(16)
+                    .IsRequired();
+
+                entity.Property(x => x.RejectionReason)
+                    .HasMaxLength(2000)
+                    .IsRequired(false);
+
+                // Preserve the existing text column containing a JSON array.
+                entity.Property(x => x.EvidenceUrlsJson)
+                    .HasColumnType("text")
+                    .IsRequired();
+
+                entity.Property(x => x.Status)
+                    .HasConversion<string>()
+                    .HasMaxLength(32)
+                    .IsRequired();
+
+                entity.Property(x => x.InspectedAt)
+                    .HasColumnType("timestamp with time zone")
+                    .IsRequired();
+
+                entity.Property(x => x.SubmittedAt)
+                    .HasColumnType("timestamp with time zone")
+                    .IsRequired();
+
+                entity.Property(x => x.ReviewedByUserId)
+                    .HasColumnType("uuid")
+                    .IsRequired(false);
+
+                entity.Property(x => x.ReviewedAt)
+                    .HasColumnType("timestamp with time zone")
+                    .IsRequired(false);
+
+                entity.Property(x => x.ReviewNotes)
+                    .HasMaxLength(2000)
+                    .IsRequired(false);
+
+                entity.Property(x => x.ConcurrencyVersion)
+                    .HasColumnType("bigint")
+                    .IsConcurrencyToken()
+                    .ValueGeneratedNever()
+                    .IsRequired();
+
+                entity.Property(x => x.CreatedAt)
+                    .HasColumnType("timestamp with time zone")
+                    .IsRequired();
+
+                entity.Property(x => x.UpdatedAt)
+                    .HasColumnType("timestamp with time zone")
+                    .IsRequired(false);
+
+                // Prevent duplicate report revisions.
+                entity.HasIndex(x => new
+                    {
+                        x.InspectionAssignmentId,
+                        x.RevisionNumber
+                    })
+                    .IsUnique()
+                    .HasDatabaseName(
+                        "UX_CrabLotInspectionReports_AssignmentRevision");
+
+                // Only one Submitted or Accepted report per assignment.
+                entity.HasIndex(x => x.InspectionAssignmentId)
+                    .IsUnique()
+                    .HasFilter(
+                        """
+                        "Status" IN ('Submitted', 'Accepted')
+                        """)
+                    .HasDatabaseName(
+                        "UX_CrabLotInspectionReports_CurrentReport");
+
+                entity.HasIndex(x => new
+                    {
+                        x.InspectorUserId,
+                        x.Status
+                    })
+                    .HasDatabaseName(
+                        "IX_CrabLotInspectionReports_InspectorUserId_Status");
+
+                entity.HasIndex(x => x.ReviewedByUserId)
+                    .HasDatabaseName(
+                        "IX_CrabLotInspectionReports_ReviewedByUserId");
+
+                // One assignment may contain multiple report revisions.
+                entity.HasOne(x => x.InspectionAssignment)
+                    .WithMany()
+                    .HasForeignKey(x => x.InspectionAssignmentId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .HasConstraintName(
+                        "FK_CrabLotInspectionReports_CrabLotInspectionAssignments_Inspe~");
+
+                entity.HasOne(x => x.InspectorUser)
+                    .WithMany()
+                    .HasForeignKey(x => x.InspectorUserId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .HasConstraintName(
+                        "FK_CrabLotInspectionReports_AppUsers_InspectorUserId");
+
+                entity.HasOne(x => x.ReviewedByUser)
+                    .WithMany()
+                    .HasForeignKey(x => x.ReviewedByUserId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .HasConstraintName(
+                        "FK_CrabLotInspectionReports_AppUsers_ReviewedByUserId");
         });
 
-        // Primary key.
-        entity.HasKey(x => x.Id)
-            .HasName("PK_CrabLotInspectionReports");
 
-        entity.Property(x => x.Id)
-            .HasColumnType("uuid");
+        // Crab lot stocking authorization.
+        modelBuilder.Entity<CrabLotStockingAssignment>(entity =>
+        {
+            entity.ToTable(
+                "CrabLotStockingAssignments",
+                "be",
+                table =>
+                {
+                    // The responsible Manager and assigned Staff
+                    // must represent different users.
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingAssignments_ManagerStaff",
+                        """
+                        "AssignedByUserId" <> "AssignedStaffUserId"
+                        """);
 
-        entity.Property(x => x.InspectionAssignmentId)
-            .HasColumnType("uuid")
-            .IsRequired();
+                    // Stocking cannot start before assignment.
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingAssignments_StartTime",
+                        """
+                        "StartedAt" IS NULL
+                        OR "StartedAt" >= "AssignedAt"
+                        """);
 
-        entity.Property(x => x.InspectorUserId)
-            .HasColumnType("uuid")
-            .IsRequired();
+                    // Lifecycle state must remain consistent with
+                    // the actual stocking start timestamp.
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingAssignments_StartedState",
+                        """
+                        (
+                            "Status" = 'Assigned'
+                            AND "StartedAt" IS NULL
+                        )
+                        OR
+                        (
+                            "Status" IN (
+                                'InProgress',
+                                'SummarySubmitted',
+                                'Completed'
+                            )
+                            AND "StartedAt" IS NOT NULL
+                        )
+                        """);
 
-        entity.Property(x => x.RevisionNumber)
-            .HasColumnType("integer")
-            .IsRequired();
+                    // Only canonical persisted statuses are allowed.
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingAssignments_Status",
+                        """
+                        "Status" IN (
+                            'Assigned',
+                            'InProgress',
+                            'SummarySubmitted',
+                            'Completed'
+                        )
+                        """);
 
-        // Declared inbound quantity snapshot.
-        entity.Property(x => x.DeclaredQuantity)
-            .HasColumnType("integer")
-            .IsRequired();
+                    // The accepted inspection must establish
+                    // a positive registration target.
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingAssignments_TargetQuantity",
+                        """
+                        "TargetQuantity" > 0
+                        """);
+                });
 
-        entity.Property(x => x.DeclaredDeadOnArrival)
-            .HasColumnType("integer")
-            .IsRequired();
+            // Primary key.
 
-        // Actual inspection quantity.
-        entity.Property(x => x.ActualQuantity)
-            .HasColumnType("integer")
-            .IsRequired();
+            entity.HasKey(x => x.Id)
+                .HasName("PK_CrabLotStockingAssignments");
 
-        entity.Property(x => x.ActualDeadOnArrival)
-            .HasColumnType("integer")
-            .IsRequired();
+            entity.Property(x => x.Id)
+                .HasColumnType("uuid")
+                .ValueGeneratedNever()
+                .IsRequired();
 
-        // Derived value, not a physical database column.
-        entity.Ignore(x => x.ActualLiveQuantity);
+            // Required workflow identifiers.
 
-        // Preserve the historical NOT NULL column.
-        // The domain normalizes missing notes to an empty string.
-        entity.Property(x => x.ConditionNotes)
-            .HasMaxLength(2000)
-            .IsRequired();
+            entity.Property(x => x.CrabLotId)
+                .HasColumnType("uuid")
+                .IsRequired();
 
-        entity.Property(x => x.Result)
-            .HasConversion<string>()
-            .HasMaxLength(16)
-            .IsRequired();
+            entity.Property(x => x.InspectionReportId)
+                .HasColumnType("uuid")
+                .IsRequired();
 
-        entity.Property(x => x.RejectionReason)
-            .HasMaxLength(2000)
-            .IsRequired(false);
+            entity.Property(x => x.FarmingAreaId)
+                .HasColumnType("uuid")
+                .IsRequired();
 
-        // Preserve the existing text column containing a JSON array.
-        entity.Property(x => x.EvidenceUrlsJson)
-            .HasColumnType("text")
-            .IsRequired();
+            entity.Property(x => x.AssignedByUserId)
+                .HasColumnType("uuid")
+                .IsRequired();
 
-        entity.Property(x => x.Status)
-            .HasConversion<string>()
-            .HasMaxLength(32)
-            .IsRequired();
+            entity.Property(x => x.AssignedStaffUserId)
+                .HasColumnType("uuid")
+                .IsRequired();
 
-        entity.Property(x => x.InspectedAt)
-            .HasColumnType("timestamp with time zone")
-            .IsRequired();
+            // Registration target.
 
-        entity.Property(x => x.SubmittedAt)
-            .HasColumnType("timestamp with time zone")
-            .IsRequired();
+            entity.Property(x => x.TargetQuantity)
+                .HasColumnType("integer")
+                .IsRequired();
 
-        entity.Property(x => x.ReviewedByUserId)
-            .HasColumnType("uuid")
-            .IsRequired(false);
+            // Persist canonical workflow statuses as strings.
 
-        entity.Property(x => x.ReviewedAt)
-            .HasColumnType("timestamp with time zone")
-            .IsRequired(false);
+            entity.Property(x => x.Status)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired();
 
-        entity.Property(x => x.ReviewNotes)
-            .HasMaxLength(2000)
-            .IsRequired(false);
+            // Stocking lifecycle timestamps.
 
-        entity.Property(x => x.ConcurrencyVersion)
-            .HasColumnType("bigint")
-            .IsConcurrencyToken()
-            .ValueGeneratedNever()
-            .IsRequired();
+            entity.Property(x => x.AssignedAt)
+                .HasColumnType("timestamp with time zone")
+                .IsRequired();
 
-        entity.Property(x => x.CreatedAt)
-            .HasColumnType("timestamp with time zone")
-            .IsRequired();
+            entity.Property(x => x.StartedAt)
+                .HasColumnType("timestamp with time zone")
+                .IsRequired(false);
 
-        entity.Property(x => x.UpdatedAt)
-            .HasColumnType("timestamp with time zone")
-            .IsRequired(false);
+            entity.Property(x => x.Notes)
+                .HasMaxLength(
+                    CrabLotStockingAssignment.MaxNotesLength)
+                .IsRequired(false);
 
-        // Prevent duplicate report revisions.
-        entity.HasIndex(x => new
-            {
-                x.InspectionAssignmentId,
-                x.RevisionNumber
-            })
-            .IsUnique()
-            .HasDatabaseName(
-                "UX_CrabLotInspectionReports_AssignmentRevision");
+            // Application-managed optimistic concurrency.
 
-        // Only one Submitted or Accepted report per assignment.
-        entity.HasIndex(x => x.InspectionAssignmentId)
-            .IsUnique()
-            .HasFilter(
-                """
-                "Status" IN ('Submitted', 'Accepted')
-                """)
-            .HasDatabaseName(
-                "UX_CrabLotInspectionReports_CurrentReport");
+            entity.Property(x => x.ConcurrencyVersion)
+                .HasColumnType("bigint")
+                .IsConcurrencyToken()
+                .ValueGeneratedNever()
+                .IsRequired();
 
-        entity.HasIndex(x => new
-            {
-                x.InspectorUserId,
-                x.Status
-            })
-            .HasDatabaseName(
-                "IX_CrabLotInspectionReports_InspectorUserId_Status");
+            // Entity lifecycle timestamps.
 
-        entity.HasIndex(x => x.ReviewedByUserId)
-            .HasDatabaseName(
-                "IX_CrabLotInspectionReports_ReviewedByUserId");
+            entity.Property(x => x.CreatedAt)
+                .HasColumnType("timestamp with time zone")
+                .IsRequired();
 
-        // One assignment may contain multiple report revisions.
-        entity.HasOne(x => x.InspectionAssignment)
-            .WithMany()
-            .HasForeignKey(x => x.InspectionAssignmentId)
-            .OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName(
-                "FK_CrabLotInspectionReports_CrabLotInspectionAssignments_Inspe~");
+            entity.Property(x => x.UpdatedAt)
+                .HasColumnType("timestamp with time zone")
+                .IsRequired(false);
 
-        entity.HasOne(x => x.InspectorUser)
-            .WithMany()
-            .HasForeignKey(x => x.InspectorUserId)
-            .OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName(
-                "FK_CrabLotInspectionReports_AppUsers_InspectorUserId");
+            // One canonical stocking assignment per crab lot.
 
-        entity.HasOne(x => x.ReviewedByUser)
-            .WithMany()
-            .HasForeignKey(x => x.ReviewedByUserId)
-            .OnDelete(DeleteBehavior.Restrict)
-            .HasConstraintName(
-                "FK_CrabLotInspectionReports_AppUsers_ReviewedByUserId");
-    });
+            entity.HasIndex(x => x.CrabLotId)
+                .IsUnique()
+                .HasDatabaseName(
+                    "UX_CrabLotStockingAssignments_CrabLotId");
 
+            // Canonical inspection report lookup.
+
+            entity.HasIndex(x => x.InspectionReportId)
+                .HasDatabaseName(
+                    "IX_CrabLotStockingAssignments_InspectionReportId");
+
+            // Execution area lookup.
+
+            entity.HasIndex(x => x.FarmingAreaId)
+                .HasDatabaseName(
+                    "IX_CrabLotStockingAssignments_FarmingAreaId");
+
+            // Responsible Manager workflow lookup.
+
+            entity.HasIndex(x => new
+                {
+                    x.AssignedByUserId,
+                    x.Status
+                })
+                .HasDatabaseName(
+                    "IX_CrabLotStockingAssignments_AssignedByUserId_Status");
+
+            // Assigned Staff workflow lookup.
+
+            entity.HasIndex(x => new
+                {
+                    x.AssignedStaffUserId,
+                    x.Status
+                })
+                .HasDatabaseName(
+                    "IX_CrabLotStockingAssignments_AssignedStaffUserId_Status");
+
+            // Crab lot relationship.
+
+            entity.HasOne(x => x.CrabLot)
+                .WithMany()
+                .HasForeignKey(x => x.CrabLotId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotStockingAssignments_CrabLots_CrabLotId");
+
+            // Canonical accepted inspection report relationship.
+
+            entity.HasOne(x => x.InspectionReport)
+                .WithMany()
+                .HasForeignKey(x => x.InspectionReportId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotStockingAssignments_CrabLotInspectionReports_Inspect~");
+
+            // Execution farming area relationship.
+
+            entity.HasOne(x => x.FarmingArea)
+                .WithMany()
+                .HasForeignKey(x => x.FarmingAreaId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotStockingAssignments_FarmingAreas_FarmingAreaId");
+
+            // Responsible Manager relationship.
+
+            entity.HasOne(x => x.AssignedByUser)
+                .WithMany()
+                .HasForeignKey(x => x.AssignedByUserId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotStockingAssignments_AppUsers_AssignedByUserId");
+
+            // Assigned Staff relationship.
+
+            entity.HasOne(x => x.AssignedStaffUser)
+                .WithMany()
+                .HasForeignKey(x => x.AssignedStaffUserId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName(
+                    "FK_CrabLotStockingAssignments_AppUsers_AssignedStaffUserId");
+        });
 
 
         modelBuilder.Entity<CrabStatusHistory>()
@@ -2063,20 +2302,56 @@ private async Task<int> SaveChangesProtectedAsync(
     }
 }
 
-/// <summary>
-/// Preserves the existing automatic timestamp behavior
-/// for the cancellation-token SaveChangesAsync overload.
-/// </summary>
+
 private void ApplyAutomaticUpdatedAt()
 {
     foreach (var entry in ChangeTracker
         .Entries<Domain.Common.BaseEntity>())
     {
-        if (entry.State == EntityState.Modified)
+        if (entry.State != EntityState.Modified)
         {
-            entry.Entity.UpdatedAt = DateTime.UtcNow;
+            continue;
         }
+
+        // Canonical workflow services may explicitly assign
+        // modification timestamps as part of an atomic
+        // lifecycle transition.
+        //
+        // Preserve those timestamps when their values
+        // actually differ from the original tracked values.
+        //
+        // Generic repository updates may mark every property
+        // as modified, so IsModified alone is insufficient.
+        if (entry.Entity is CrabLot
+            or CrabLotInspectionAssignment
+            or CrabLotInspectionReport
+            or CrabLotStockingAssignment)
+        {
+            var updatedAtProperty =
+                entry.Property(entity => entity.UpdatedAt);
+
+            var currentUpdatedAt =
+                updatedAtProperty.CurrentValue;
+
+            var originalUpdatedAt =
+                updatedAtProperty.OriginalValue;
+
+            if (updatedAtProperty.IsModified &&
+                currentUpdatedAt.HasValue &&
+                currentUpdatedAt.Value != default &&
+                currentUpdatedAt.Value.Kind ==
+                    DateTimeKind.Utc &&
+                currentUpdatedAt != originalUpdatedAt)
+            {
+                continue;
+            }
+        }
+
+        // Preserve existing automatic timestamp behavior
+        // for ordinary updates and unrelated entities.
+        entry.Entity.UpdatedAt = DateTime.UtcNow;
     }
 }
+
 
 }

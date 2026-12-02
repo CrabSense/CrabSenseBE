@@ -1,0 +1,114 @@
+
+using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Farm;
+
+namespace CrabSenseBE.Application.Interfaces;
+
+/// <summary>
+/// Provides independent stocking authorization operations
+/// for inbound crab lots with accepted Good inspections.
+///
+/// All mutation operations must validate current actor
+/// authorization, canonical inspection integrity,
+/// optimistic concurrency, and execution-area capacity.
+///
+/// Operations must participate in the existing serializable
+/// transaction and authorization coordination infrastructure.
+///
+/// This service does not reserve boxes, register individual
+/// crabs, allocate crabs, or submit stocking summaries.
+/// </summary>
+public interface ICrabLotStockingService
+{
+    /// <summary>
+    /// Creates the single canonical stocking assignment
+    /// associated with an eligible crab lot.
+    ///
+    /// Only the responsible inspection Manager may assign
+    /// eligible Staff to an execution area with sufficient
+    /// available physical box capacity.
+    ///
+    /// Creating the assignment does not start stocking
+    /// or populate CrabLot.StockedAt.
+    /// </summary>
+    Task<ApiResponse<CrabLotStockingOperationDto>>
+        AssignStockingAsync(
+            Guid crabLotId,
+            AssignCrabLotStockingRequest request,
+            CancellationToken ct = default);
+
+    /// <summary>
+    /// Reassigns stocking responsibility before stocking starts.
+    ///
+    /// The assignment identity, accepted inspection report,
+    /// responsible Manager, and registration target must
+    /// remain unchanged.
+    ///
+    /// Identical reassignment requests may complete without
+    /// modifying the persisted assignment or concurrency versions.
+    /// </summary>
+    Task<ApiResponse<CrabLotStockingOperationDto>>
+        ReassignStockingAsync(
+            Guid crabLotId,
+            ReassignCrabLotStockingRequest request,
+            CancellationToken ct = default);
+
+    /// <summary>
+    /// Starts stocking for the currently assigned and
+    /// authorized Staff member.
+    ///
+    /// Current Staff membership, responsible Manager scope,
+    /// canonical accepted inspection, expected versions,
+    /// and available capacity must be revalidated.
+    ///
+    /// The assignment StartedAt and CrabLot.StockedAt
+    /// timestamps must be persisted atomically using the
+    /// same UTC value.
+    /// </summary>
+    Task<ApiResponse<CrabLotStockingOperationDto>>
+        StartStockingAsync(
+            Guid crabLotId,
+            StartCrabLotStockingRequest request,
+            CancellationToken ct = default);
+
+
+    /// <summary>
+    /// Returns the currently authorized details of
+    /// a canonical crab lot stocking assignment.
+    ///
+    /// Only the responsible Manager or currently
+    /// assigned Staff may access the assignment,
+    /// subject to current ownership and authorization.
+    ///
+    /// Both unstarted and started assignments are
+    /// supported without requiring available capacity.
+    ///
+    /// This operation does not modify persisted state
+    /// or concurrency versions.
+    /// </summary>
+    Task<ApiResponse<CrabLotStockingDetailDto>>
+        GetStockingDetailsAsync(
+            Guid crabLotId,
+            CancellationToken ct = default);
+
+    /// <summary>
+    /// Returns stocking tasks visible to the
+    /// authenticated and currently authorized actor.
+    ///
+    /// Managers receive assignments for which they
+    /// remain the responsible authorized Manager.
+    ///
+    /// Staff receive only their currently assigned
+    /// and authorized stocking tasks.
+    ///
+    /// Task listing must not expand the actor's
+    /// general farming area permissions.
+    ///
+    /// An empty collection is returned when no
+    /// authorized stocking assignments are visible.
+    /// </summary>
+    Task<ApiResponse<IReadOnlyList<CrabLotStockingTaskDto>>>
+        GetStockingTasksAsync(
+            CancellationToken ct = default);
+
+}

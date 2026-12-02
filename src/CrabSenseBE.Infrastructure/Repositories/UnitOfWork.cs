@@ -66,6 +66,18 @@ public class UnitOfWork : IUnitOfWork
                 new GenericRepository<CrabLotInspectionReport>(_context);
 
 
+    // Crab lot stocking authorization.
+
+    private IRepository<CrabLotStockingAssignment>?
+        _crabLotStockingAssignments;
+
+    public IRepository<CrabLotStockingAssignment>
+        CrabLotStockingAssignments =>
+            _crabLotStockingAssignments ??=
+                new GenericRepository<CrabLotStockingAssignment>(_context);
+
+
+
     private IRepository<OperationLog>? _operationLogs;
     public IRepository<OperationLog> OperationLogs => _operationLogs ??= new GenericRepository<OperationLog>(_context);
 
@@ -511,6 +523,15 @@ public async Task<TResult> ExecuteSerializableAsync<TResult>(
                 ex);
         }
 
+        if (IsCrabLotStockingAssignmentConflict(ex))
+        {
+            throw new DbUpdateConcurrencyException(
+                "A stocking assignment already exists or was " +
+                "concurrently created for this crab lot. " +
+                "Reload the current stocking assignment state.",
+                ex);
+        }
+
         if (IsSerializableConflict(ex))
 
         {
@@ -661,6 +682,51 @@ private static bool IsCrabLotInspectionConflict(
 
     return false;
 }
+
+
+/// <summary>
+/// Identifies a unique constraint violation caused by
+/// concurrent creation of a canonical stocking assignment.
+///
+/// Only the explicitly recognized stocking assignment
+/// unique index is mapped to this business conflict.
+/// Unrelated persistence failures must remain unchanged.
+/// </summary>
+private static bool IsCrabLotStockingAssignmentConflict(
+    Exception exception)
+{
+    for (
+        Exception? current = exception;
+        current is not null;
+        current = current.InnerException)
+    {
+        if (current is not PostgresException
+                postgresException ||
+            postgresException.SqlState != "23505")
+        {
+            continue;
+        }
+
+        if (!string.Equals(
+                postgresException.SchemaName,
+                "be",
+                StringComparison.Ordinal))
+        {
+            continue;
+        }
+
+        if (string.Equals(
+                postgresException.ConstraintName,
+                "UX_CrabLotStockingAssignments_CrabLotId",
+                StringComparison.Ordinal))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 
 
     public void AbandonChanges() => _context.ChangeTracker.Clear();

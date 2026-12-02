@@ -507,14 +507,23 @@ public async Task<ApiResponse> DeleteLotAsync(
             ?? throw AppException.NotFound("CrabLot");
         var links = await LoadLinksAsync(ct);
         await EnsureLotManageAsync(links, lot.Id, ct);
-        if (lot.ClosedAt is not null)
-            throw AppException.Conflict("Lô đã kết thúc.");
-        if (IsCancelled(lot.Status))
-            throw AppException.Conflict("Lô đã hủy, không kết thúc.");
 
-        if (lot.StockedAt is null)
-            throw AppException.BadRequest(
-                "Lô chưa có ngày bắt đầu thả cua, không thể xác nhận ngày kết thúc.");
+if (lot.ClosedAt is not null)
+    throw AppException.Conflict("Lô đã kết thúc.");
+
+if (IsCancelled(lot.Status))
+    throw AppException.Conflict("Lô đã hủy, không kết thúc.");
+
+// Canonical inbound lots must complete stocking before
+// the independent lot closure operation is permitted.
+await EnsureStockingLifecycleAllowsClosureAsync(
+    lot,
+    ct);
+
+if (lot.StockedAt is null)
+    throw AppException.BadRequest(
+        "Lô chưa có ngày bắt đầu thả cua, không thể xác nhận ngày kết thúc.");
+
         var closedAt = req.ClosedAt is { } requested && requested != default
             ? requested
             : DateTime.UtcNow;
@@ -547,7 +556,10 @@ public async Task<ApiResponse> DeleteLotAsync(
         var disposition = TrimOrNull(req.Disposition);
         if (unmolted > 0 && disposition is null)
             throw AppException.BadRequest("Lô còn cua chưa lột. Cần ghi phương án xử lý khi kết thúc.");
-
+        // Validate version advancement before modifying
+        // any persisted closure information.
+        CrabLotStockingEligibilityGuard
+            .EnsureLotVersionCanAdvance(lot);
         lot.ClosedAt = closedAt;
         lot.RegisteredCountAtClose = registered;
         lot.AliveCountAtClose = alive;
@@ -558,7 +570,10 @@ public async Task<ApiResponse> DeleteLotAsync(
         lot.MissingCountAtClose = missing;
         lot.UnstockedCountAtClose = unstocked;
         lot.CloseDisposition = disposition;
-        lot.ConcurrencyVersion++;
+
+        lot.ConcurrencyVersion =
+            checked(lot.ConcurrencyVersion + 1u);
+
         _uow.CrabLots.Update(lot);
         await ConfigAudit.WriteAsync(
             _uow, (await _areas.CurrentUserAsync(ct))?.Id,
@@ -1070,6 +1085,179 @@ public async Task<ApiResponse> DeleteLotAsync(
             assignment => assignment.CrabLotId == crabLotId,
             ct);
     }
+
+
+/// <summary>
+/// Prevents canonical inbound crab lots from being closed
+/// before their stocking workflow has completed.
+///
+/// Legacy lots without canonical inspection or stocking
+/// assignments retain the existing closure behavior.
+///
+/// Completing stocking does not automatically close a lot.
+/// Closure remains an independent lifecycle operation.
+/// </summary>
+private async Task EnsureStockingLifecycleAllowsClosureAsync(
+    CrabLot lot,
+    CancellationToken ct)
+{
+    ArgumentNullException.ThrowIfNull(lot);
+
+    ct.ThrowIfCancellationRequested();
+
+    if (lot.Id == Guid.Empty)
+    {
+        throw AppException.Conflict(
+            "The crab lot contains an invalid identifier.");
+    }
+
+    // Resolve whether the lot participates in the
+    // canonical inbound inspection workflow.
+    var hasInspectionAssignment =
+        await HasInspectionAssignmentAsync(
+            lot.Id,
+            ct);
+
+    // Load stocking assignments independently so that
+    // inconsistent stocking records cannot be treated
+    // as ordinary legacy lots.
+    var stockingAssignments =
+        (await _uow.CrabLotStockingAssignments.FindAsync(
+            assignment => assignment.CrabLotId == lot.Id,
+            ct))
+        .ToList();
+
+    // Preserve existing closure behavior for legacy lots.
+    if (!hasInspectionAssignment &&
+        stockingAssignments.Count == 0)
+    {
+        return;
+    }
+
+    // A canonical stocking assignment requires an
+    // existing canonical inspection assignment.
+    if (!hasInspectionAssignment)
+    {
+        throw AppException.Conflict(
+            "The stocking assignment does not have " +
+            "a corresponding canonical inspection.");
+    }
+
+    // A lot participating in the inbound workflow
+    // cannot be closed before stocking is assigned
+    // and completed.
+    if (stockingAssignments.Count == 0)
+    {
+        throw AppException.Conflict(
+            "The crab lot stocking workflow must be " +
+            "completed before the lot can be closed.");
+    }
+
+    // Fail closed when persisted assignment uniqueness
+    // is inconsistent.
+    if (stockingAssignments.Count != 1)
+    {
+        throw AppException.Conflict(
+            "The crab lot contains conflicting " +
+            "canonical stocking assignments.");
+    }
+
+    var assignment = stockingAssignments[0];
+
+    // Reject unfinished stocking workflows.
+    if (assignment.Status !=
+        CrabLotStockingAssignmentStatus.Completed)
+    {
+        throw AppException.Conflict(
+            "The crab lot cannot be closed while " +
+            "its stocking assignment is unfinished.");
+    }
+
+    // The completed assignment must correspond to
+    // a completed inbound stocking workflow.
+    if (!string.Equals(
+            lot.Status,
+            CrabLotStatuses.Completed,
+            StringComparison.Ordinal))
+    {
+        throw AppException.Conflict(
+            "The crab lot and stocking assignment " +
+            "contain inconsistent completion states.");
+    }
+
+    // Revalidate the canonical accepted inspection.
+    //
+    // Do not use pre-start eligibility validation
+    // because completed stocking may contain
+    // registered crabs and populated start timestamps.
+    var inspectionResolver =
+        new CrabLotAcceptedInspectionResolver(_uow);
+
+    var acceptedInspection =
+        await inspectionResolver.ResolveAsync(
+            lot,
+            ct);
+
+    var lotAreaLinks =
+        (await _uow.CrabLotAreas.FindAsync(
+            link => link.CrabLotId == lot.Id,
+            ct))
+        .ToList();
+
+    if (lotAreaLinks.Count == 0 ||
+        lotAreaLinks.Any(
+            link =>
+                link.CrabLotId != lot.Id ||
+                link.FarmingAreaId == Guid.Empty))
+    {
+        throw AppException.Conflict(
+            "The crab lot contains invalid farming " +
+            "area associations.");
+    }
+
+    var lotAreaIds =
+        lotAreaLinks
+            .Select(link => link.FarmingAreaId)
+            .Distinct()
+            .ToList();
+
+    // Reuse canonical stocking reference validation
+    // without requiring pre-start eligibility.
+    var canonicalContext =
+        new EligibleCrabLotStockingContext(
+            lot,
+            acceptedInspection);
+
+    CrabLotStockingAuthorizationGuard
+        .ValidateCanonicalAssignment(
+            assignment,
+            canonicalContext,
+            lotAreaIds);
+
+    // A completed stocking assignment must have
+    // valid and consistent actual start timestamps.
+    if (assignment.StartedAt
+            is not DateTime startedAt ||
+        lot.StockedAt
+            is not DateTime stockedAt ||
+        startedAt == default ||
+        stockedAt == default ||
+        startedAt.Kind != DateTimeKind.Utc ||
+        stockedAt.Kind != DateTimeKind.Utc ||
+        assignment.AssignedAt == default ||
+        assignment.AssignedAt.Kind != DateTimeKind.Utc ||
+        startedAt < assignment.AssignedAt ||
+        startedAt != stockedAt)
+    {
+        throw AppException.Conflict(
+            "The crab lot and completed stocking " +
+            "assignment contain inconsistent " +
+            "stocking timestamps.");
+    }
+
+    ct.ThrowIfCancellationRequested();
+}
+
 
     /// <summary>
     /// Prevents generic lot updates from modifying inbound information

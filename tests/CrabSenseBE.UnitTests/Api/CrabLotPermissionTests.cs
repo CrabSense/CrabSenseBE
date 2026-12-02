@@ -177,6 +177,24 @@ private static readonly Guid LotC =
             .Returns(inspectionAssignments.Object);
 
 
+// Existing permission scenarios use legacy crab lots
+// without canonical stocking assignments.
+var stockingAssignments =
+    new Mock<IRepository<CrabLotStockingAssignment>>();
+
+stockingAssignments
+    .Setup(repository => repository.FindAsync(
+        It.IsAny<System.Linq.Expressions.Expression<
+            Func<CrabLotStockingAssignment, bool>>>(),
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync(
+        Array.Empty<CrabLotStockingAssignment>());
+
+uow.Setup(unit => unit.CrabLotStockingAssignments)
+    .Returns(stockingAssignments.Object);
+
+
+
         uow.SetupAuthorizationGraph(
             users: users.Values,
             areas: new[]
