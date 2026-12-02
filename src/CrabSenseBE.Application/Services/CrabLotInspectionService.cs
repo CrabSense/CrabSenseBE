@@ -11,14 +11,18 @@ using Microsoft.EntityFrameworkCore;
 namespace CrabSenseBE.Application.Services;
 
 /// <summary>
-/// Implements direct Farm Manager inspection for inbound crab lots.
+/// Implements inbound crab lot inspection operations.
 ///
-/// A successful direct inspection atomically creates a completed
-/// inspection assignment, an accepted report, and the corresponding
-/// crab lot workflow transition.
+/// Supports direct Farm Manager inspection and delegated
+/// Staff inspection assignment, submission, review,
+/// and authorized read operations.
+///
+/// Inspection mutations preserve the canonical WF-01
+/// workflow and atomic persistence contract.
 /// </summary>
-public sealed class CrabLotInspectionService
-    : ICrabLotInspectionService
+public sealed partial class CrabLotInspectionService
+    : ICrabLotInspectionService,
+      ICrabLotStaffInspectionService
 {
     private readonly IUnitOfWork _uow;
 
