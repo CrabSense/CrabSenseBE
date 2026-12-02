@@ -512,7 +512,7 @@ public sealed class RailsController : ControllerBase
         }
 
         // Gọi bằng khóa trại nên không có người dùng đăng nhập. Quyền đã kiểm ở trên.
-        var media = new MediaService(uow, new RailPictureStore(storage));
+        var media = new MediaService(uow, new RailPictureStore(storage), trustedEdge: true); // 2026-12-02 14:45 (+07): bỏ kiểm theo khu vì gọi bằng khóa trại
         await using var buffer = new MemoryStream();
         await form.File.CopyToAsync(buffer, ct);
         buffer.Position = 0;

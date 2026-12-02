@@ -28,12 +28,17 @@ public class MediaService : IMediaService
     private readonly IMediaStorageService _storage;
     private readonly MediaAssetAreaGuard _areaGuard;
     private readonly FarmAreaScope _areas;
+    // 2026-12-02 14:45 (+07): true chỉ cho kiosk gửi ảnh khung ray bằng khóa trại (không có người đăng nhập).
+    // Quyền đã kiểm bằng EdgeKeyGuard + phiếu RailDesk.PrepareImageAsync trước khi gọi, nên bỏ qua kiểm theo khu.
+    private readonly bool _trustedEdge;
 
     public MediaService(
         IUnitOfWork uow,
         IMediaStorageService storage,
-        ICurrentUserService? currentUser = null)
+        ICurrentUserService? currentUser = null,
+        bool trustedEdge = false)
     {
+        _trustedEdge = trustedEdge;
         _uow = uow;
         _storage = storage;
         _areaGuard = new MediaAssetAreaGuard(uow, currentUser);
@@ -61,7 +66,7 @@ public class MediaService : IMediaService
         var safeFileName = ValidateFileName(fileName, category);
         var validatedContentType = ValidateContent(
             fileStream, category, contentType);
-        if (meta.SharePublic)
+        if (meta.SharePublic && !_trustedEdge)
             await EnsureCanPublishAsync(ct);
 
         var entityType = meta.RelatedEntityType
@@ -70,14 +75,15 @@ public class MediaService : IMediaService
                 : meta.DeviceId is Guid ? "device"
                 : meta.Category);
         var entityId = meta.RelatedEntityId ?? meta.CrabId ?? meta.BoxId ?? meta.DeviceId;
-        await _areaGuard.EnsureAsync(new MediaAsset
-        {
-            BoxId = meta.BoxId,
-            CrabId = meta.CrabId,
-            DeviceId = meta.DeviceId,
-            RelatedEntityType = meta.RelatedEntityType,
-            RelatedEntityId = meta.RelatedEntityId
-        }, ct);
+        if (!_trustedEdge)
+            await _areaGuard.EnsureAsync(new MediaAsset
+            {
+                BoxId = meta.BoxId,
+                CrabId = meta.CrabId,
+                DeviceId = meta.DeviceId,
+                RelatedEntityType = meta.RelatedEntityType,
+                RelatedEntityId = meta.RelatedEntityId
+            }, ct);
         if (meta.ServerFolder is not null &&
             ((meta.SharePublic && !meta.AllowPublicServerFolder) || category != "image" || meta.DeviceId is null ||
              !MediaStorageLayout.IsTrustedPrivateFolder(meta.ServerFolder)))
@@ -273,7 +279,8 @@ public class MediaService : IMediaService
             ct)
             ?? throw AppException.NotFound("MediaAsset");
 
-        await _areaGuard.EnsureAsync(asset, ct);
+        if (!_trustedEdge)
+            await _areaGuard.EnsureAsync(asset, ct);
 
         // This validation must execute before external storage
         // deletion because database rollback cannot restore a file.
