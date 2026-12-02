@@ -45,7 +45,7 @@ public sealed class CameraScheduleTests
         await api.Status(schedule.Id,new(false,1),default);
         Assert.All(await db.CameraRecordingSettings.ToListAsync(),s=>Assert.Equal("Disabled",s.Mode));
         await Assert.ThrowsAsync<AppException>(()=>api.Update(schedule.Id,req with {ExpectedVersion=1},default));
-        var media=new MediaAsset{DeviceId=camera.Id,FileName="test.mp4",Category="video"};
+        var media=new MediaAsset{DeviceId=camera.Id,FileName="test.jpg",Category="image"};
         db.MediaAssets.Add(media);await db.SaveChangesAsync();
         await api.Delete(schedule.Id,2,default);
         Assert.True(schedule.Deleted);Assert.Empty(await db.CameraScheduleAssignments.ToListAsync());

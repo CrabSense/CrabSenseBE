@@ -18,10 +18,11 @@ public sealed class CameraRecordingLibraryTests
     private static CameraRecordingLibrary Library(AppDbContext db, IMediaStorageService storage) =>
         new(db, storage, NullLogger<CameraRecordingLibrary>.Instance);
 
-    private static MediaAsset Video(Device camera, string name, DateTime at, long bytes = 4) => new()
+    // 2026-12-02 15:10 (+07): thư viện camera nay chứa ảnh (không còn video).
+    private static MediaAsset Image(Device camera, string name, DateTime at, long bytes = 4) => new()
     {
         Id = Guid.NewGuid(), DeviceId = camera.Id, FileName = name, CreatedAt = at,
-        Category = "video", ContentType = "video/mp4", SizeBytes = bytes,
+        Category = "image", ContentType = "image/jpeg", SizeBytes = bytes,
         Provider = "Local", StorageKey = name, RelatedEntityType = "device", RelatedEntityId = camera.Id
     };
 
@@ -34,15 +35,15 @@ public sealed class CameraRecordingLibraryTests
         var cam = new Device { Id = Guid.NewGuid(), DeviceCode = "CAM-01", DeviceType = "camera", FarmingAreaId = area.Id, FarmingRowId = row.Id };
         var controller = new Device { Id = Guid.NewGuid(), DeviceCode = "ESP-01", DeviceType = "esp32" };
         var at = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
-        var first = Video(cam, "first.mp4", at, 10);
-        var second = Video(cam, "second.mp4", at.AddHours(1), 20);
-        var farm = Video(cam, "farm.mp4", at.AddHours(2));
+        var first = Image(cam, "first.jpg", at, 10);
+        var second = Image(cam, "second.jpg", at.AddHours(1), 20);
+        var farm = Image(cam, "farm.jpg", at.AddHours(2));
         farm.CrabId = Guid.NewGuid();
-        var detection = Video(cam, "detection.mp4", at.AddHours(2));
-        var inconsistent = Video(cam, "wrong-device.mp4", at.AddHours(2));
+        var detection = Image(cam, "detection.jpg", at.AddHours(2));
+        var inconsistent = Image(cam, "wrong-device.jpg", at.AddHours(2));
         inconsistent.RelatedEntityId = controller.Id;
         db.FarmingAreas.Add(area); db.FarmingRows.Add(row); db.Devices.AddRange(cam,controller);
-        db.MediaAssets.AddRange(first,second,farm,detection,inconsistent,Video(controller,"other.mp4",at));
+        db.MediaAssets.AddRange(first,second,farm,detection,inconsistent,Image(controller,"other.jpg",at));
         db.AiDetections.Add(new AiDetection { Id=Guid.NewGuid(), MediaId=detection.Id });
         await db.SaveChangesAsync();
         var library = Library(db, Mock.Of<IMediaStorageService>());
@@ -65,7 +66,7 @@ public sealed class CameraRecordingLibraryTests
     {
         await using var db = Context();
         var camera = new Device { Id=Guid.NewGuid(), DeviceType="camera", DeviceCode="CAM" };
-        var video = Video(camera,"file.mp4",DateTime.UtcNow);
+        var video = Image(camera,"file.jpg",DateTime.UtcNow);
         db.Devices.Add(camera);db.MediaAssets.Add(video);await db.SaveChangesAsync();
         var storage = new Mock<IMediaStorageService>(MockBehavior.Strict);
         storage.SetupGet(x=>x.ProviderName).Returns("Local");
@@ -73,7 +74,7 @@ public sealed class CameraRecordingLibraryTests
         storage.Setup(x=>x.DownloadAsync(video.StorageKey,It.IsAny<CancellationToken>())).ReturnsAsync(new MemoryStream([1,2,3,4]));
         var file=await Library(db,storage.Object).OpenAsync(video.Id);
         await using var stream=file.Content;
-        Assert.True(stream.CanSeek);Assert.Equal("video/mp4",file.ContentType);Assert.Equal(4,stream.Length);
+        Assert.True(stream.CanSeek);Assert.Equal("image/jpeg",file.ContentType);Assert.Equal(4,stream.Length);
         storage.Verify(x=>x.EnsurePrivateAccessAsync(video.StorageKey,It.IsAny<CancellationToken>()),Times.Once);
         Assert.Equal(404,(await Assert.ThrowsAsync<AppException>(()=>Library(db,storage.Object).OpenAsync(Guid.NewGuid()))).StatusCode);
     }
@@ -83,7 +84,7 @@ public sealed class CameraRecordingLibraryTests
     {
         await using var db=Context();
         var camera=new Device { Id=Guid.NewGuid(), DeviceType="camera", DeviceCode="CAM" };
-        var video=Video(camera,"file.mp4",DateTime.UtcNow);
+        var video=Image(camera,"file.jpg",DateTime.UtcNow);
         db.Devices.Add(camera);db.MediaAssets.Add(video);await db.SaveChangesAsync();
         var storage=new Mock<IMediaStorageService>();
         storage.SetupGet(x=>x.ProviderName).Returns("Local");
@@ -104,8 +105,8 @@ public sealed class CameraRecordingLibraryTests
     {
         await using var db=Context();
         var camera=new Device { Id=Guid.NewGuid(), DeviceType="camera", DeviceCode="CAM" };
-        var video=Video(camera,"file.mp4",DateTime.UtcNow);
-        var duplicate=Video(camera,"duplicate.mp4",DateTime.UtcNow);
+        var video=Image(camera,"file.jpg",DateTime.UtcNow);
+        var duplicate=Image(camera,"duplicate.jpg",DateTime.UtcNow);
         duplicate.StorageKey=video.StorageKey;
         db.Devices.Add(camera);db.MediaAssets.AddRange(video,duplicate);await db.SaveChangesAsync();
         var storage=new Mock<IMediaStorageService>(MockBehavior.Strict);

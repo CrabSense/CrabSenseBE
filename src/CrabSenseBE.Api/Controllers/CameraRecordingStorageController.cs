@@ -24,7 +24,7 @@ public sealed class CameraRecordingStorageController(AppDbContext db):Controller
         var assignments=await (from a in db.CameraScheduleAssignments.AsNoTracking()
             join s in db.CameraSchedules.AsNoTracking() on a.ScheduleId equals s.Id
             where ids.Contains(a.DeviceId)&&!s.Deleted select new{a.DeviceId,Schedule=s}).ToDictionaryAsync(x=>x.DeviceId,ct);
-        var media=CameraRecordingLibrary.TechnicalVideos(db);
+        var media=CameraRecordingLibrary.TechnicalImages(db);
         var usage=await media.Where(x=>x.DeviceId.HasValue&&ids.Contains(x.DeviceId.Value)).GroupBy(x=>x.DeviceId!.Value)
             .Select(g=>new{DeviceId=g.Key,Bytes=g.Sum(x=>x.SizeBytes),Files=g.Count()}).ToDictionaryAsync(x=>x.DeviceId,ct);
         var items=new List<object>();

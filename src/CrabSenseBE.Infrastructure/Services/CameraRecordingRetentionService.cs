@@ -17,9 +17,9 @@ public sealed class CameraRecordingRetentionService(AppDbContext db,CameraRecord
     private IQueryable<MediaAsset> Candidates(CameraSchedule schedule)
     {
         var cutoff=DateTime.UtcNow.AddDays(-schedule.RetentionDays);
-        // Only private technical videos from completed executions of this schedule, still assigned to this camera.
-        // Never clean farm/AI media, shared assets, unassigned cameras or videos without execution evidence.
-        return CameraRecordingLibrary.TechnicalVideos(db).Where(m=>!m.IsShared &&
+        // Only private technical images from completed executions of this schedule, still assigned to this camera.
+        // Never clean farm/AI media, shared assets, unassigned cameras or images without execution evidence.
+        return CameraRecordingLibrary.TechnicalImages(db).Where(m=>!m.IsShared &&
             db.CameraScheduleAssignments.Any(a=>a.ScheduleId==schedule.Id&&a.DeviceId==m.DeviceId) &&
             db.CameraRecordingExecutions.Any(e=>e.ScheduleId==schedule.Id&&e.Status=="Completed"&&
                 e.DeviceId==m.DeviceId&&e.MediaAssetId==m.Id&&e.EndedAt<cutoff));
@@ -48,7 +48,7 @@ public sealed class CameraRecordingRetentionService(AppDbContext db,CameraRecord
         return new(deleted,failed,ids.Count>100);
     }
     public static async Task<long> UsedBytes(AppDbContext db,Guid deviceId,CancellationToken ct)
-        =>await CameraRecordingLibrary.TechnicalVideos(db).Where(x=>x.DeviceId==deviceId).SumAsync(x=>(long?)x.SizeBytes,ct)??0;
+        =>await CameraRecordingLibrary.TechnicalImages(db).Where(x=>x.DeviceId==deviceId).SumAsync(x=>(long?)x.SizeBytes,ct)??0;
     public static long? LimitBytes(CameraSchedule schedule)=>schedule.MaxStorageGb.HasValue?(long)schedule.MaxStorageGb.Value*1_000_000_000L:null;
 }
 
