@@ -10,7 +10,6 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.UnitTests.Application;
 
-// 2026-12-01 13:26 (+07): thêm khung ray nay do quản trị viên trại làm, không còn quản trị hệ thống.
 public class RailDeskTests
 {
     [Fact]
@@ -55,7 +54,7 @@ public class RailDeskTests
         });
         await db.SaveChangesAsync();
 
-        var railId = await Desk(db, farmAdmin.Id).RegisterAsync(area.Id, device.Id, "RAY-01");
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-01");
         await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
@@ -102,7 +101,7 @@ public class RailDeskTests
         db.AddRange(area, device, admin, owner);
         await db.SaveChangesAsync();
 
-        var railId = await Desk(db, owner.Id).RegisterAsync(area.Id, device.Id, "RAY-01");
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-01");
         var desk = Desk(db, owner.Id);
         await desk.SetLimitsAsync(railId, 800, 600);
 
@@ -143,7 +142,7 @@ public class RailDeskTests
         });
         await db.SaveChangesAsync();
 
-        var railId = await Desk(db, farmAdmin.Id).RegisterAsync(area.Id, device.Id, "RAY-02");
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-02");
         await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
@@ -184,7 +183,7 @@ public class RailDeskTests
         });
         await db.SaveChangesAsync();
 
-        var railId = await Desk(db, farmAdmin.Id).RegisterAsync(area.Id, device.Id, "RAY-03");
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-03");
         await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
@@ -279,11 +278,10 @@ public class RailDeskTests
         var other = new FarmingArea { Code = "AREA-A06", Name = "Nha 6" };
         var spare = new Device { DeviceCode = "RailCam-Spare", DeviceType = "esp32" };
         var elsewhere = new Device { DeviceCode = "RailCam-Other", FarmingAreaId = other.Id, DeviceType = "esp32" };
-        var owner = Person(UserRole.FarmAdministrator, "qtvt5");
-        area.Administrators.Add(owner);
-        db.AddRange(area, other, spare, elsewhere, owner);
+        var admin = Person(UserRole.SystemAdministrator, "qtht5");
+        db.AddRange(area, other, spare, elsewhere, admin);
         await db.SaveChangesAsync();
-        var desk = Desk(db, owner.Id);
+        var desk = Desk(db, admin.Id);
 
         var first = await desk.RegisterAsync(area.Id, null, "RAY-A", controllerCode: " RailCam-New ");
         var created = await db.Devices.SingleAsync(x => x.DeviceCode == "RailCam-New");
@@ -303,7 +301,7 @@ public class RailDeskTests
         await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C", controllerCode: "Mạch số 1"))
             .Should().ThrowAsync<AppException>();
         await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C"))
-            .Should().ThrowAsync<AppException>().WithMessage("Chọn controller.");
+            .Should().ThrowAsync<AppException>().WithMessage("Nhập mã bộ mạch.");
         (await db.CameraRails.CountAsync()).Should().Be(2);
 
         // Đổi sang mạch khác khi sửa khung: mạch mới được tạo.
@@ -333,7 +331,7 @@ public class RailDeskTests
         await db.SaveChangesAsync();
         var platform = Desk(db, admin.Id);
         var desk = Desk(db, owner.Id);
-        var railId = await desk.RegisterAsync(
+        var railId = await platform.RegisterAsync(
             first.Id, null, "RAY-M", oldKiosk.Id, controllerCode: "RailCam-Move");
         await desk.SetRowAsync(railId, row.Id);
         await desk.SetLimitsAsync(railId, 800, 600);
@@ -366,19 +364,19 @@ public class RailDeskTests
         await using var db = new AppDbContext(
             new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
         var area = new FarmingArea { Code = "AREA-SZ", Name = "Nha SZ" };
-        // 2026-12-01 23:12 (+07): chỉ Quản trị viên trại đăng ký khung; Quản trị hệ thống chỉ xem danh sách.
+        // 2026-12-02 20:45 (+07): trả việc đăng ký khung về Quản trị hệ thống; Quản trị viên trại không đăng ký được.
         var admin = Person(UserRole.FarmAdministrator, "qtvt-sz");
         area.Administrators.Add(admin);
         var system = Person(UserRole.SystemAdministrator, "qtht-sz");
         db.AddRange(area, admin, system);
         await db.SaveChangesAsync();
-        var desk = Desk(db, admin.Id);
+        var desk = Desk(db, system.Id);
         var railId = await desk.RegisterAsync(area.Id, null, "RAY-SZ", controllerCode: "RailCam-SZ",
             maxX: 820, maxZ: 800);
         var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
         rail.MaxXmm.Should().Be(820);
         rail.MaxZmm.Should().Be(800);
-        (await Desk(db, system.Id).PlatformListAsync()).Single().MaxX.Should().Be(820);
+        (await desk.PlatformListAsync()).Single().MaxX.Should().Be(820);
         await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-BAD", controllerCode: "RailCam-BAD",
             maxX: 10, maxZ: 800)).Should().ThrowAsync<AppException>().WithMessage("BR-75");
     }

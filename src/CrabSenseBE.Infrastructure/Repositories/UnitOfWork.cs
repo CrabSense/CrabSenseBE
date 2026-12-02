@@ -292,15 +292,6 @@ public class UnitOfWork : IUnitOfWork
     public IRepository<EdgeCommand> EdgeCommands =>
         _edgeCommands ??= new GenericRepository<EdgeCommand>(_context);
 
-    // 2026-12-01 11:49 (+07): nối mạch khung ray với dịch vụ AI.
-    private IRepository<AiManagedService>? _aiManagedServices;
-    public IRepository<AiManagedService> AiManagedServices =>
-        _aiManagedServices ??= new GenericRepository<AiManagedService>(_context);
-
-    private IRepository<AiCameraAssignment>? _aiCameraAssignments;
-    public IRepository<AiCameraAssignment> AiCameraAssignments =>
-        _aiCameraAssignments ??= new GenericRepository<AiCameraAssignment>(_context);
-
     private IRepository<CameraRail>? _cameraRails;
     public IRepository<CameraRail> CameraRails =>
         _cameraRails ??= new GenericRepository<CameraRail>(_context);
