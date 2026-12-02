@@ -266,20 +266,16 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
 
     // Commissioning records a technician's physical inspection. It never energizes an output.
     [HttpPut("{id:guid}/ports/{portId:guid}/commissioning")]
-    // 2026-12-01 14:16 (+07): người nghiệm thu là quản trị viên trại phụ trách khu của controller.
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> Commission(Guid id, Guid portId, [FromBody] CommissioningRequest req, CancellationToken ct)
     {
-        var scope = new FarmAreaScope(uow, currentUser);
-        var actor = await scope.CurrentUserAsync(ct);
-        if (actor?.Role != UserRole.FarmAdministrator)
-            throw AppException.Forbidden("Chỉ quản trị viên trại được nghiệm thu cổng.");
+        var actor = await new FarmAreaScope(uow, currentUser).CurrentUserAsync(ct);
+        if (actor?.Role != UserRole.SystemAdministrator)
+            throw AppException.Forbidden("System Administrator required.");
         if (req.Status is not ("Verified" or "Pending" or "Disabled") || !req.PhysicalCheckConfirmed ||
             string.IsNullOrWhiteSpace(req.Note) || req.Note.Trim().Length > 500)
             throw AppException.BadRequest("A valid status, physical inspection confirmation and note (1–500 characters) are required.");
         var device = await uow.Devices.GetByIdAsync(id, ct) ?? throw AppException.NotFound("Controller");
-        if (device.FarmingAreaId is not Guid ownedArea) throw AppException.Forbidden("Controller chưa thuộc khu nào.");
-        await scope.EnsureAsync(ownedArea, manage: true, ct);
         var port = await uow.ControllerPorts.GetByIdAsync(portId, ct) ?? throw AppException.NotFound("Port");
         if (port.DeviceId != id || req.ExpectedConfigVersion != device.CapabilityVersion ||
             req.ExpectedConfigVersion != port.ConfigVersion || req.ExpectedStatus != port.CommissioningStatus)
