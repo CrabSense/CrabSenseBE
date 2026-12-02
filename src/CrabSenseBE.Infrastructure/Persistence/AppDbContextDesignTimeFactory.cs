@@ -8,7 +8,8 @@ namespace CrabSenseBE.Infrastructure.Persistence;
 /// Creates the application database context for EF Core
 /// design-time operations without starting the API host.
 ///
-/// The default connection targets a local-only placeholder
+/// When ConnectionStrings__DefaultConnection is set it is used (migration
+/// bundles, CI). Otherwise the default targets a local-only placeholder
 /// database and must not be used for shared database deployment.
 /// </summary>
 public sealed class AppDbContextDesignTimeFactory
@@ -26,11 +27,23 @@ public sealed class AppDbContextDesignTimeFactory
 
     public AppDbContext CreateDbContext(string[] args)
     {
+        // 2026-12-02 12:40 (+07): ưu tiên chuỗi kết nối từ biến môi trường để
+        // EF bundle và script migration trong CI/deploy nối đúng database;
+        // chỉ dùng chuỗi giả khi chạy thiết kế (không có biến).
+        var connectionString =
+            Environment.GetEnvironmentVariable(
+                "ConnectionStrings__DefaultConnection");
+
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            connectionString = DesignTimeConnectionString;
+        }
+
         var optionsBuilder =
             new DbContextOptionsBuilder<AppDbContext>();
 
         optionsBuilder.UseNpgsql(
-            DesignTimeConnectionString,
+            connectionString,
             npgsql =>
             {
                 npgsql.MigrationsAssembly(
