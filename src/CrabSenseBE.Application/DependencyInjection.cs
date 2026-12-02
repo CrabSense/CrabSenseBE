@@ -37,6 +37,11 @@ public static class DependencyInjection
         services.AddScoped<IIotService, IotService>();
         services.AddScoped<IEdgeCommandService, EdgeCommandService>();
         services.AddScoped<RailDesk>();
+        // 2026-11-30 23:00 (+07): hình xem trực tiếp từ camera khung ray, giữ trong bộ nhớ.
+        services.AddSingleton<RailPreviewStore>();
+        // 2026-12-01 22:00 (+07): chuyển hộ bốn góc vùng chạy giữa web và controller.
+        services.AddSingleton<RailCornerStore>();
+        services.AddScoped<RailImageReconciler>();
         services.AddScoped<IKioskProvisioningService, KioskProvisioningService>();
         services.AddScoped<IRasFlowService, RasFlowService>();
         services.AddScoped<IWaterAnalysisService, WaterAnalysisService>();
@@ -67,6 +72,8 @@ public static class DependencyInjection
         services.AddScoped<IOperationalEfficiencyReportService, OperationalEfficiencyReportService>();
         services.AddScoped<IHarvestAssignmentService, HarvestAssignmentService>();
         services.AddScoped<HarvestRecorder>();
+        // 2026-12-01 10:03 (+07): giao việc kiểm tra hộp.
+        services.AddScoped<IBoxInspectionService, BoxInspectionService>();
 
         services.AddHttpClient("telegram");
         services.AddHttpClient("zalo");

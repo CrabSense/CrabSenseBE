@@ -8,7 +8,7 @@ namespace CrabSenseBE.Infrastructure.Services;
 /// Fallback khi chưa cấu hình Google Drive — lưu local ./media-storage.
 /// Dùng cho dev/test; production nên Provider=GoogleDrive.
 /// </summary>
-public class LocalMediaStorageService : IMediaStorageService
+public class LocalMediaStorageService : IMediaStorageService, IMediaStorageInventory
 {
     private readonly string _root;
     private readonly string _project;
@@ -84,6 +84,29 @@ public class LocalMediaStorageService : IMediaStorageService
         if (System.IO.File.Exists(full))
             System.IO.File.Delete(full);
         return Task.CompletedTask;
+    }
+
+    // 2026-11-29 23:04 (+07): liệt kê tệp theo tên để đối soát với cơ sở dữ liệu.
+    public Task<IReadOnlyList<StoredMediaFile>> ListFilesAsync(
+        Func<string, bool> fileNameMatches, CancellationToken ct = default)
+    {
+        var folder = ResolveInsideRoot(_project);
+        var root = Path.GetFullPath(_root);
+        var found = new List<StoredMediaFile>();
+        if (Directory.Exists(folder))
+        {
+            foreach (var path in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            {
+                ct.ThrowIfCancellationRequested();
+                var file = new FileInfo(path);
+                if (!fileNameMatches(file.Name))
+                    continue;
+                found.Add(new StoredMediaFile(
+                    Path.GetRelativePath(root, path).Replace('\\', '/'),
+                    file.Name, file.Length, file.LastWriteTimeUtc));
+            }
+        }
+        return Task.FromResult<IReadOnlyList<StoredMediaFile>>(found);
     }
 
     private string ResolveInsideRoot(string relative)

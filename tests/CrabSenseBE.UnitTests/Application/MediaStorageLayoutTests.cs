@@ -42,4 +42,18 @@ public class MediaStorageLayoutTests
             new DateTime(2026,11,24,0,0,0,DateTimeKind.Utc));
         Assert.Equal($"04_PhanTichNuoc/AREA-01/2026/11/24/{batch:D}/{expected}/Raw",path);
     }
+
+    [Fact]
+    public void RailCaptureUsesFarmDateAndRun()
+    {
+        var run = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var path = MediaStorageLayout.RailCapture(
+            "AREA-H", "DAY-H", "H-01", "RAY-H", run,
+            new DateTime(2026, 12, 1, 4, 0, 0, DateTimeKind.Utc));
+        Assert.Equal(
+            "02_NuoiCua/AREA-H/DAY-H/H-01/2026/12/01/KhungRay/RAY-H/aaaaaaaabbbbccccddddeeeeeeeeeeee",
+            path);
+        Assert.True(MediaStorageLayout.IsTrustedPrivateFolder(path));
+        Assert.False(MediaStorageLayout.IsTrustedPrivateFolder("02_NuoiCua/AREA-H/DAY-H/H-01"));
+    }
 }

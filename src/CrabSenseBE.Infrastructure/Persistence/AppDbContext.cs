@@ -235,6 +235,8 @@ public class AppDbContext : DbContext
 
     public DbSet<HarvestAssignmentLine> HarvestAssignmentLines
         => Set<HarvestAssignmentLine>();
+    // 2026-12-01 10:03 (+07): việc kiểm tra hộp.
+    public DbSet<BoxInspectionAssignment> BoxInspectionAssignments => Set<BoxInspectionAssignment>();
 
     // Sales / Market
     public DbSet<Customer> Customers => Set<Customer>();
@@ -1686,6 +1688,20 @@ modelBuilder.Entity<CrabLotInspectionReport>(entity =>
                 .OnDelete(DeleteBehavior.Restrict);
         });
 
+        // 2026-12-01 10:03 (+07): việc kiểm tra hộp. Xóa hộp trống thì xóa luôn việc đã giao cho hộp đó.
+        modelBuilder.Entity<BoxInspectionAssignment>(entity =>
+        {
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.Instructions).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.ResultNote).HasMaxLength(500);
+            entity.Property(x => x.CancelReason).HasMaxLength(500);
+            entity.HasIndex(x => new { x.AssignedToUserId, x.Status });
+            entity.HasIndex(x => new { x.FarmingAreaId, x.Status });
+            entity.HasIndex(x => new { x.BoxId, x.AssignedToUserId }).IsUnique()
+                .HasFilter("\"Status\" = 'Assigned'");
+            entity.HasOne<Box>().WithMany().HasForeignKey(x => x.BoxId).OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<HarvestAssignment>(entity =>
 {
     entity.Property(x => x.AssignmentCode)
@@ -1776,14 +1792,25 @@ modelBuilder.Entity<CrabLotInspectionReport>(entity =>
         modelBuilder.Entity<CameraRail>(entity =>
         {
             entity.Property(x => x.Code).HasMaxLength(40);
-            entity.HasIndex(x => x.Code).IsUnique();
+            // 2026-11-30 23:39 (+07): mỗi trại đặt mã khung riêng, chỉ không trùng trong cùng một khu.
+            entity.HasIndex(x => new { x.FarmingAreaId, x.Code }).IsUnique();
             entity.HasIndex(x => x.ControllerDeviceId).IsUnique();
             entity.HasIndex(x => x.FarmingRowId).IsUnique().HasFilter("\"FarmingRowId\" IS NOT NULL");
             entity.Property(x => x.MaxXmm).HasPrecision(8, 2);
             entity.Property(x => x.MaxZmm).HasPrecision(8, 2);
             entity.Property(x => x.CaptureRetries).HasDefaultValue(2);
+            // 2026-11-30 22:47 (+07): tốc độ phần trăm, dữ liệu cũ mặc định 20 %.
+            entity.Property(x => x.SpeedPercent).HasDefaultValue(20);
             entity.Property(x => x.JogAxis).HasMaxLength(1);
+            entity.Property(x => x.ScheduleRound).HasMaxLength(80);
             entity.Property(x => x.JogDistanceMm).HasPrecision(8, 2);
+            // 2026-12-01 10:33 (+07): điểm đến của lệnh đưa camera tới điểm.
+            entity.Property(x => x.TargetXmm).HasPrecision(8, 2);
+            entity.Property(x => x.TargetZmm).HasPrecision(8, 2);
+            // 2026-11-29 20:15 (+07): vị trí khung và camera gắn trên khung.
+            entity.Property(x => x.PositionXmm).HasPrecision(8, 2);
+            entity.Property(x => x.PositionZmm).HasPrecision(8, 2);
+            entity.HasOne<Device>().WithMany().HasForeignKey(x => x.CameraDeviceId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<FarmingArea>().WithMany().HasForeignKey(x => x.FarmingAreaId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<FarmingRow>().WithMany().HasForeignKey(x => x.FarmingRowId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<Device>().WithMany().HasForeignKey(x => x.ControllerDeviceId).OnDelete(DeleteBehavior.Restrict);
@@ -1817,6 +1844,7 @@ modelBuilder.Entity<CrabLotInspectionReport>(entity =>
         {
             entity.Property(x => x.Kind).HasMaxLength(20);
             entity.Property(x => x.Phase).HasMaxLength(20);
+            entity.Property(x => x.Reason).HasMaxLength(200);
             entity.HasIndex(x => new { x.CameraRailId, x.FinishedAt });
             entity.HasOne<CameraRail>().WithMany().HasForeignKey(x => x.CameraRailId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<Box>().WithMany().HasForeignKey(x => x.BoxId).OnDelete(DeleteBehavior.Restrict);

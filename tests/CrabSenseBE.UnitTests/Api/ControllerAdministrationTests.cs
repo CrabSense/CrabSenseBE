@@ -85,8 +85,12 @@ public sealed class ControllerAdministrationTests
     public async Task Commissioning_RequiresCurrentOffBindingAndPhysicalConfirmation_AndAudits()
     {
         await using var db = Database();
-        var admin = User(UserRole.SystemAdministrator);
-        var areaId = Guid.NewGuid();
+        // 2026-12-01 14:16 (+07): người nghiệm thu là quản trị viên trại phụ trách khu.
+        var admin = User(UserRole.FarmAdministrator);
+        var area = new FarmingArea { Code = "AREA-1", Name = "Khu 1" };
+        area.Administrators.Add(admin);
+        db.FarmingAreas.Add(area);
+        var areaId = area.Id;
         var device = new Device { DeviceCode = "controller", FarmingAreaId = areaId, CapabilityVersion = 2,
             CredentialHash = "device-specific-hash", EdgeState = "Online", Status = DeviceStatus.Online };
         var port = new ControllerPort { DeviceId = device.Id, PortCode = "SSR_5", PortType = "DIGITAL_OUTPUT",
@@ -120,5 +124,17 @@ public sealed class ControllerAdministrationTests
         Assert.Equal(device.Id, log.EntityId);
         Assert.Single(await db.EdgeCommands.ToListAsync());
         await Assert.ThrowsAsync<AppException>(() => api.Commission(device.Id, port.Id, request, default));
+        var platform = User(UserRole.SystemAdministrator);
+        var otherOwner = User(UserRole.FarmAdministrator);
+        db.Set<AppUser>().AddRange(platform, otherOwner);
+        await db.SaveChangesAsync();
+        var disable = request with { ExpectedStatus = "Verified", Status = "Disabled" };
+        foreach (var outsider in new[] { platform, otherOwner })
+        {
+            var blocked = new ControllerPortsController(new UnitOfWork(db), Config(), Current(outsider));
+            var denied = await Assert.ThrowsAsync<AppException>(() => blocked.Commission(device.Id, port.Id, disable, default));
+            Assert.Equal(403, denied.StatusCode);
+        }
+        Assert.Equal("Verified", port.CommissioningStatus);
     }
 }

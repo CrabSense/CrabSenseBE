@@ -29,7 +29,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
     {
         var area = await _uow.FarmingAreas.GetByIdAsync(request.FarmingAreaId, ct)
             ?? throw AppException.NotFound("FarmingArea");
-        await _areas.EnsureReadAsync(area.Id, ct);
+        await EnsureOwnerAsync(area.Id, ct);
 
         var kiosk = new FarmKiosk
         {
@@ -51,6 +51,9 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         var kiosks = (await _uow.FarmKiosks.FindAsync(k => k.FarmingAreaId == farmingAreaId, ct))
             .OrderBy(k => k.Code)
             .ToList();
+        // 2026-12-01 14:16 (+07): ai có mã đăng ký là lấy được khóa Kiosk, nên chỉ quản trị viên trại nhìn thấy.
+        var viewer = await _areas.CurrentUserAsync(ct);
+        var showCode = viewer is null || viewer.Role == UserRole.FarmAdministrator;
         var codes = await _uow.KioskProvisioningCodes.GetAllAsync(ct);
         var now = DateTime.UtcNow;
         var items = kiosks.Select(kiosk =>
@@ -59,7 +62,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                 .Where(c => c.KioskId == kiosk.Id && c.UsedAt == null && c.RevokedAt == null && c.ExpiresAt > now)
                 .OrderByDescending(c => c.ExpiresAt)
                 .FirstOrDefault();
-            return MapItem(kiosk, active);
+            return MapItem(kiosk, showCode ? active : null);
         }).ToList();
         return ApiResponse<IReadOnlyList<KioskListItemDto>>.Ok(items);
     }
@@ -68,7 +71,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
     {
         var kiosk = await _uow.FarmKiosks.GetByIdAsync(kioskId, ct)
             ?? throw AppException.NotFound("Kiosk");
-        await _areas.EnsureReadAsync(kiosk.FarmingAreaId, ct);
+        await EnsureOwnerAsync(kiosk.FarmingAreaId, ct);
         if (kiosk.Status == "Revoked")
             throw AppException.Conflict("Kiosk is revoked.");
 
@@ -166,7 +169,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
     {
         var kiosk = await _uow.FarmKiosks.GetByIdAsync(kioskId, ct)
             ?? throw AppException.NotFound("Kiosk");
-        await _areas.EnsureReadAsync(kiosk.FarmingAreaId, ct);
+        await EnsureOwnerOrPlatformAsync(kiosk.FarmingAreaId, ct);
         var now = DateTime.UtcNow;
         kiosk.Status = "Revoked";
         await RevokeOpenCodesAsync(kiosk.Id, ct);
@@ -190,7 +193,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
     {
         var kiosk = await _uow.FarmKiosks.GetByIdAsync(kioskId, ct)
             ?? throw AppException.NotFound("Kiosk");
-        await _areas.EnsureReadAsync(kiosk.FarmingAreaId, ct);
+        await EnsureOwnerAsync(kiosk.FarmingAreaId, ct);
         return await RemoveKiosksAsync(new[] { kioskId }, ct);
     }
 
@@ -198,7 +201,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
     {
         _ = await _uow.FarmingAreas.GetByIdAsync(farmingAreaId, ct)
             ?? throw AppException.NotFound("FarmingArea");
-        await _areas.EnsureReadAsync(farmingAreaId, ct);
+        await EnsureOwnerAsync(farmingAreaId, ct);
         var ids = (await _uow.FarmKiosks.FindAsync(k => k.FarmingAreaId == farmingAreaId, ct))
             .Select(k => k.Id);
         return await RemoveKiosksAsync(ids, ct);
@@ -325,6 +328,22 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             device.IpAddress = request.IpAddress.Trim();
         if (!string.IsNullOrWhiteSpace(request.Firmware))
             device.FirmwareVersion = request.Firmware.Trim();
+        // 2026-12-01 11:49 (+07): mạch đã được trại chọn cho khung ray thì nối Kiosk là dùng được, không chờ bấm duyệt.
+        if (RailDesk.IsRailBoard(device.DeviceCode))
+        {
+            var rail = await _uow.CameraRails.FirstOrDefaultAsync(r => r.ControllerDeviceId == device.Id, ct);
+            if (rail != null && rail.FarmingAreaId == kiosk.FarmingAreaId)
+            {
+                if (device.EdgeState == "Pending")
+                    device.EdgeState = "Approved";
+                if (rail.KioskId != kiosk.Id)
+                {
+                    rail.KioskId = kiosk.Id;
+                    _uow.CameraRails.Update(rail);
+                }
+            }
+        }
+
         // Registration is not authenticated device telemetry. Only Edge V2 discovery/observations establish connectivity.
         var oneTime = device.EdgeState is ("Approved" or "Online") && device.Status != DeviceStatus.Maintenance ? device.PendingSecret : null;
         if (oneTime != null)
@@ -353,7 +372,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
     {
         var device = await _uow.Devices.GetByIdAsync(deviceId, ct)
             ?? throw AppException.NotFound("Device");
-        await EnsureDeviceAccessAsync(device, ct);
+        await EnsureOwnerAsync(await ControllerAreaAsync(device, ct), ct);
         if (device.EdgeState is "Approved" or "Online")
             return ApiResponse<EdgeControllerDto>.Ok(MapController(device, await KioskCodeAsync(device.KioskId, ct)), "Controller already approved.");
         if (device.EdgeState is not ("Pending" or "Rejected"))
@@ -374,7 +393,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
     {
         var device = await _uow.Devices.GetByIdAsync(deviceId, ct)
             ?? throw AppException.NotFound("Device");
-        await EnsureDeviceAccessAsync(device, ct);
+        await EnsureOwnerOrPlatformAsync(await ControllerAreaAsync(device, ct), ct);
         device.EdgeState = "Rejected";
         device.PendingSecret = null;
         device.CredentialHash = null;
@@ -392,13 +411,25 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         return kiosk?.Code;
     }
 
-    private async Task EnsureDeviceAccessAsync(Device device, CancellationToken ct)
+    // 2026-12-01 14:16 (+07): cài đặt Kiosk và controller là việc của quản trị viên trại phụ trách khu.
+    private Task EnsureOwnerAsync(Guid areaId, CancellationToken ct)
+        => _areas.EnsureAsync(areaId, manage: true, ct);
+
+    /// <summary>Thu hồi và từ chối là chốt khóa, quản trị hệ thống cũng dùng được.</summary>
+    private async Task EnsureOwnerOrPlatformAsync(Guid areaId, CancellationToken ct)
+    {
+        var user = await _areas.CurrentUserAsync(ct);
+        if (user?.Role == UserRole.SystemAdministrator) return;
+        await EnsureOwnerAsync(areaId, ct);
+    }
+
+    private async Task<Guid> ControllerAreaAsync(Device device, CancellationToken ct)
     {
         if (device.KioskId is not Guid kioskId)
             throw AppException.Forbidden("Controller chưa gắn kiosk và khu sở hữu.");
         var kiosk = await _uow.FarmKiosks.GetByIdAsync(kioskId, ct)
             ?? throw AppException.NotFound("Kiosk");
-        await _areas.EnsureReadAsync(kiosk.FarmingAreaId, ct);
+        return kiosk.FarmingAreaId;
     }
 
     private static EdgeControllerDto MapController(Device device, string? kioskCode) =>
