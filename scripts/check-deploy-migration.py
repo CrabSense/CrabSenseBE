@@ -10,6 +10,13 @@ FROZEN_MIGRATION = "20261126151539_AddFrozenLotInboundWorkflow"
 # Reviewed UP only: widening varchar(1) to varchar(3) preserves stored values.
 # The deployment script still refuses app rollback across different schema markers.
 FROZEN_WIDEN = 'ALTER TABLE be."FrozenCrabItems" ALTER COLUMN "Grade" TYPE character varying(3);'
+# 2026-12-02 14:20 (+07): Reconcile chỉ gỡ NOT NULL của FarmingAreaId (nới ràng buộc, không mất dữ liệu).
+RECONCILE_MIGRATION = "20261201161718_ReconcileCrabLotInspectionSchema"
+RECONCILE_LINES = [
+    'ALTER TABLE be."CrabLotInspectionAssignments"',
+    'ALTER COLUMN "FarmingAreaId"',
+    'DROP NOT NULL;',
+]
 INCIDENT_STATEMENT = 'ALTER TABLE be."Alerts" ALTER COLUMN "IncidentId" TYPE text;'
 BENCH_DELETE = 'DELETE FROM be."WaterBenchHardwareClaims" WHERE "StationId"=NEW."Id";'
 # Reviewed trigger definition from the immutable migration. Ignore indentation only.
@@ -47,6 +54,14 @@ def check(migration: str, sql: str) -> None:
         matches = [i for i, line in enumerate(normalized) if line == INCIDENT_STATEMENT]
         if len(matches) == 1:
             excluded.add(matches[0])
+    if migration == RECONCILE_MIGRATION:
+        starts = [
+            i for i in range(len(normalized) - len(RECONCILE_LINES) + 1)
+            if normalized[i:i + len(RECONCILE_LINES)] == RECONCILE_LINES
+        ]
+        # Chỉ miễn đúng một câu ALTER COLUMN ... DROP NOT NULL của bảng assignment.
+        if len(starts) == 1:
+            excluded.add(starts[0] + 1)
     if migration == FROZEN_MIGRATION:
         matches = [i for i, line in enumerate(normalized) if line == FROZEN_WIDEN]
         if len(matches) == 1:

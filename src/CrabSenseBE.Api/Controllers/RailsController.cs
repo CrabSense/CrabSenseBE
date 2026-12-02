@@ -529,9 +529,12 @@ public sealed class RailsController : ControllerBase
             contentType,
             new MediaUploadMeta(
                 "image", form.BoxId, ticket.CrabId, ticket.DeviceId, null, null,
-                RailDesk.RunMark(ticket.RunId), false)
+                RailDesk.RunMark(ticket.RunId), true)
             {
-                ServerFolder = ticket.DriveFolder
+                // 2026-12-02 14:20 (+07): ảnh khung ray đi cùng đường với ảnh thu hoạch (thư mục công khai,
+                // file nhỏ qua Apps Script), vì thư mục riêng tư cần Shared Drive còn VPS chưa có.
+                ServerFolder = ticket.DriveFolder,
+                AllowPublicServerFolder = true
             },
             null,
             ct);

@@ -79,7 +79,7 @@ public class MediaService : IMediaService
             RelatedEntityId = meta.RelatedEntityId
         }, ct);
         if (meta.ServerFolder is not null &&
-            (meta.SharePublic || category != "image" || meta.DeviceId is null ||
+            ((meta.SharePublic && !meta.AllowPublicServerFolder) || category != "image" || meta.DeviceId is null ||
              !MediaStorageLayout.IsTrustedPrivateFolder(meta.ServerFolder)))
             throw AppException.BadRequest("Invalid private storage context.");
         if (meta.ServerFolder is null &&
