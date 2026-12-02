@@ -364,19 +364,19 @@ public class RailDeskTests
         await using var db = new AppDbContext(
             new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
         var area = new FarmingArea { Code = "AREA-SZ", Name = "Nha SZ" };
-        // 2026-12-01 23:12 (+07): chỉ Quản trị viên trại đăng ký khung; Quản trị hệ thống chỉ xem danh sách.
+        // 2026-12-02 20:45 (+07): trả việc đăng ký khung về Quản trị hệ thống; Quản trị viên trại không đăng ký được.
         var admin = Person(UserRole.FarmAdministrator, "qtvt-sz");
         area.Administrators.Add(admin);
         var system = Person(UserRole.SystemAdministrator, "qtht-sz");
         db.AddRange(area, admin, system);
         await db.SaveChangesAsync();
-        var desk = Desk(db, admin.Id);
+        var desk = Desk(db, system.Id);
         var railId = await desk.RegisterAsync(area.Id, null, "RAY-SZ", controllerCode: "RailCam-SZ",
             maxX: 820, maxZ: 800);
         var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
         rail.MaxXmm.Should().Be(820);
         rail.MaxZmm.Should().Be(800);
-        (await Desk(db, system.Id).PlatformListAsync()).Single().MaxX.Should().Be(820);
+        (await desk.PlatformListAsync()).Single().MaxX.Should().Be(820);
         await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-BAD", controllerCode: "RailCam-BAD",
             maxX: 10, maxZ: 800)).Should().ThrowAsync<AppException>().WithMessage("BR-75");
     }
