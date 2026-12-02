@@ -325,22 +325,6 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             device.IpAddress = request.IpAddress.Trim();
         if (!string.IsNullOrWhiteSpace(request.Firmware))
             device.FirmwareVersion = request.Firmware.Trim();
-        // 2026-12-01 11:49 (+07): mạch đã được trại chọn cho khung ray thì nối Kiosk là dùng được, không chờ bấm duyệt.
-        if (RailDesk.IsRailBoard(device.DeviceCode))
-        {
-            var rail = await _uow.CameraRails.FirstOrDefaultAsync(r => r.ControllerDeviceId == device.Id, ct);
-            if (rail != null && rail.FarmingAreaId == kiosk.FarmingAreaId)
-            {
-                if (device.EdgeState == "Pending")
-                    device.EdgeState = "Approved";
-                if (rail.KioskId != kiosk.Id)
-                {
-                    rail.KioskId = kiosk.Id;
-                    _uow.CameraRails.Update(rail);
-                }
-            }
-        }
-
         // Registration is not authenticated device telemetry. Only Edge V2 discovery/observations establish connectivity.
         var oneTime = device.EdgeState is ("Approved" or "Online") && device.Status != DeviceStatus.Maintenance ? device.PendingSecret : null;
         if (oneTime != null)
