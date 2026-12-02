@@ -49,6 +49,12 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
     private string? PrivateFolderId
         => First(_config, "GoogleDrive:PrivateFolderId", "GOOGLE_DRIVE_PRIVATE_FOLDER_ID");
 
+    // 2026-12-02 14:10 (+07): mặc định tắt; bật để ảnh riêng tư dùng chung thư mục gốc với ảnh công khai.
+    private bool AllowSharedPrivateRoot
+        => string.Equals(
+            First(_config, "GoogleDrive:AllowSharedPrivateRoot", "GOOGLE_DRIVE_ALLOW_SHARED_PRIVATE_ROOT"),
+            "true", StringComparison.OrdinalIgnoreCase);
+
     public GoogleDriveMediaStorageService(
         IConfiguration config,
         ILogger<GoogleDriveMediaStorageService> logger)
@@ -77,7 +83,10 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
         // The configured folder already represents the storage root.
         // Existing objects continue to be retrieved by their stored Drive IDs.
         var underProject = MediaStorageLayout.Canonicalize(relative);
-        if (!string.IsNullOrWhiteSpace(PrivateFolderId)
+        // 2026-12-02 14:10 (+07): cho phép dùng chung một thư mục gốc cho ảnh công khai và ảnh riêng tư
+        // khi bật GoogleDrive:AllowSharedPrivateRoot=true. Ảnh riêng tư vẫn không được chia sẻ link.
+        if (!AllowSharedPrivateRoot
+            && !string.IsNullOrWhiteSpace(PrivateFolderId)
             && string.Equals(PrivateFolderId, ConfiguredFolderId, StringComparison.Ordinal))
             throw AppException.BadRequest("Google Drive public and private roots must be different.");
 
