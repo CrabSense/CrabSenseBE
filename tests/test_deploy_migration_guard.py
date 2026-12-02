@@ -22,6 +22,17 @@ class MigrationGuardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             guard.check(guard.INCIDENT_MIGRATION, guard.INCIDENT_STATEMENT + '\nDROP TABLE be."Alerts";')
 
+    def test_reconcile_only_allows_drop_not_null_on_farming_area(self):
+        ok = "\n".join(guard.RECONCILE_LINES)
+        guard.check(guard.RECONCILE_MIGRATION, ok)
+        with self.assertRaises(ValueError):
+            guard.check("20261127000000_Other", ok)
+        bad = ok.replace("DROP NOT NULL;", "TYPE text;")
+        with self.assertRaises(ValueError):
+            guard.check(guard.RECONCILE_MIGRATION, bad)
+        with self.assertRaises(ValueError):
+            guard.check(guard.RECONCILE_MIGRATION, ok + '\nALTER TABLE be."Boxes" ALTER COLUMN "Code" DROP NOT NULL;')
+
     def test_wrong_migration_is_rejected(self):
         with self.assertRaises(ValueError):
             guard.check("20261127000000_Other", self.up)

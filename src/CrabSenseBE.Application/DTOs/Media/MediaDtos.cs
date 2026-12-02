@@ -36,6 +36,10 @@ public record MediaUploadMeta(
 {
     // Only trusted server-side endpoints set this; never bind a client folder.
     public string? ServerFolder { get; init; }
+
+    // 2026-12-02 14:20 (+07): chỉ endpoint tin cậy phía máy chủ (ảnh khung ray) đặt cờ này để ảnh vào
+    // thư mục công khai như ảnh thu hoạch. Không bao giờ nhận từ client.
+    public bool AllowPublicServerFolder { get; init; }
 }
 
 public record MediaShareResultDto(Guid Id, string ShareLink, bool IsShared);
