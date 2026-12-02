@@ -103,21 +103,8 @@ public sealed class KioskProvisioningScopeTests
     [Fact]
     public async Task Approve_IsIdempotent_AndDoesNotMarkPendingControllerOnline()
     {
-        // 2026-12-01 14:16 (+07): duyệt controller là việc của quản trị viên trại.
-        var ownerId = Guid.NewGuid();
-        var area = new FarmingArea { Code = "AREA-A", Name = "Khu A" };
-        area.Administrators.Add(new AppUser
-        {
-            Id = ownerId,
-            Username = "scope-user",
-            Role = UserRole.FarmAdministrator,
-            IsActive = true
-        });
-        var areaId = area.Id;
-        var (uow, current) = Fixture(ownerId, UserRole.FarmAdministrator, null);
-        var areas = new Mock<IRepository<FarmingArea>>();
-        areas.Setup(r => r.Query()).Returns(() => new[] { area }.AsQueryable());
-        uow.Setup(x => x.FarmingAreas).Returns(areas.Object);
+        var areaId = Guid.NewGuid();
+        var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
         var kiosk = new FarmKiosk { FarmingAreaId = areaId, Code = "KIOSK-TEST" };
         var device = new Device { DeviceCode = "ESP-TEST", KioskId = kiosk.Id, FarmingAreaId = areaId, EdgeState = "Pending" };
         var devices = new Mock<IRepository<Device>>();

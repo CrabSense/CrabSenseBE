@@ -16,9 +16,8 @@ public sealed class KiosksController : ControllerBase
 
     public KiosksController(IKioskProvisioningService kiosks) => _kiosks = kiosks;
 
-    // 2026-12-01 14:16 (+07): quản trị viên trại đăng ký Kiosk của trại; quản trị hệ thống chỉ xem, thu hồi hoặc từ chối.
     [HttpPost]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> Create([FromBody] CreateKioskRequest request, CancellationToken ct)
         => Execute(() => _kiosks.CreateAsync(request, ct));
 
@@ -28,7 +27,7 @@ public sealed class KiosksController : ControllerBase
         => Execute(() => _kiosks.ListAsync(farmingAreaId, ct));
 
     [HttpPost("{id:guid}/provisioning-codes")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> IssueCode(Guid id, CancellationToken ct)
         => Execute(() => _kiosks.IssueCodeAsync(id, ct));
 
@@ -38,12 +37,12 @@ public sealed class KiosksController : ControllerBase
         => Execute(() => _kiosks.RevokeAsync(id, ct));
 
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> Delete(Guid id, CancellationToken ct)
         => Execute(() => _kiosks.DeleteAsync(id, ct));
 
     [HttpPost("reset")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> Reset([FromQuery] Guid farmingAreaId, CancellationToken ct)
         => Execute(() => _kiosks.ResetAreaAsync(farmingAreaId, ct));
 
@@ -53,7 +52,7 @@ public sealed class KiosksController : ControllerBase
         => Execute(() => _kiosks.ListControllersAsync(farmingAreaId, ct));
 
     [HttpPost("/api/controllers/{id:guid}/approve")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> Approve(Guid id, CancellationToken ct)
         => Execute(() => _kiosks.ApproveControllerAsync(id, ct));
 

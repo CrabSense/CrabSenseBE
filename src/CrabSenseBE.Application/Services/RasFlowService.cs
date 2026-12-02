@@ -47,8 +47,7 @@ public class RasFlowService : IRasFlowService
             throw AppException.BadRequest("nodeCode is required.");
         if ((req.RelayDeviceId.HasValue || !string.IsNullOrWhiteSpace(req.RelayChannel)) &&
             await _areas.CurrentUserAsync(ct) is not null)
-            // 2026-12-01 14:16 (+07): gán relay là bước riêng của quản trị viên trại, có chốt an toàn.
-            throw AppException.Forbidden("Tạo thành phần RAS trước, rồi cài relay ở bước riêng.");
+            throw AppException.Forbidden("Create the RAS node first; System Administrator configures hardware mapping separately.");
         if (string.IsNullOrWhiteSpace(req.DisplayLabel))
             throw AppException.BadRequest("displayLabel is required.");
 
@@ -104,9 +103,9 @@ public class RasFlowService : IRasFlowService
     public async Task<ApiResponse<RasFlowDiagramDto>> UpdateNodeRelayAsync(
         Guid areaId, Guid nodeId, UpdateRasFlowNodeRelayRequest req, CancellationToken ct = default)
     {
-        // 2026-12-01 14:16 (+07): quản trị viên trại phụ trách khu cài relay; quản trị hệ thống không đụng cấu hình của trại.
-        await _areas.EnsureAsync(areaId, manage: true, ct);
         var actor = await _areas.CurrentUserAsync(ct);
+        if (actor is not null && actor.Role != UserRole.SystemAdministrator)
+            throw AppException.Forbidden("Cấu hình relay phần cứng thuộc System Administrator.");
 
         var area = await RequireAreaAsync(areaId, ct);
         var ws = await FindSystemAsync(area, ct) ?? throw AppException.NotFound("WaterSystem");
