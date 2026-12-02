@@ -20,6 +20,59 @@ internal sealed record ValidatedDirectCrabLotInspectionRequest(
     IReadOnlyList<string> EvidenceUrls);
 
 /// <summary>
+/// Validated input for creating a delegated inspection assignment.
+/// </summary>
+internal sealed record ValidatedAssignCrabLotInspectionRequest(
+    Guid StaffUserId,
+    string? Notes);
+
+/// <summary>
+/// Validated input for reassigning a delegated inspection.
+/// </summary>
+internal sealed record ValidatedReassignCrabLotInspectionRequest(
+    Guid StaffUserId,
+    string? Notes,
+    long ExpectedAssignmentVersion);
+
+/// <summary>
+/// Represents validated and normalized input for submitting
+/// a new Staff inspection report revision.
+///
+/// Evidence ownership and current assignment authorization
+/// must still be verified inside the mutation transaction.
+/// </summary>
+internal sealed record ValidatedSubmitCrabLotInspectionReportRequest(
+    int ActualQuantity,
+    int ActualDeadOnArrival,
+    CrabLotInspectionResult Result,
+    string? ConditionNotes,
+    string? RejectionReason,
+    IReadOnlyList<string> EvidenceUrls,
+    long ExpectedAssignmentVersion,
+    Guid? PreviousReportId);
+
+/// <summary>
+/// Represents a validated Staff inspection review action.
+///
+/// This application-level enum is not persisted
+/// as a database workflow status.
+/// </summary>
+internal enum CrabLotInspectionReviewAction
+{
+    Accept = 1,
+    RequestChanges = 2
+}
+
+/// <summary>
+/// Represents validated and normalized input for reviewing
+/// the latest submitted Staff inspection report.
+/// </summary>
+internal sealed record ValidatedReviewCrabLotInspectionReportRequest(
+    CrabLotInspectionReviewAction Action,
+    string? ReviewNotes,
+    long ExpectedReportVersion);
+
+/// <summary>
 /// Provides application-level validation for direct
 /// Farm Manager inspection requests.
 ///
@@ -31,6 +84,8 @@ internal static class CrabLotInspectionRequestValidator
     public const int MaxEvidenceCount = 10;
 
     public const int MaxEvidenceUrlLength = 2048;
+
+    public const int MaxAssignmentNotesLength = 1000;
 
     /// <summary>
     /// Validates and normalizes the direct inspection request.
@@ -281,5 +336,301 @@ internal static class CrabLotInspectionRequestValidator
         evidenceUrls = normalizedUrls.AsReadOnly();
 
         return true;
+    }
+
+    /// <summary>
+    /// Validates and normalizes a Staff inspection assignment request.
+    ///
+    /// Authorization and workflow eligibility must be evaluated
+    /// separately inside the mutation transaction.
+    /// </summary>
+    public static ValidatedAssignCrabLotInspectionRequest
+        ValidateAssignmentRequest(
+            Guid crabLotId,
+            AssignCrabLotInspectionRequest? request)
+    {
+        if (crabLotId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Crab lot identifier is required.");
+        }
+
+        if (request is null)
+        {
+            throw AppException.BadRequest(
+                "Inspection assignment request is required.");
+        }
+
+        if (request.StaffUserId is not Guid staffUserId ||
+            staffUserId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "A valid Staff user identifier is required.");
+        }
+
+        var notes =
+            ValidateAssignmentNotes(request.Notes);
+
+        return new ValidatedAssignCrabLotInspectionRequest(
+            staffUserId,
+            notes);
+    }
+
+    /// <summary>
+    /// Validates and normalizes an inspection reassignment request.
+    ///
+    /// The expected assignment version must be compared with
+    /// persisted state inside the mutation transaction.
+    /// </summary>
+    public static ValidatedReassignCrabLotInspectionRequest
+        ValidateReassignmentRequest(
+            Guid crabLotId,
+            ReassignCrabLotInspectionRequest? request)
+    {
+        if (crabLotId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Crab lot identifier is required.");
+        }
+
+        if (request is null)
+        {
+            throw AppException.BadRequest(
+                "Inspection reassignment request is required.");
+        }
+
+        if (request.StaffUserId is not Guid staffUserId ||
+            staffUserId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "A valid replacement Staff identifier is required.");
+        }
+
+        if (request.ExpectedAssignmentVersion
+                is not long expectedVersion ||
+            expectedVersion < 0L)
+        {
+            throw AppException.BadRequest(
+                "A valid expected assignment version is required.");
+        }
+
+        var notes =
+            ValidateAssignmentNotes(request.Notes);
+
+        return new ValidatedReassignCrabLotInspectionRequest(
+            staffUserId,
+            notes,
+            expectedVersion);
+    }
+
+    private static string? ValidateAssignmentNotes(
+        string? value)
+    {
+        if (value is
+            {
+                Length: > MaxAssignmentNotesLength
+            })
+        {
+            throw AppException.BadRequest(
+                $"Assignment notes must not exceed " +
+                $"{MaxAssignmentNotesLength} characters.");
+        }
+
+        return NormalizeOptionalText(value);
+    }
+
+    /// <summary>
+    /// Validates and normalizes a Staff inspection report request.
+    ///
+    /// Shared inspection quantity, result, notes, and evidence
+    /// validation must remain consistent with direct inspection.
+    ///
+    /// This operation does not establish authorization or
+    /// validate the persisted report revision history.
+    /// </summary>
+    public static ValidatedSubmitCrabLotInspectionReportRequest
+        ValidateStaffSubmissionRequest(
+            Guid crabLotId,
+            SubmitCrabLotInspectionReportRequest? request)
+    {
+        if (crabLotId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Crab lot identifier is required.");
+        }
+
+        if (request is null)
+        {
+            throw AppException.BadRequest(
+                "Inspection report submission request is required.");
+        }
+
+        if (request.ExpectedAssignmentVersion
+                is not long expectedVersion ||
+            expectedVersion < 0L)
+        {
+            throw AppException.BadRequest(
+                "A valid expected assignment version is required.");
+        }
+
+        if (request.PreviousReportId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Previous report identifier must be null or a valid identifier.");
+        }
+
+        // Reuse the existing inspection-content validation.
+        // Constructing this request does not authorize or execute
+        // a direct Manager inspection.
+        var inspectionContent =
+            new CreateDirectCrabLotInspectionRequest
+            {
+                ActualQuantity =
+                    request.ActualQuantity,
+
+                ActualDeadOnArrival =
+                    request.ActualDeadOnArrival,
+
+                Result =
+                    request.Result,
+
+                ConditionNotes =
+                    request.ConditionNotes,
+
+                RejectionReason =
+                    request.RejectionReason,
+
+                EvidenceUrls =
+                    request.EvidenceUrls
+            };
+
+        if (!TryValidate(
+                crabLotId,
+                inspectionContent,
+                out var validatedContent,
+                out var validationError) ||
+            validatedContent is null)
+        {
+            throw AppException.BadRequest(
+                validationError ??
+                "Invalid inspection report submission request.");
+        }
+
+        return new ValidatedSubmitCrabLotInspectionReportRequest(
+            ActualQuantity:
+                validatedContent.ActualQuantity,
+
+            ActualDeadOnArrival:
+                validatedContent.ActualDeadOnArrival,
+
+            Result:
+                validatedContent.Result,
+
+            ConditionNotes:
+                validatedContent.ConditionNotes,
+
+            RejectionReason:
+                validatedContent.RejectionReason,
+
+            EvidenceUrls:
+                validatedContent.EvidenceUrls,
+
+            ExpectedAssignmentVersion:
+                expectedVersion,
+
+            PreviousReportId:
+                request.PreviousReportId);
+    }
+
+    /// <summary>
+    /// Validates and normalizes a Staff inspection review request.
+    ///
+    /// Actor authorization, report identity, current report state,
+    /// and expected concurrency version must be evaluated
+    /// separately inside the mutation transaction.
+    /// </summary>
+    public static ValidatedReviewCrabLotInspectionReportRequest
+        ValidateStaffReviewRequest(
+            Guid crabLotId,
+            Guid reportId,
+            ReviewCrabLotInspectionReportRequest? request)
+    {
+        if (crabLotId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Crab lot identifier is required.");
+        }
+
+        if (reportId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Inspection report identifier is required.");
+        }
+
+        if (request is null)
+        {
+            throw AppException.BadRequest(
+                "Inspection report review request is required.");
+        }
+
+        if (request.ExpectedReportVersion
+                is not long expectedVersion ||
+            expectedVersion < 0L)
+        {
+            throw AppException.BadRequest(
+                "A valid expected report version is required.");
+        }
+
+        if (request.Action is { Length: > 32 })
+        {
+            throw AppException.BadRequest(
+                "The inspection review action is invalid.");
+        }
+
+        var normalizedAction =
+            request.Action?.Trim();
+
+        CrabLotInspectionReviewAction action;
+
+        if (string.Equals(
+                normalizedAction,
+                nameof(CrabLotInspectionReviewAction.Accept),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            action =
+                CrabLotInspectionReviewAction.Accept;
+        }
+        else if (string.Equals(
+                    normalizedAction,
+                    nameof(CrabLotInspectionReviewAction.RequestChanges),
+                    StringComparison.OrdinalIgnoreCase))
+        {
+            action =
+                CrabLotInspectionReviewAction.RequestChanges;
+        }
+        else
+        {
+            throw AppException.BadRequest(
+                "Inspection review action must be Accept or RequestChanges.");
+        }
+
+        if (request.ReviewNotes is
+            {
+                Length: > CrabLotInspectionReport.MaxReviewNotesLength
+            })
+        {
+            throw AppException.BadRequest(
+                $"Review notes must not exceed " +
+                $"{CrabLotInspectionReport.MaxReviewNotesLength} characters.");
+        }
+
+        var normalizedReviewNotes =
+            NormalizeOptionalText(
+                request.ReviewNotes);
+
+        return new ValidatedReviewCrabLotInspectionReportRequest(
+            Action: action,
+            ReviewNotes: normalizedReviewNotes,
+            ExpectedReportVersion: expectedVersion);
     }
 }

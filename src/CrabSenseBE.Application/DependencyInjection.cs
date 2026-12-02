@@ -25,8 +25,16 @@ public static class DependencyInjection
         services.AddScoped<IFarmingService, FarmingService>();
         services.AddScoped<IFarmLotService, FarmLotService>();
 
-        // WF-01: Direct inbound crab lot inspection.
-        services.AddScoped<ICrabLotInspectionService, CrabLotInspectionService>();
+        // WF-01: Direct and delegated inbound crab lot inspection.
+        services.AddScoped<CrabLotInspectionService>();
+
+        services.AddScoped<ICrabLotInspectionService>(
+            provider => provider
+                .GetRequiredService<CrabLotInspectionService>());
+
+        services.AddScoped<ICrabLotStaffInspectionService>(
+            provider => provider
+                .GetRequiredService<CrabLotInspectionService>());
 
         services.AddScoped<IHarvestService, HarvestService>();
         services.AddScoped<IFrozenStorageService, FrozenStorageService>();
