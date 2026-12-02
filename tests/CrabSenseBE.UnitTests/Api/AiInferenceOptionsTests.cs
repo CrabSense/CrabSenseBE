@@ -29,16 +29,85 @@ public class AiInferenceOptionsTests
         var otherBox = new Box { FarmingRowId = otherRow.Id, Code = "BOX-900" };
         var camera = new Device { DeviceCode = "RailCam-A", FarmingAreaId = area.Id };
         var wrongPlace = new Device { DeviceCode = "RailCam-B", FarmingAreaId = other.Id };
+        var farmAdmin = new AppUser
+        {
+            Username = "farm-admin",
+            Email = "farm-admin@trang.local",
+            PasswordHash = "x",
+            FullName = "Farm Administrator",
+            Role = UserRole.FarmAdministrator,
+            IsActive = true
+        };
+
+        var otherFarmAdmin = new AppUser
+        {
+            Username = "other-farm-admin",
+            Email = "other-farm-admin@trang.local",
+            PasswordHash = "x",
+            FullName = "Other Farm Administrator",
+            Role = UserRole.FarmAdministrator,
+            IsActive = true
+        };
+
+        area.Administrators.Add(farmAdmin);
+        other.Administrators.Add(otherFarmAdmin);
+
+        var manager = new AppUser
+        {
+            Username = "manager",
+            Email = "manager@trang.local",
+            PasswordHash = "x",
+            FullName = "Farm Manager",
+            Role = UserRole.FarmManager,
+            IsActive = true,
+            OwningFarmAdministratorId = farmAdmin.Id
+        };
+
         var staff = new AppUser
         {
-            Username = "nv", Email = "nv@trang.local", PasswordHash = "x", FullName = "nv",
-            Role = UserRole.FarmStaff, IsActive = true
+            Username = "nv",
+            Email = "nv@trang.local",
+            PasswordHash = "x",
+            FullName = "nv",
+            Role = UserRole.FarmStaff,
+            IsActive = true,
+            OwningFarmAdministratorId = farmAdmin.Id
         };
         var ready = Service("AI sẵn sàng", DateTime.UtcNow);
         var silent = Service("AI mất liên lạc", DateTime.UtcNow.AddMinutes(-10));
         var noModel = Service("AI chưa có mô hình", DateTime.UtcNow);
-        db.AddRange(area, other, row, otherRow, box, otherBox, camera, wrongPlace, staff, ready, silent, noModel);
-        db.Add(new FarmStaffAssignment { StaffUserId = staff.Id, FarmingAreaId = area.Id });
+        db.AddRange(
+            area,
+            other,
+            row,
+            otherRow,
+            box,
+            otherBox,
+            camera,
+            wrongPlace,
+            farmAdmin,
+            otherFarmAdmin,
+            manager,
+            staff,
+            ready,
+            silent,
+            noModel);
+
+        db.Add(new FarmManagerAssignment
+        {
+            ManagerUserId = manager.Id,
+            FarmingAreaId = area.Id,
+            AssignedByUserId = farmAdmin.Id
+        });
+
+        db.Add(new FarmStaffAssignment
+        {
+            StaffUserId = staff.Id,
+            ManagerUserId = manager.Id,
+            FarmingAreaId = area.Id,
+            AssignedByUserId = farmAdmin.Id
+        });
+
         foreach (var service in new[] { ready, silent, noModel })
             db.Add(new AiCameraAssignment { AiServiceId = service.Id, DeviceId = camera.Id });
         db.AddRange(

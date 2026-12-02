@@ -3,11 +3,18 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using System.Data;
+using System.Transactions;
+using Npgsql;
 namespace CrabSenseBE.Infrastructure.Repositories;
 
 public class UnitOfWork : IUnitOfWork
 {
     private readonly AppDbContext _context;
+    // A failed transaction cleanup makes the current
+    // unit of work unsafe for further transactional use.
+    private bool _transactionCleanupFailed;
 
     public UnitOfWork(AppDbContext context)
     {
@@ -39,6 +46,24 @@ public class UnitOfWork : IUnitOfWork
     private IRepository<CrabLotAreaReviewItem>? _crabLotAreaReviewItems;
     public IRepository<CrabLotAreaReviewItem> CrabLotAreaReviewItems =>
         _crabLotAreaReviewItems ??= new GenericRepository<CrabLotAreaReviewItem>(_context);
+
+    // Crab lot inbound inspection.
+
+    private IRepository<CrabLotInspectionAssignment>?
+        _crabLotInspectionAssignments;
+
+    public IRepository<CrabLotInspectionAssignment>
+        CrabLotInspectionAssignments =>
+            _crabLotInspectionAssignments ??=
+                new GenericRepository<CrabLotInspectionAssignment>(_context);
+
+    private IRepository<CrabLotInspectionReport>?
+        _crabLotInspectionReports;
+
+    public IRepository<CrabLotInspectionReport>
+        CrabLotInspectionReports =>
+            _crabLotInspectionReports ??=
+                new GenericRepository<CrabLotInspectionReport>(_context);
 
 
     private IRepository<OperationLog>? _operationLogs;
@@ -312,13 +337,331 @@ public class UnitOfWork : IUnitOfWork
     public IRepository<HarvestAssignmentLine> HarvestAssignmentLines =>
         _harvestAssignmentLines ??= new GenericRepository<HarvestAssignmentLine>(_context);
 
-    // 2026-12-01 10:03 (+07): việc kiểm tra hộp.
+    // Box inspection assignments.
     private IRepository<BoxInspectionAssignment>? _boxInspectionAssignments;
-    public IRepository<BoxInspectionAssignment> BoxInspectionAssignments =>
-        _boxInspectionAssignments ??= new GenericRepository<BoxInspectionAssignment>(_context);
 
-    public Task<int> SaveChangesAsync(CancellationToken ct = default)
-        => _context.SaveChangesAsync(ct);
+    public IRepository<BoxInspectionAssignment> BoxInspectionAssignments =>
+        _boxInspectionAssignments ??=
+            new GenericRepository<BoxInspectionAssignment>(_context);
+
+public async Task<int> SaveChangesAsync(
+    CancellationToken ct = default)
+{
+    _context.EnsurePersistenceContextUsable();
+
+    _context.ThrowIfSerializablePersistenceFailed();
+
+    try
+    {
+        return await _context.SaveChangesAsync(ct);
+    }
+    catch (Exception exception)
+    {
+        // Defense in depth: capture failures even if
+        // a derived context overrides SaveChangesAsync
+        // and throws before calling the base implementation.
+        _context.RecordSerializablePersistenceFailure(
+            exception);
+
+        throw;
+    }
+}
+
+
+
+
+public async Task<TResult> ExecuteSerializableAsync<TResult>(
+    Func<CancellationToken, Task<TResult>> operation,
+    CancellationToken ct = default)
+{
+    ArgumentNullException.ThrowIfNull(operation);
+
+    ct.ThrowIfCancellationRequested();
+
+    if (_transactionCleanupFailed)
+    {
+        throw new InvalidOperationException(
+            "The unit of work cannot execute another " +
+            "transaction after a transaction cleanup failure.");
+    }
+
+    _context.EnsurePersistenceContextUsable();
+
+    if (!_context.Database.IsRelational())
+    {
+        throw new InvalidOperationException(
+            "Serializable operations require a relational database.");
+    }
+
+    if (_context.HasActiveSerializablePersistenceScope
+        || _context.Database.CurrentTransaction is not null
+        || Transaction.Current is not null)
+    {
+        throw new InvalidOperationException(
+            "Nested transactions are not supported " +
+            "for serializable operations.");
+    }
+
+    if (_context.ChangeTracker.HasChanges())
+    {
+        throw new InvalidOperationException(
+            "A serializable operation cannot start " +
+            "with pending tracked changes.");
+    }
+
+    _context.ChangeTracker.Clear();
+
+    IDbContextTransaction? transaction = null;
+    Exception? primaryFailure = null;
+
+    var committed = false;
+    var commitAttempted = false;
+
+    _context.BeginSerializablePersistenceScope();
+
+    try
+    {
+        transaction =
+            await _context.Database.BeginTransactionAsync(
+                System.Data.IsolationLevel.Serializable,
+                ct);
+
+        var result = await operation(ct);
+
+        // A swallowed persistence failure must prevent commit.
+        _context.ThrowIfSerializablePersistenceFailed();
+
+        if (_context.ChangeTracker.HasChanges())
+        {
+            throw new InvalidOperationException(
+                "The serializable operation completed " +
+                "with unsaved changes.");
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        // Final rollback-only gate.
+        _context.ThrowIfSerializablePersistenceFailed();
+
+        commitAttempted = true;
+
+        await transaction.CommitAsync(ct);
+
+        committed = true;
+
+        return result;
+    }
+    catch (Exception ex)
+    {
+        primaryFailure = ex;
+
+        // A failed commit attempt may have an uncertain
+        // database outcome. Prevent unsafe context reuse.
+        if (commitAttempted && !committed)
+        {
+            _transactionCleanupFailed = true;
+        }
+
+        if (transaction is not null && !committed)
+        {
+            try
+            {
+                await transaction.RollbackAsync(
+                    CancellationToken.None);
+            }
+            catch (Exception rollbackFailure)
+            {
+                _transactionCleanupFailed = true;
+
+                RecordTransactionCleanupFailure(
+                    ex,
+                    "Rollback",
+                    rollbackFailure);
+            }
+        }
+
+        try
+        {
+            _context.ChangeTracker.Clear();
+        }
+        catch (Exception trackerFailure)
+        {
+            _transactionCleanupFailed = true;
+
+            RecordTransactionCleanupFailure(
+                ex,
+                "ChangeTrackerClear",
+                trackerFailure);
+        }
+
+
+        if (IsCrabLotCodeConflict(ex))
+        {
+            throw new DbUpdateConcurrencyException(
+                "The crab lot code already exists. " +
+                "Refresh the lot code before submitting again.",
+                ex);
+        }
+
+        if (IsCrabLotInspectionConflict(ex))
+        {
+            throw new DbUpdateConcurrencyException(
+                "An inspection already exists or was concurrently created " +
+                "for this crab lot. Reload the current inspection state.",
+                ex);
+        }
+
+        if (IsSerializableConflict(ex))
+
+        {
+            throw new DbUpdateConcurrencyException(
+                "The operation conflicted with a concurrent " +
+                "database transaction. Reload the data and retry.",
+                ex);
+        }
+
+        throw;
+    }
+    finally
+    {
+        try
+        {
+            if (transaction is not null)
+            {
+                try
+                {
+                    await transaction.DisposeAsync();
+                }
+                catch (Exception disposalFailure)
+                {
+                    _transactionCleanupFailed = true;
+
+                    if (primaryFailure is not null)
+                    {
+                        RecordTransactionCleanupFailure(
+                            primaryFailure,
+                            "Dispose",
+                            disposalFailure);
+                    }
+                    else if (committed)
+                    {
+                        throw new InvalidOperationException(
+                            "The transaction committed successfully, " +
+                            "but transaction disposal failed. " +
+                            "Do not retry the operation blindly.",
+                            disposalFailure);
+                    }
+                    else
+                    {
+                        throw;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (_transactionCleanupFailed)
+            {
+                _context.MarkPersistenceCleanupFailed();
+            }
+
+            _context.EndSerializablePersistenceScope();
+        }
+    }
+}
+
+
+
+
+/// <summary>
+/// Retains transaction cleanup diagnostics without
+/// replacing the primary operation exception.
+/// </summary>
+private static void RecordTransactionCleanupFailure(
+    Exception primaryFailure,
+    string phase,
+    Exception cleanupFailure)
+{
+    var key = $"CrabSense.TransactionCleanup.{phase}";
+
+    primaryFailure.Data[key] = cleanupFailure;
+}
+
+
+    private static bool IsSerializableConflict(Exception exception)
+    {
+        for (
+            Exception? current = exception;
+            current is not null;
+            current = current.InnerException)
+        {
+            if (current is PostgresException postgresException
+                && postgresException.SqlState is "40001" or "40P01")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsCrabLotCodeConflict(
+    Exception exception)
+{
+    for (
+        Exception? current = exception;
+        current is not null;
+        current = current.InnerException)
+    {
+        if (current is PostgresException postgresException
+            && postgresException.SqlState == "23505"
+            && string.Equals(
+                postgresException.ConstraintName,
+                "IX_CrabLots_LotCode",
+                StringComparison.Ordinal))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+private static bool IsCrabLotInspectionConflict(
+    Exception exception)
+{
+    for (
+        Exception? current = exception;
+        current is not null;
+        current = current.InnerException)
+    {
+        if (current is not PostgresException postgresException ||
+            postgresException.SqlState != "23505")
+        {
+            continue;
+        }
+
+        if (!string.Equals(
+                postgresException.SchemaName,
+                "be",
+                StringComparison.Ordinal))
+        {
+            continue;
+        }
+
+        if (postgresException.ConstraintName is
+            "IX_CrabLotInspectionAssignments_CrabLotId" or
+            "UX_CrabLotInspectionReports_AssignmentRevision" or
+            "UX_CrabLotInspectionReports_CurrentReport")
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 
     public void AbandonChanges() => _context.ChangeTracker.Clear();
 

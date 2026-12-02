@@ -7,6 +7,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -243,18 +244,8 @@ public class MediaServiceTests
             SizeBytes = 4
         };
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(x => x.Users).Returns(Repo(new AppUser
-        {
-            Id = userId,
-            Role = UserRole.FarmManager,
-            IsActive = true
-        }));
-        uow.Setup(x => x.FarmManagerAssignments).Returns(Repo(
-            new FarmManagerAssignment
-            {
-                ManagerUserId = userId,
-                FarmingAreaId = areaA
-            }));
+
+        uow.SetupSingleAreaManager(userId, areaA);
         uow.Setup(x => x.FarmingRows).Returns(Repo(rowA, rowB));
         uow.Setup(x => x.Boxes).Returns(Repo(boxA, boxB));
         uow.Setup(x => x.MediaAssets).Returns(Repo(allowed, denied));

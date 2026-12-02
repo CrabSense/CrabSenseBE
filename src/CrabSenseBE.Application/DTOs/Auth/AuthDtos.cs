@@ -86,3 +86,12 @@ public record ChangeUserRoleRequest(
 
 public record UpdateManagerFarmingAreasRequest(
     IReadOnlyCollection<Guid> FarmingAreaIds);
+
+/// <summary>
+/// Defines the desired farming area and responsible Manager
+/// for an existing FarmStaff account.
+/// Ownership and assignment actor are determined by the server.
+/// </summary>
+public record UpdateStaffAssignmentRequest(
+    Guid FarmingAreaId,
+    Guid ManagerUserId);

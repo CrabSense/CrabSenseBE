@@ -8,6 +8,11 @@ using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using CrabSenseBE.UnitTests;
+using System.Text.Json;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
+using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Farm;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -21,10 +26,17 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
     private static readonly Guid AreaB = Guid.Parse("bbbbbbb7-0000-0000-0000-00000000000b");
     private static readonly Guid LotB = Guid.Parse("bbbbbbb7-0000-0000-0000-0000000000b1");
     private static readonly Guid AdminA = Guid.Parse("aaaaaaa7-0000-0000-0000-0000000000f1");
+    private static readonly Guid AdminC =
+    Guid.Parse("aaaaaaa7-0000-0000-0000-0000000000f2");
     private static readonly Guid ManagerA = Guid.Parse("ccccccc7-0000-0000-0000-0000000000f3");
     private static readonly Guid ManagerAB = Guid.Parse("ccccccc7-0000-0000-0000-0000000000f4");
     private static readonly Guid StaffA = Guid.Parse("ddddddd7-0000-0000-0000-0000000000f4");
     private static readonly Guid SystemId = Guid.Parse("eeeeeee7-0000-0000-0000-0000000000f5");
+    private static readonly Guid AreaC =
+    Guid.Parse("ccccccc7-0000-0000-0000-00000000000c");
+
+private static readonly Guid LotC =
+    Guid.Parse("ccccccc7-0000-0000-0000-0000000000c1");
 
     private readonly List<CrabLot> _lots = new();
     private readonly List<CrabLotArea> _links = new();
@@ -40,12 +52,26 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
     public Task InitializeAsync()
     {
         var admin = new AppUser { Id = AdminA, Role = UserRole.FarmAdministrator, IsActive = true, Username = "fa-a" };
+        var adminC = new AppUser
+        {
+            Id = AdminC,
+            Role = UserRole.FarmAdministrator,
+            IsActive = true,
+            Username = "fa-c"
+        };
         var manager = new AppUser { Id = ManagerA, Role = UserRole.FarmManager, IsActive = true, Username = "fm-a" };
         var managerAb = new AppUser { Id = ManagerAB, Role = UserRole.FarmManager, IsActive = true, Username = "fm-ab" };
         var staff = new AppUser { Id = StaffA, Role = UserRole.FarmStaff, IsActive = true, Username = "fs-a" };
+        manager.OwningFarmAdministratorId = AdminA;
+        managerAb.OwningFarmAdministratorId = AdminA;
+        staff.OwningFarmAdministratorId = AdminA;
         var users = new Dictionary<Guid, AppUser>
         {
-            [AdminA] = admin, [ManagerA] = manager, [ManagerAB] = managerAb, [StaffA] = staff
+            [AdminA] = admin,
+            [AdminC] = adminC,
+            [ManagerA] = manager,
+            [ManagerAB] = managerAb,
+            [StaffA] = staff
         };
         var areaA = new FarmingArea
         {
@@ -54,7 +80,21 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
         };
         var areaB = new FarmingArea
         {
-            Id = AreaB, Code = "AREA-B01", Name = "Khu B", IsActive = true, Status = FarmStatus.Active
+            Id = AreaB,
+            Code = "AREA-B01",
+            Name = "Khu B",
+            IsActive = true,
+            Status = FarmStatus.Active,
+            Administrators = { admin }
+        };
+        var areaC = new FarmingArea
+        {
+            Id = AreaC,
+            Code = "AREA-C01",
+            Name = "Khu C",
+            IsActive = true,
+            Status = FarmStatus.Active,
+            Administrators = { adminC }
         };
         _lotB = new CrabLot
         {
@@ -62,6 +102,22 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
         };
         _lots.Add(_lotB);
         _links.Add(new CrabLotArea { CrabLotId = LotB, FarmingAreaId = AreaB });
+        var lotC = new CrabLot
+        {
+            Id = LotC,
+            LotCode = "LOT-C",
+            Name = "Lô thuộc Farm Administrator khác",
+            Quantity = 5,
+            Status = "Pending"
+        };
+
+        _lots.Add(lotC);
+
+        _links.Add(new CrabLotArea
+        {
+            CrabLotId = LotC,
+            FarmingAreaId = AreaC
+        });
         _closedEmptyLot = new CrabLot
         {
             Id = Guid.NewGuid(),
@@ -79,27 +135,7 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
             FarmingAreaId = AreaA
         });
 
-        var userRepo = new Mock<IRepository<AppUser>>();
-        userRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid id, CancellationToken _) => users.GetValueOrDefault(id));
-        var managers = new Mock<IRepository<FarmManagerAssignment>>();
-        var managerAssignments = new[]
-        {
-            new FarmManagerAssignment { ManagerUserId = ManagerA, FarmingAreaId = AreaA },
-            new FarmManagerAssignment { ManagerUserId = ManagerAB, FarmingAreaId = AreaA },
-            new FarmManagerAssignment { ManagerUserId = ManagerAB, FarmingAreaId = AreaB }
-        };
-        managers.Setup(r => r.FindAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync((
-                System.Linq.Expressions.Expression<Func<FarmManagerAssignment, bool>> predicate,
-                CancellationToken _) => managerAssignments.Where(predicate.Compile()).ToList());
-        var staffRepo = new Mock<IRepository<FarmStaffAssignment>>();
-        staffRepo.Setup(r => r.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment { StaffUserId = StaffA, ManagerUserId = ManagerA, FarmingAreaId = AreaA });
+
 
         var lotRepo = Repo(_lots, lot => lot.Id);
         lotRepo.Setup(r => r.AddAsync(It.IsAny<CrabLot>(), It.IsAny<CancellationToken>()))
@@ -124,14 +160,60 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
             .ReturnsAsync((System.Linq.Expressions.Expression<Func<Crab, bool>> predicate, CancellationToken _) =>
                 _crabs.Where(predicate.Compile()).ToList());
 
-        var areaRepo = Repo(new[] { areaA, areaB }, area => area.Id);
-        areaRepo.Setup(r => r.Query()).Returns(() => new[] { areaA, areaB }.AsQueryable());
-
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(u => u.Users).Returns(userRepo.Object);
-        uow.Setup(u => u.FarmingAreas).Returns(areaRepo.Object);
-        uow.Setup(u => u.FarmManagerAssignments).Returns(managers.Object);
-        uow.Setup(u => u.FarmStaffAssignments).Returns(staffRepo.Object);
+
+        uow.SetupSerializableExecution<
+            ApiResponse<CrabLotDto>>();
+
+        uow.SetupSerializableExecution<
+            ApiResponse>();
+
+        var inspectionAssignments =
+            AuthorizationRepository(
+                () => Array.Empty<CrabLotInspectionAssignment>());
+
+        uow.Setup(
+                unit => unit.CrabLotInspectionAssignments)
+            .Returns(inspectionAssignments.Object);
+
+
+        uow.SetupAuthorizationGraph(
+            users: users.Values,
+            areas: new[]
+            {
+                areaA,
+                areaB,
+                areaC
+            },
+            managers: new[]
+            {
+                CreateManagerAssignment(
+                    ManagerA,
+                    AreaA,
+                    AdminA),
+
+                CreateManagerAssignment(
+                    ManagerAB,
+                    AreaA,
+                    AdminA),
+
+                CreateManagerAssignment(
+                    ManagerAB,
+                    AreaB,
+                    AdminA)
+            },
+            staff: new[]
+            {
+                new FarmStaffAssignment
+                {
+                    Id = Guid.NewGuid(),
+                    StaffUserId = StaffA,
+                    ManagerUserId = ManagerA,
+                    FarmingAreaId = AreaA,
+                    AssignedByUserId = AdminA
+                }
+            });
+
         uow.Setup(u => u.CrabLots).Returns(lotRepo.Object);
         uow.Setup(u => u.CrabLotAreas).Returns(linkRepo.Object);
         uow.Setup(u => u.Crabs).Returns(crabRepo.Object);
@@ -189,12 +271,73 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
             $"{{\"name\":\"Lô A+B\",\"quantity\":6,\"farmingAreaIds\":[\"{AreaA}\",\"{AreaB}\"]}}";
         var rename = "{\"name\":\"Sửa trái khu\"}";
 
-        var created = await Send(AppRoles.FarmManager, ManagerA, HttpMethod.Post, "/api/crab-lots", createA);
+        var created = await Send(
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createA);
+
         var createdBody = await created.Content.ReadAsStringAsync();
+
         if ((int)created.StatusCode is not (200 or 201))
-            failures.Add($"FM tạo lô đúng khu: mong đợi 200, nhận {(int)created.StatusCode}. {createdBody}");
-        if (!createdBody.Contains("stockedAt", StringComparison.OrdinalIgnoreCase))
-            failures.Add("Lô mới không lưu ngày bắt đầu thả cua.");
+        {
+            failures.Add(
+                $"FM tạo lô đúng khu: mong đợi 200, " +
+                $"nhận {(int)created.StatusCode}. {createdBody}");
+        }
+        else
+        {
+            using var document = JsonDocument.Parse(createdBody);
+
+            var data = document.RootElement.GetProperty("data");
+
+            if (!data.TryGetProperty("closedAt", out var closedAt)
+                || closedAt.ValueKind != JsonValueKind.Null)
+            {
+                failures.Add(
+                    "A newly created crab lot must not have ClosedAt.");
+            }
+
+            if (!data.TryGetProperty("status", out var status)
+                || status.GetString() != CrabLotStatuses.Pending)
+            {
+                failures.Add(
+                    "A newly created crab lot must have Pending status.");
+            }
+
+            if (!data.TryGetProperty("placedCount", out var placedCount)
+                || placedCount.GetInt32() != 0)
+            {
+                failures.Add(
+                    "A newly created crab lot must have zero registered crabs.");
+            }
+
+            if (!data.TryGetProperty(
+                    "farmingAreaIds",
+                    out var farmingAreaIds)
+                || farmingAreaIds.ValueKind != JsonValueKind.Array
+                || farmingAreaIds.GetArrayLength() != 1
+                || farmingAreaIds[0].GetGuid() != AreaA)
+            {
+                failures.Add(
+                    "The creation response must contain the assigned farming area.");
+            }
+
+            if (!data.TryGetProperty("stockedAt", out var stockedAt)
+                || stockedAt.ValueKind != JsonValueKind.Null)
+            {
+                failures.Add(
+                    "A newly created crab lot must not have StockedAt.");
+            }
+
+            if (!data.TryGetProperty("workflowStatus", out var workflowStatus)
+                || workflowStatus.GetString() != CrabLotStatuses.Pending)
+            {
+                failures.Add(
+                    "A newly created crab lot must have Pending workflow status.");
+            }
+        }
         await Expect(failures, "FM đủ quyền A+B tạo lô nhiều khu", 200,
             AppRoles.FarmManager, ManagerAB, HttpMethod.Post,
             "/api/crab-lots", createAB);
@@ -203,21 +346,199 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
         if (lotA is null || !_links.Any(link => link.CrabLotId == lotA.Id && link.FarmingAreaId == AreaA))
             failures.Add("Lô vừa tạo không gắn khu được phân công.");
 
+        var multiAreaLot = _lots.SingleOrDefault(
+            lot => lot.Name == "Lô A+B");
+
+        if (multiAreaLot is null)
+        {
+            failures.Add(
+                "Authorized multi-area crab lot creation failed.");
+        }
+        else
+        {
+            var linkedAreas = _links
+                .Where(link => link.CrabLotId == multiAreaLot.Id)
+                .Select(link => link.FarmingAreaId)
+                .ToList();
+
+            if (linkedAreas.Count != 2
+                || !linkedAreas.Contains(AreaA)
+                || !linkedAreas.Contains(AreaB))
+            {
+                failures.Add(
+                    "A multi-area crab lot must persist exactly its requested areas.");
+            }
+
+            if (multiAreaLot.Status != CrabLotStatuses.Pending
+                || multiAreaLot.StockedAt.HasValue
+                || multiAreaLot.ClosedAt.HasValue)
+            {
+                failures.Add(
+                    "Multi-area creation must preserve the initial workflow state.");
+            }
+
+            if (_crabs.Any(
+                crab => crab.CrabLotId == multiAreaLot.Id))
+            {
+                failures.Add(
+                    "Crab lot creation must not register individual crabs.");
+            }
+        }
+
         var savesAfterCreate = _saves;
-        using (var faRead = await Send(
-                   AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, "/api/crab-lots", "{}"))
+
+        var lotsBeforeRejectedCreation = _lots.Count;
+        var linksBeforeRejectedCreation = _links.Count;
+        var crabsBeforeRejectedCreation = _crabs.Count;
+
+        var createWithEmptyArea =
+            $"{{\"name\":\"Invalid empty area\"," +
+            $"\"quantity\":10," +
+            $"\"farmingAreaIds\":[\"{AreaA}\",\"{Guid.Empty}\"]}}";
+
+        await Expect(
+            failures,
+            "FM cannot create a lot containing an empty area identifier",
+            400,
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createWithEmptyArea);
+
+        var createWithoutAreas =
+            "{\"name\":\"Missing areas\",\"quantity\":10}";
+
+        await Expect(
+            failures,
+            "FM cannot create a lot without farming areas",
+            400,
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createWithoutAreas);
+
+        var createWithUnassignedArea =
+            $"{{\"name\":\"Unauthorized multi-area lot\"," +
+            $"\"quantity\":10," +
+            $"\"farmingAreaIds\":[\"{AreaA}\",\"{AreaB}\"]}}";
+
+        await Expect(
+            failures,
+            "FM cannot create a multi-area lot with an unassigned area",
+            403,
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createWithUnassignedArea);
+
+        var createWithCrossOwnerArea =
+            $"{{\"name\":\"Cross-owner lot\"," +
+            $"\"quantity\":10," +
+            $"\"farmingAreaIds\":[\"{AreaA}\",\"{AreaC}\"]}}";
+
+        await Expect(
+            failures,
+            "FM cannot create a lot across Farm Administrator ownership boundaries",
+            403,
+            AppRoles.FarmManager,
+            ManagerAB,
+            HttpMethod.Post,
+            "/api/crab-lots",
+            createWithCrossOwnerArea);
+
+        if (_saves != savesAfterCreate
+            || _lots.Count != lotsBeforeRejectedCreation
+            || _links.Count != linksBeforeRejectedCreation
+            || _crabs.Count != crabsBeforeRejectedCreation)
         {
-            var body = await faRead.Content.ReadAsStringAsync();
-            if ((int)faRead.StatusCode != 200 || body.Contains("LOT-B", StringComparison.OrdinalIgnoreCase))
-                failures.Add("FA xem danh sách không được giới hạn theo khu A.");
+            failures.Add(
+                "Rejected crab lot creation requests must not mutate data.");
         }
-        using (var fsRead = await Send(
-                   AppRoles.FarmStaff, StaffA, HttpMethod.Get, "/api/crab-lots", "{}"))
+
+
+using (var faRead = await Send(
+    AppRoles.FarmAdministrator,
+    AdminA,
+    HttpMethod.Get,
+    "/api/crab-lots",
+    "{}"))
+{
+    var body = await faRead.Content.ReadAsStringAsync();
+
+    if ((int)faRead.StatusCode != 200)
+    {
+        failures.Add(
+            $"FA đọc danh sách lô: mong đợi 200, "
+            + $"nhận {(int)faRead.StatusCode}. {body}");
+    }
+    else
+    {
+        using var document = JsonDocument.Parse(body);
+
+        var lotCodes = document.RootElement
+            .GetProperty("data")
+            .EnumerateArray()
+            .Select(item =>
+                item.GetProperty("lotCode").GetString())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!lotCodes.Contains("LOT-B")
+            || lotCodes.Contains("LOT-C"))
         {
-            var body = await fsRead.Content.ReadAsStringAsync();
-            if ((int)fsRead.StatusCode != 200 || body.Contains("LOT-B", StringComparison.OrdinalIgnoreCase))
-                failures.Add("FS xem danh sách không được giới hạn theo khu A.");
+            failures.Add(
+                "FA phải thấy lô thuộc khu sở hữu "
+                + "và không được thấy lô thuộc "
+                + "Farm Administrator khác. "
+                + body);
         }
+    }
+}
+
+
+
+
+using (var fsRead = await Send(
+    AppRoles.FarmStaff,
+    StaffA,
+    HttpMethod.Get,
+    "/api/crab-lots",
+    "{}"))
+{
+    var body = await fsRead.Content.ReadAsStringAsync();
+
+    if ((int)fsRead.StatusCode != 200)
+    {
+        failures.Add(
+            $"FS đọc danh sách lô: mong đợi 200, "
+            + $"nhận {(int)fsRead.StatusCode}. {body}");
+    }
+    else
+    {
+        using var document = JsonDocument.Parse(body);
+
+        var lotCodes = document.RootElement
+            .GetProperty("data")
+            .EnumerateArray()
+            .Select(item =>
+                item.GetProperty("lotCode").GetString())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!lotCodes.Contains("LOT-CLOSED")
+            || lotCodes.Contains("LOT-B")
+            || lotCodes.Contains("LOT-C"))
+        {
+            failures.Add(
+                "FS xem danh sách không được giới hạn "
+                + "theo khu A. "
+                + body);
+        }
+    }
+}
+
+
         await Expect(failures, "FA tạo lô", 403, AppRoles.FarmAdministrator, AdminA, HttpMethod.Post, "/api/crab-lots", createA);
         await Expect(failures, "FS tạo lô", 403, AppRoles.FarmStaff, StaffA, HttpMethod.Post, "/api/crab-lots", createA);
         await Expect(failures, "SA xem lô", 403, AppRoles.SystemAdministrator, SystemId, HttpMethod.Get, "/api/crab-lots", "{}");
@@ -255,7 +576,43 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
                 failures.Add("Request thêm khu chưa được phân công đã thay đổi dữ liệu lô.");
             }
 
-            _crabs.Add(new Crab { CrabLotId = lotA.Id, Code = "CUA-1", Status = CrabStatus.Alive, MoltedAt = null });
+            // A newly created lot cannot be closed before stocking starts.
+            var savesBeforeStocking = _saves;
+
+            await Expect(
+                failures,
+                "FM cannot close a lot before stocking starts",
+                400,
+                AppRoles.FarmManager,
+                ManagerA,
+                HttpMethod.Post,
+                $"/api/crab-lots/{lotA.Id}/close",
+                "{\"disposition\":\"Continue raising\"}");
+
+            if (lotA.StockedAt is not null
+                || lotA.ClosedAt is not null
+                || _saves != savesBeforeStocking)
+            {
+                failures.Add(
+                    "Closing a lot before stocking starts must not mutate data.");
+            }
+
+            // Arrange a started stocking workflow.
+            // The dedicated Start Stocking operation is implemented
+            // in a later WF-01 step.
+            var stockingStartedAt = DateTime.UtcNow;
+
+            lotA.Status = CrabLotStatuses.Allocating;
+            lotA.StockedAt = stockingStartedAt;
+
+            _crabs.Add(new Crab
+            {
+                CrabLotId = lotA.Id,
+                Code = "CUA-1",
+                Status = CrabStatus.Alive,
+                MoltedAt = null,
+                StockedAt = stockingStartedAt
+            });
             await Expect(failures, "FM kết thúc khi còn cua chưa lột mà không có phương án", 400,
                 AppRoles.FarmManager, ManagerA, HttpMethod.Post, $"/api/crab-lots/{lotA.Id}/close", "{}");
             if (lotA.ClosedAt is not null)
@@ -270,8 +627,12 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
                 failures.Add("Kết thúc lô không ghi ngày kết thúc, số cua chưa lột và phương án xử lý.");
             if (lotA.UpdatedAt == lotA.ClosedAt)
                 failures.Add("Ngày kết thúc lô đang lấy từ UpdatedAt.");
-            if (lotA.Status is "Completed")
-                failures.Add("Kết thúc lô bị gán nhầm thành trạng thái phân bổ Completed.");
+            if (lotA.Status != CrabLotStatuses.Allocating)
+            {
+                failures.Add(
+                    "Closing the farming lifecycle must preserve " +
+                    "the existing workflow status.");
+            }
 
             var savesAfterClose = _saves;
             var closedName = lotA.Name;

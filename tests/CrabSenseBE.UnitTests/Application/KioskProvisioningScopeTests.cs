@@ -106,7 +106,13 @@ public sealed class KioskProvisioningScopeTests
         // 2026-12-01 14:16 (+07): duyệt controller là việc của quản trị viên trại.
         var ownerId = Guid.NewGuid();
         var area = new FarmingArea { Code = "AREA-A", Name = "Khu A" };
-        area.Administrators.Add(new AppUser { Id = ownerId });
+        area.Administrators.Add(new AppUser
+        {
+            Id = ownerId,
+            Username = "scope-user",
+            Role = UserRole.FarmAdministrator,
+            IsActive = true
+        });
         var areaId = area.Id;
         var (uow, current) = Fixture(ownerId, UserRole.FarmAdministrator, null);
         var areas = new Mock<IRepository<FarmingArea>>();

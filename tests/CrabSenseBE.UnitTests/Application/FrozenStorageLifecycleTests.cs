@@ -8,6 +8,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -68,28 +69,14 @@ public sealed class FrozenStorageLifecycleTests
         lots.Setup(repo => repo.AddAsync(
                 It.IsAny<FrozenLot>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(repo => repo.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser
-            {
-                Id = userId, Username = "staff", Role = UserRole.FarmStaff, IsActive = true
-            });
-        var assignments = new Mock<IRepository<FarmStaffAssignment>>();
-        assignments.Setup(repo => repo.FirstOrDefaultAsync(
-                It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment
-            {
-                StaffUserId = userId, FarmingAreaId = areaId
-            });
+
         var current = new Mock<ICurrentUserService>();
         current.SetupGet(service => service.IsAuthenticated).Returns(true);
         current.SetupGet(service => service.UserId).Returns(userId);
         var uow = new Mock<IUnitOfWork>();
         uow.Setup(unit => unit.HarvestVouchers).Returns(vouchers.Object);
         uow.Setup(unit => unit.FrozenLots).Returns(lots.Object);
-        uow.Setup(unit => unit.Users).Returns(users.Object);
-        uow.Setup(unit => unit.FarmStaffAssignments).Returns(assignments.Object);
+        uow.SetupSingleAreaStaff(userId, areaId);
         uow.Setup(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(1);
         var request = new CreateFrozenLotRequest(

@@ -7,6 +7,8 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -156,6 +158,21 @@ public class BoxDetailServiceAddCrabTests
                     })
                     .Where(predicate.Compile())
                     .ToList());
+
+        // Legacy registration fixtures represent crab lots that
+        // do not yet have an inbound inspection assignment.
+        var inspectionAssignments =
+            new Mock<IRepository<CrabLotInspectionAssignment>>();
+
+        inspectionAssignments.Setup(
+                repository => repository.AnyAsync(
+                    It.IsAny<Expression<Func<CrabLotInspectionAssignment, bool>>>(),
+                    It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        _uow.Setup(
+                unit => unit.CrabLotInspectionAssignments)
+            .Returns(inspectionAssignments.Object);
         _uow.Setup(u => u.Boxes).Returns(boxes.Object);
         _uow.Setup(u => u.Crabs).Returns(crabs.Object);
         _uow.Setup(u => u.CrabLots).Returns(lots.Object);
@@ -175,31 +192,72 @@ public class BoxDetailServiceAddCrabTests
         _uow.Setup(u => u.CrabStatusHistories).Returns(statuses.Object);
         _uow.Setup(u => u.CrabWeightHistories).Returns(weights.Object);
         _uow.Setup(u => u.OperationLogs).Returns(new Mock<IRepository<OperationLog>>().Object);
+
         if (currentUser is not null)
         {
-            var users = new Mock<IRepository<AppUser>>();
-            users.Setup(r => r.GetByIdAsync(
-                    currentUser.UserId, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new AppUser
+            var staffAreaId = assignedAreaId ?? areaId;
+
+            var administrator =
+                CreateAdministrator(Guid.NewGuid());
+
+            var manager = CreateManager(
+                Guid.NewGuid(),
+                administrator.Id);
+
+            var staff = new AppUser
+            {
+                Id = currentUser.UserId,
+                Username = "staff",
+                Role = UserRole.FarmStaff,
+                IsActive = true,
+                OwningFarmAdministratorId = administrator.Id
+            };
+
+            area.Administrators.Clear();
+            area.Administrators.Add(administrator);
+
+            var authorizationAreas =
+                new List<FarmingArea>
                 {
-                    Id = currentUser.UserId,
-                    Username = "staff",
-                    Role = UserRole.FarmStaff,
-                    IsActive = true
-                });
-            var assignments = new Mock<IRepository<FarmStaffAssignment>>();
-            assignments.Setup(r => r.FirstOrDefaultAsync(
-                    It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
-                    It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new FarmStaffAssignment
+                    area
+                };
+
+            if (staffAreaId != areaId)
+            {
+                authorizationAreas.Add(
+                    CreateOwnedArea(
+                        staffAreaId,
+                        administrator));
+            }
+
+            _uow.SetupAuthorizationGraph(
+                users: new[]
                 {
-                    StaffUserId = currentUser.UserId,
-                    ManagerUserId = Guid.NewGuid(),
-                    FarmingAreaId = assignedAreaId ?? areaId
+                    administrator,
+                    manager,
+                    staff
+                },
+                areas: authorizationAreas,
+                managers: new[]
+                {
+                    CreateManagerAssignment(
+                        manager.Id,
+                        staffAreaId,
+                        administrator.Id)
+                },
+                staff: new[]
+                {
+                    new FarmStaffAssignment
+                    {
+                        Id = Guid.NewGuid(),
+                        StaffUserId = staff.Id,
+                        ManagerUserId = manager.Id,
+                        FarmingAreaId = staffAreaId,
+                        AssignedByUserId = administrator.Id
+                    }
                 });
-            _uow.Setup(u => u.Users).Returns(users.Object);
-            _uow.Setup(u => u.FarmStaffAssignments).Returns(assignments.Object);
         }
+
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Callback(() => _saveCalls++)
             .ReturnsAsync(1);

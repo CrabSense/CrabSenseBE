@@ -8,6 +8,7 @@ using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using System.Linq.Expressions;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -34,18 +35,33 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        var manager = new AppUser
-        {
-            Id = ManagerA, Role = UserRole.FarmManager, Username = "fm-a", IsActive = true
-        };
-        var staff = new AppUser
-        {
-            Id = StaffA, Role = UserRole.FarmStaff, Username = "fs-a", IsActive = true
-        };
-        var admin = new AppUser
-        {
-            Id = AdminA, Role = UserRole.FarmAdministrator, Username = "fa-a", IsActive = true
-        };
+
+    var manager = new AppUser
+    {
+        Id = ManagerA,
+        Role = UserRole.FarmManager,
+        Username = "fm-a",
+        IsActive = true,
+        OwningFarmAdministratorId = AdminA
+    };
+
+    var staff = new AppUser
+    {
+        Id = StaffA,
+        Role = UserRole.FarmStaff,
+        Username = "fs-a",
+        IsActive = true,
+        OwningFarmAdministratorId = AdminA
+    };
+
+    var admin = new AppUser
+    {
+        Id = AdminA,
+        Role = UserRole.FarmAdministrator,
+        Username = "fa-a",
+        IsActive = true
+    };
+
         var users = new Dictionary<Guid, AppUser>
         {
             [ManagerA] = manager, [StaffA] = staff, [AdminA] = admin
@@ -69,22 +85,97 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         var userRepo = new Mock<IRepository<AppUser>>();
         userRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) => users.GetValueOrDefault(id));
-        var managers = new Mock<IRepository<FarmManagerAssignment>>();
-        managers.Setup(r => r.FindAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FarmManagerAssignment { ManagerUserId = ManagerA, FarmingAreaId = AreaA }
-            });
-        var staffAssignments = new Mock<IRepository<FarmStaffAssignment>>();
-        staffAssignments.Setup(r => r.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment
-            {
-                StaffUserId = StaffA, ManagerUserId = ManagerA, FarmingAreaId = AreaA
-            });
+
+var managerAssignmentRows =
+    new List<FarmManagerAssignment>
+    {
+        new()
+        {
+            Id = Guid.NewGuid(),
+            ManagerUserId = ManagerA,
+            FarmingAreaId = AreaA,
+            AssignedByUserId = AdminA
+        }
+    };
+
+    var managers =
+        new Mock<IRepository<FarmManagerAssignment>>();
+
+    managers.Setup(r => r.FindAsync(
+            It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            Expression<Func<FarmManagerAssignment, bool>> predicate,
+            CancellationToken _) =>
+            managerAssignmentRows
+                .Where(predicate.Compile())
+                .ToList());
+
+    managers.Setup(r => r.AnyAsync(
+            It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            Expression<Func<FarmManagerAssignment, bool>> predicate,
+            CancellationToken _) =>
+            managerAssignmentRows.Any(predicate.Compile()));
+
+    managers.Setup(r => r.FirstOrDefaultAsync(
+            It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            Expression<Func<FarmManagerAssignment, bool>> predicate,
+            CancellationToken _) =>
+            managerAssignmentRows.FirstOrDefault(predicate.Compile()));
+
+    managers.Setup(r => r.Query())
+        .Returns(() => managerAssignmentRows.AsQueryable());
+
+
+var staffAssignmentRows =
+    new List<FarmStaffAssignment>
+    {
+        new()
+        {
+            Id = Guid.NewGuid(),
+            StaffUserId = StaffA,
+            ManagerUserId = ManagerA,
+            FarmingAreaId = AreaA,
+            AssignedByUserId = AdminA
+        }
+    };
+
+    var staffAssignments =
+        new Mock<IRepository<FarmStaffAssignment>>();
+
+    staffAssignments.Setup(r => r.FindAsync(
+            It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            Expression<Func<FarmStaffAssignment, bool>> predicate,
+            CancellationToken _) =>
+            staffAssignmentRows
+                .Where(predicate.Compile())
+                .ToList());
+
+    staffAssignments.Setup(r => r.FirstOrDefaultAsync(
+            It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            Expression<Func<FarmStaffAssignment, bool>> predicate,
+            CancellationToken _) =>
+            staffAssignmentRows.FirstOrDefault(predicate.Compile()));
+
+    staffAssignments.Setup(r => r.AnyAsync(
+            It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            Expression<Func<FarmStaffAssignment, bool>> predicate,
+            CancellationToken _) =>
+            staffAssignmentRows.Any(predicate.Compile()));
+
+    staffAssignments.Setup(r => r.Query())
+        .Returns(() => staffAssignmentRows.AsQueryable());
+
 
         var transactionRepo = Repo(_transactions, item => item.Id);
         transactionRepo.Setup(r => r.AddAsync(

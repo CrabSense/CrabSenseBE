@@ -416,8 +416,12 @@ public class BoxDetailService : IBoxDetailService
             var candidates = new List<CrabLot>();
             foreach (var candidate in areaLots)
             {
-                if (!CrabLotRegistrationGuard.IsOpen(candidate))
+                if (!CrabLotRegistrationGuard
+                        .IsRegistrationCandidate(candidate))
+                {
                     continue;
+                }
+
                 if (await CrabLotRegistrationGuard.RemainingCapacityAsync(
                         _uow, candidate, ct) > 0)
                 {
@@ -439,8 +443,12 @@ public class BoxDetailService : IBoxDetailService
             lot = candidates[0];
             crabLotId = lot.Id;
         }
-        _ = await CrabLotRegistrationGuard.EnsureCanRegisterAsync(
-            _uow, crabLotId, adding: 1, ct);
+        var registrationLot =
+        await CrabLotRegistrationGuard.EnsureCanRegisterAsync(
+            _uow,
+            crabLotId,
+            adding: 1,
+            ct);
         _ = await CrabLotRegistrationGuard.EnsureLotAllowsBoxAsync(
             _uow, crabLotId, boxId, ct);
 
@@ -522,6 +530,10 @@ public class BoxDetailService : IBoxDetailService
                 Details = $"Thêm cua {crab.Code} vào hộp {box.Code}"
             }, ct);
         }
+
+        CrabLotRegistrationGuard.MarkRegistrationMutation(
+            _uow,
+            registrationLot);
 
         await _uow.SaveChangesAsync(ct);
 

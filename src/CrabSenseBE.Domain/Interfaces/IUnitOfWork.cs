@@ -14,6 +14,16 @@ public interface IUnitOfWork : IDisposable
     IRepository<CrabLot> CrabLots { get; }
     IRepository<CrabLotArea> CrabLotAreas { get; }
     IRepository<CrabLotAreaReviewItem> CrabLotAreaReviewItems { get; }
+
+    /// <summary>
+    /// Repository for inbound crab lot inspection assignments.
+    /// </summary>
+    IRepository<CrabLotInspectionAssignment> CrabLotInspectionAssignments { get; }
+
+    /// <summary>
+    /// Repository for inbound crab lot inspection reports.
+    /// </summary>
+    IRepository<CrabLotInspectionReport> CrabLotInspectionReports { get; }
     IRepository<CrabMortalityRecord> CrabMortalityRecords { get; }
     IRepository<OperationLog> OperationLogs { get; }
     IRepository<CrabBoxAllocation> CrabBoxAllocations { get; }
@@ -95,6 +105,36 @@ public interface IUnitOfWork : IDisposable
     IRepository<BoxInspectionAssignment> BoxInspectionAssignments { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);
     void AbandonChanges();
+
+
+/// <summary>
+/// Executes a complete operation inside a serializable transaction.
+///
+/// The operation is responsible for explicitly persisting
+/// its changes through SaveChangesAsync.
+///
+/// Any SaveChanges failure marks the operation as rollback-only.
+/// Catching a persistence exception, clearing tracked entities,
+/// or attempting another save cannot restore commit eligibility.
+///
+/// Nested and ambient transactions are not supported.
+/// The operation must not directly commit, roll back, dispose,
+/// or otherwise replace the transaction owned by this method.
+///
+/// All persistence work must be awaited before the operation
+/// returns. Concurrent use of the same unit of work or database
+/// context is not supported.
+///
+/// The transaction is committed only after successful operation
+/// completion, persistence validation, and cancellation checks.
+///
+/// Failed operations must be rolled back. Automatic retries
+/// are not performed by this method.
+/// </summary>
+Task<TResult> ExecuteSerializableAsync<TResult>(
+    Func<CancellationToken, Task<TResult>> operation,
+    CancellationToken ct = default);
+
 
     /// <summary>Lấy các ID khu được gán cho từng Farm Administrator trong danh sách đầu vào.</summary>
     Task<IReadOnlyDictionary<Guid, IReadOnlyCollection<Guid>>> GetFarmAdministratorAreaAssignmentsAsync(

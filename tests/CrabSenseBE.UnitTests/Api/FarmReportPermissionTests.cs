@@ -6,6 +6,8 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -33,6 +35,8 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         var manager = new AppUser { Id = ManagerA, Role = UserRole.FarmManager, IsActive = true, Username = "fm-a" };
         var staff = new AppUser { Id = StaffA, Role = UserRole.FarmStaff, IsActive = true, Username = "fs-a" };
         var system = new AppUser { Id = SystemId, Role = UserRole.SystemAdministrator, IsActive = true, Username = "sa" };
+        manager.OwningFarmAdministratorId = AdminA;
+        staff.OwningFarmAdministratorId = AdminA;
         var users = new Dictionary<Guid, AppUser>
         {
             [AdminA] = admin, [ManagerA] = manager, [StaffA] = staff, [SystemId] = system
@@ -92,30 +96,31 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         };
         var settings = new List<FarmSettings>();
 
-        var areaRepo = new Mock<IRepository<FarmingArea>>();
-        areaRepo.Setup(r => r.Query()).Returns(() => new[] { areaA, areaB }.AsQueryable());
-        var userRepo = new Mock<IRepository<AppUser>>();
-        userRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid id, CancellationToken _) => users.GetValueOrDefault(id));
-        var managers = new Mock<IRepository<FarmManagerAssignment>>();
-        managers.Setup(r => r.FindAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FarmManagerAssignment { ManagerUserId = ManagerA, FarmingAreaId = AreaA }
-            });
-        var staffRepo = new Mock<IRepository<FarmStaffAssignment>>();
-        staffRepo.Setup(r => r.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment { StaffUserId = StaffA, ManagerUserId = ManagerA, FarmingAreaId = AreaA });
 
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(u => u.Users).Returns(userRepo.Object);
-        uow.Setup(u => u.FarmingAreas).Returns(areaRepo.Object);
-        uow.Setup(u => u.FarmManagerAssignments).Returns(managers.Object);
-        uow.Setup(u => u.FarmStaffAssignments).Returns(staffRepo.Object);
+
+        uow.SetupAuthorizationGraph(
+            users: users.Values,
+            areas: new[] { areaA, areaB },
+            managers: new[]
+            {
+                CreateManagerAssignment(
+                    ManagerA,
+                    AreaA,
+                    AdminA)
+            },
+            staff: new[]
+            {
+                new FarmStaffAssignment
+                {
+                    Id = Guid.NewGuid(),
+                    StaffUserId = StaffA,
+                    ManagerUserId = ManagerA,
+                    FarmingAreaId = AreaA,
+                    AssignedByUserId = AdminA
+                }
+            });
+
         uow.Setup(u => u.FarmingRows).Returns(ListRepo(rows, queryable: true));
         uow.Setup(u => u.Boxes).Returns(ListRepo(boxes, queryable: true));
         uow.Setup(u => u.CrabLots).Returns(ListRepo(lots));

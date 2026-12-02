@@ -58,16 +58,54 @@ public sealed class DeploymentSafetyTests
             .Should().BeLessThan(workflow.IndexOf("Upload package to VPS", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void DevBootstrap_RemainsDevelopmentOnly()
-    {
-        var root = RepositoryRoot();
-        var program = File.ReadAllText(
-            Path.Combine(root, "src", "CrabSenseBE.Api", "Program.cs"));
 
-        program.Should().Contain("if (app.Environment.IsDevelopment())");
-        program.Should().Contain("DevDbBootstrap.InitializeAsync(app)");
-    }
+[Fact]
+public void DevBootstrap_RemainsDevelopmentOnly()
+{
+    var root = RepositoryRoot();
+
+    var program = File.ReadAllText(
+        Path.Combine(
+            root,
+            "src",
+            "CrabSenseBE.Api",
+            "Program.cs"));
+
+    var bootstrap = File.ReadAllText(
+        Path.Combine(
+            root,
+            "src",
+            "CrabSenseBE.Api",
+            "DevDbBootstrap.cs"));
+
+    var normalizedProgram =
+        System.Text.RegularExpressions.Regex.Replace(
+            program,
+            @"\s+",
+            string.Empty);
+
+    normalizedProgram.Should().Contain(
+        "if(app.Environment.IsDevelopment()"
+        + "&&app.Configuration.GetValue("
+        + "\"Database:Bootstrap:Enabled\",false))"
+        + "{awaitDevDbBootstrap.InitializeAsync(app);}");
+
+    var normalizedBootstrap =
+        System.Text.RegularExpressions.Regex.Replace(
+            bootstrap,
+            @"\s+",
+            string.Empty);
+
+    normalizedBootstrap.Should().Contain(
+        "if(!app.Environment.IsDevelopment())"
+        + "{thrownewInvalidOperationException(");
+
+    normalizedBootstrap.Should().Contain(
+        "if(!app.Configuration.GetValue("
+        + "\"Database:Bootstrap:Enabled\",false))"
+        + "{return;}");
+}
+
 
     private static string RepositoryRoot()
     {

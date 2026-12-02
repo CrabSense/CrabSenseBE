@@ -11,6 +11,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -40,6 +42,8 @@ public sealed class AlertThresholdPermissionTests : IAsyncLifetime
         var manager = new AppUser { Id = ManagerA, Role = UserRole.FarmManager, IsActive = true, Username = "fm-a" };
         var staff = new AppUser { Id = StaffA, Role = UserRole.FarmStaff, IsActive = true, Username = "fs-a" };
         var system = new AppUser { Id = SystemId, Role = UserRole.SystemAdministrator, IsActive = true, Username = "sa" };
+        manager.OwningFarmAdministratorId = AdminA;
+        staff.OwningFarmAdministratorId = AdminA;
         var areaA = new FarmingArea
         {
             Id = AreaA, Code = "AREA-A01", Name = "Khu A", IsActive = true, Status = FarmStatus.Active,
@@ -91,28 +95,6 @@ public sealed class AlertThresholdPermissionTests : IAsyncLifetime
             }
         };
 
-        var areaRepo = new Mock<IRepository<FarmingArea>>();
-        areaRepo.Setup(r => r.Query()).Returns(() => areas.AsQueryable());
-        areaRepo.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<FarmingArea, bool>>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(areas);
-
-        var userRepo = new Mock<IRepository<AppUser>>();
-        userRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid id, CancellationToken _) => users.GetValueOrDefault(id));
-
-        var managers = new Mock<IRepository<FarmManagerAssignment>>();
-        managers.Setup(r => r.FindAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FarmManagerAssignment { ManagerUserId = ManagerA, FarmingAreaId = AreaA }
-            });
-        var staffRepo = new Mock<IRepository<FarmStaffAssignment>>();
-        staffRepo.Setup(r => r.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment { StaffUserId = StaffA, ManagerUserId = ManagerA, FarmingAreaId = AreaA });
 
         var thresholdRepo = new Mock<IRepository<AlertThreshold>>();
         thresholdRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => thresholds.ToList());
@@ -148,11 +130,31 @@ public sealed class AlertThresholdPermissionTests : IAsyncLifetime
         waterRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) => water.FirstOrDefault(item => item.Id == id));
 
+
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(u => u.FarmingAreas).Returns(areaRepo.Object);
-        uow.Setup(u => u.Users).Returns(userRepo.Object);
-        uow.Setup(u => u.FarmManagerAssignments).Returns(managers.Object);
-        uow.Setup(u => u.FarmStaffAssignments).Returns(staffRepo.Object);
+
+        uow.SetupAuthorizationGraph(
+            users: users.Values,
+            areas: areas,
+            managers: new[]
+            {
+                CreateManagerAssignment(
+                    ManagerA,
+                    AreaA,
+                    AdminA)
+            },
+            staff: new[]
+            {
+                new FarmStaffAssignment
+                {
+                    Id = Guid.NewGuid(),
+                    StaffUserId = StaffA,
+                    ManagerUserId = ManagerA,
+                    FarmingAreaId = AreaA,
+                    AssignedByUserId = AdminA
+                }
+            });
+
         uow.Setup(u => u.AlertThresholds).Returns(thresholdRepo.Object);
         uow.Setup(u => u.Alerts).Returns(alertRepo.Object);
         uow.Setup(u => u.Sensors).Returns(sensorRepo.Object);

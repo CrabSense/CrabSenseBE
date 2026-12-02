@@ -569,6 +569,7 @@ public class RailDeviceFlowTests
             var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt-" + mark);
             area.Administrators.Add(farmAdmin);
             var manager = Person(UserRole.FarmManager, "qlt-" + mark);
+            manager.OwningFarmAdministratorId = farmAdmin.Id;
             var boxRows = Enumerable.Range(0, boxes)
                 .Select(i => new Box { FarmingRowId = row.Id, Code = mark + "-" + i }).ToList();
             db.AddRange(area, row, device, admin, farmAdmin, manager);

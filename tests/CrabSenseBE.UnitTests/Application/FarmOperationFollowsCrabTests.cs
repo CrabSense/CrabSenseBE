@@ -8,6 +8,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -127,40 +128,56 @@ public class FarmOperationFollowsCrabTests
         uow.VerifyNoOtherCalls();
     }
 
-    private static Mock<ICurrentUserService> ConfigureScope(
-        Mock<IUnitOfWork> uow,
-        Guid boxId)
-    {
-        var userId = Guid.NewGuid();
-        var areaId = Guid.NewGuid();
-        var rowId = Guid.NewGuid();
-        var current = new Mock<ICurrentUserService>();
-        current.SetupGet(service => service.IsAuthenticated).Returns(true);
-        current.SetupGet(service => service.UserId).Returns(userId);
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(repo => repo.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser
-            {
-                Id = userId, Username = "staff", Role = UserRole.FarmStaff, IsActive = true
-            });
-        var assignments = new Mock<IRepository<FarmStaffAssignment>>();
-        assignments.Setup(repo => repo.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment
-            {
-                StaffUserId = userId, FarmingAreaId = areaId
-            });
-        var boxes = new Mock<IRepository<Box>>();
-        boxes.Setup(repo => repo.GetByIdAsync(boxId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Box { Id = boxId, FarmingRowId = rowId, Code = "BOX" });
-        var rows = new Mock<IRepository<FarmingRow>>();
-        rows.Setup(repo => repo.GetByIdAsync(rowId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "ROW" });
-        uow.Setup(unit => unit.Users).Returns(users.Object);
-        uow.Setup(unit => unit.FarmStaffAssignments).Returns(assignments.Object);
-        uow.Setup(unit => unit.Boxes).Returns(boxes.Object);
-        uow.Setup(unit => unit.FarmingRows).Returns(rows.Object);
-        return current;
-    }
+
+private static Mock<ICurrentUserService> ConfigureScope(
+    Mock<IUnitOfWork> uow,
+    Guid boxId)
+{
+    var userId = Guid.NewGuid();
+    var areaId = Guid.NewGuid();
+    var rowId = Guid.NewGuid();
+
+    var current = new Mock<ICurrentUserService>();
+
+    current.SetupGet(service => service.IsAuthenticated)
+        .Returns(true);
+
+    current.SetupGet(service => service.UserId)
+        .Returns(userId);
+
+    uow.SetupSingleAreaStaff(userId, areaId);
+
+    var boxes = new Mock<IRepository<Box>>();
+
+    boxes.Setup(repo => repo.GetByIdAsync(
+            boxId,
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(new Box
+        {
+            Id = boxId,
+            FarmingRowId = rowId,
+            Code = "BOX"
+        });
+
+    var rows = new Mock<IRepository<FarmingRow>>();
+
+    rows.Setup(repo => repo.GetByIdAsync(
+            rowId,
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(new FarmingRow
+        {
+            Id = rowId,
+            FarmingAreaId = areaId,
+            Code = "ROW"
+        });
+
+    uow.Setup(unit => unit.Boxes)
+        .Returns(boxes.Object);
+
+    uow.Setup(unit => unit.FarmingRows)
+        .Returns(rows.Object);
+
+    return current;
+}
+
 }

@@ -6,6 +6,10 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using CrabSenseBE.UnitTests;
+using CrabSenseBE.Application.DTOs.Farm;
+using CrabSenseBE.Application.Common;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -38,6 +42,8 @@ public sealed class PermissionSuiteTests : IAsyncLifetime
         var admin = new AppUser { Id = AdminA, Role = UserRole.FarmAdministrator, IsActive = true, Username = "fa-a" };
         var manager = new AppUser { Id = ManagerA, Role = UserRole.FarmManager, IsActive = true, Username = "fm-a" };
         var staff = new AppUser { Id = StaffA, Role = UserRole.FarmStaff, IsActive = true, Username = "fs-a" };
+        manager.OwningFarmAdministratorId = AdminA;
+        staff.OwningFarmAdministratorId = AdminA;
         var users = new Dictionary<Guid, AppUser>
         {
             [AdminA] = admin, [ManagerA] = manager, [StaffA] = staff
@@ -68,26 +74,6 @@ public sealed class PermissionSuiteTests : IAsyncLifetime
         };
         thresholds.Add(_thresholdB);
         var settings = new List<FarmSettings>();
-
-        var areaRepo = Repo(areas, area => area.Id);
-        areaRepo.Setup(r => r.Query()).Returns(() => areas.AsQueryable());
-        var userRepo = new Mock<IRepository<AppUser>>();
-        userRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid id, CancellationToken _) => users.GetValueOrDefault(id));
-        var managers = new Mock<IRepository<FarmManagerAssignment>>();
-        managers.Setup(r => r.FindAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmManagerAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new FarmManagerAssignment { ManagerUserId = ManagerA, FarmingAreaId = AreaA }
-            });
-        var staffRepo = new Mock<IRepository<FarmStaffAssignment>>();
-        staffRepo.Setup(r => r.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment { StaffUserId = StaffA, ManagerUserId = ManagerA, FarmingAreaId = AreaA });
-
         var thresholdRepo = Repo(thresholds, item => item.Id);
         thresholdRepo.Setup(r => r.AddAsync(It.IsAny<AlertThreshold>(), It.IsAny<CancellationToken>()))
             .Callback<AlertThreshold, CancellationToken>((item, _) => thresholds.Add(item))
@@ -112,11 +98,34 @@ public sealed class PermissionSuiteTests : IAsyncLifetime
         histories.Setup(r => r.AddAsync(It.IsAny<BoxStatusHistory>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
+
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(u => u.Users).Returns(userRepo.Object);
-        uow.Setup(u => u.FarmingAreas).Returns(areaRepo.Object);
-        uow.Setup(u => u.FarmManagerAssignments).Returns(managers.Object);
-        uow.Setup(u => u.FarmStaffAssignments).Returns(staffRepo.Object);
+
+        uow.SetupSerializableExecution<ApiResponse<FarmingAreaDto>>();
+        uow.SetupSerializableExecution<ApiResponse>();
+
+        uow.SetupAuthorizationGraph(
+            users: users.Values,
+            areas: areas,
+            managers: new[]
+            {
+                CreateManagerAssignment(
+                    ManagerA,
+                    AreaA,
+                    AdminA)
+            },
+            staff: new[]
+            {
+                new FarmStaffAssignment
+                {
+                    Id = Guid.NewGuid(),
+                    StaffUserId = StaffA,
+                    ManagerUserId = ManagerA,
+                    FarmingAreaId = AreaA,
+                    AssignedByUserId = AdminA
+                }
+            });
+
         uow.Setup(u => u.FarmingRows).Returns(Repo(rows, row => row.Id).Object);
         uow.Setup(u => u.Boxes).Returns(Repo(boxes, box => box.Id).Object);
         uow.Setup(u => u.Crabs).Returns(Repo(Array.Empty<Crab>(), crab => crab.Id).Object);

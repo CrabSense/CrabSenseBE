@@ -91,6 +91,7 @@ public class FarmOwnerKioskRightsTests
             var owner = Person(UserRole.FarmAdministrator, "qtvt");
             var other = Person(UserRole.FarmAdministrator, "qtvt2");
             var manager = Person(UserRole.FarmManager, "qlt");
+            manager.OwningFarmAdministratorId = owner.Id;
             area.Administrators.Add(owner);
             foreign.Administrators.Add(other);
             db.AddRange(area, foreign, platform, owner, other, manager);

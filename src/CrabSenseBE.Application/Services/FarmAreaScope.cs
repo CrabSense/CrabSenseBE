@@ -13,6 +13,9 @@ namespace CrabSenseBE.Application.Services;
 /// </summary>
 public sealed class FarmAreaScope
 {
+    private const string UnscopedExecutionSwitch =
+    "CrabSense.Authorization.AllowUnscopedTestExecution";
+
     private readonly IUnitOfWork _uow;
     private readonly ICurrentUserService? _currentUser;
 
@@ -20,6 +23,27 @@ public sealed class FarmAreaScope
     {
         _uow = uow;
         _currentUser = currentUser;
+    }
+
+    /// <summary>
+    /// Allows legacy unscoped execution only when
+    /// explicitly enabled by the unit test host.
+    ///
+    /// Missing authentication context is denied by default.
+    /// </summary>
+    private static void EnsureUnscopedExecutionAllowed()
+    {
+        var allowed = AppContext.TryGetSwitch(
+            UnscopedExecutionSwitch,
+            out var enabled)
+            && enabled;
+
+        if (!allowed)
+        {
+            throw AppException.Unauthorized(
+                "An authenticated user context is required "
+                + "for farming area operations.");
+        }
     }
 
     /// <summary>
@@ -44,17 +68,29 @@ public sealed class FarmAreaScope
         await EnsureAsync(areaId, manage: false, ct);
     }
 
-    /// <summary>
-    /// null = unit test chủ động không truyền ICurrentUserService.
-    /// Có khu trên query thì chỉ khu đó, sau khi kiểm tra phân công.
-    /// Không truyền khu thì toàn bộ khu được phân công.
-    /// </summary>
-    public async Task<HashSet<Guid>?> SelectionAsync(Guid? requestedAreaId, CancellationToken ct)
+    public async Task<HashSet<Guid>?> SelectionAsync(
+        Guid? requestedAreaId,
+        CancellationToken ct)
     {
-        if (requestedAreaId is Guid areaId && areaId != Guid.Empty)
+        ct.ThrowIfCancellationRequested();
+
+        if (requestedAreaId is Guid areaId)
         {
-            await EnsureAsync(areaId, manage: false, ct);
-            return new HashSet<Guid> { areaId };
+            if (areaId == Guid.Empty)
+            {
+                throw AppException.BadRequest(
+                    "A valid farming area identifier is required.");
+            }
+
+            await EnsureAsync(
+                areaId,
+                manage: false,
+                ct);
+
+            return new HashSet<Guid>
+            {
+                areaId
+            };
         }
 
         return await AreaIdsAsync(ct);
@@ -74,29 +110,83 @@ public sealed class FarmAreaScope
             throw AppException.Forbidden("Chỉ Farm Administrator được phân công khu này mới được sửa cấu trúc.");
     }
 
+    /// <summary>
+    /// Requires authorization for every farming area
+    /// associated with a multi-area business operation.
+    /// </summary>
     public async Task EnsureAllAssignedAsync(
         IEnumerable<Guid> areaIds,
         CancellationToken ct)
     {
-        var required = areaIds.Where(id => id != Guid.Empty).Distinct().ToArray();
-        var allowed = await AreaIdsAsync(ct);
-        if (allowed is null) return;
-        if (required.Length == 0 || required.Any(id => !allowed.Contains(id)))
+        ct.ThrowIfCancellationRequested();
+
+        if (areaIds is null)
+        {
+            throw AppException.BadRequest(
+                "Farming area identifiers are required.");
+        }
+
+        var requiredAreaIds = areaIds
+            .Distinct()
+            .ToArray();
+
+        if (requiredAreaIds.Length == 0
+            || requiredAreaIds.Any(id => id == Guid.Empty))
         {
             throw AppException.Forbidden(
-                "Bạn phải được phân công tất cả khu của Crab Lot để quản lý toàn lô.");
+                "The operation requires valid farming area assignments.");
+        }
+
+        var allowedAreaIds = await AreaIdsAsync(ct);
+
+        // Preserve the existing explicitly unscoped test path.
+        if (allowedAreaIds is null)
+        {
+            return;
+        }
+
+        if (requiredAreaIds.Any(
+                id => !allowedAreaIds.Contains(id)))
+        {
+            throw AppException.Forbidden(
+                "You must be assigned to every farming area "
+                + "associated with this operation.");
         }
     }
 
-    public async Task<AppUser?> CurrentUserAsync(CancellationToken ct)
+    public async Task<AppUser?> CurrentUserAsync(
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
         if (_currentUser is null)
+        {
+            EnsureUnscopedExecutionAllowed();
+
+            // Legacy unscoped execution is available
+            // only through explicit test configuration.
             return null;
-        if (!_currentUser.IsAuthenticated)
-            throw AppException.Unauthorized("Người dùng chưa được xác thực.");
-        var user = await _uow.Users.GetByIdAsync(_currentUser.UserId, ct)
-            ?? throw AppException.Unauthorized("Không xác định được người dùng.");
-        if (!user.IsActive) throw AppException.Unauthorized("Tài khoản đã bị vô hiệu hóa.");
+        }
+
+        if (!_currentUser.IsAuthenticated
+            || _currentUser.UserId == Guid.Empty)
+        {
+            throw AppException.Unauthorized(
+                "Authentication is required.");
+        }
+
+        var user = await _uow.Users.GetByIdAsync(
+            _currentUser.UserId,
+            ct);
+
+        if (user is null
+            || user.Id != _currentUser.UserId
+            || !user.IsActive)
+        {
+            throw AppException.Unauthorized(
+                "The current account is invalid or inactive.");
+        }
+
         return user;
     }
 
@@ -107,58 +197,302 @@ public sealed class FarmAreaScope
         return row.FarmingAreaId;
     }
 
-    public async Task EnsureBoxAsync(Guid boxId, bool manage, CancellationToken ct)
+    public async Task EnsureBoxAsync(
+        Guid boxId,
+        bool manage,
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
         if (_currentUser is null)
+        {
+            EnsureUnscopedExecutionAllowed();
             return;
+        }
+
         _ = await CurrentUserAsync(ct);
-        var box = await _uow.Boxes.GetByIdAsync(boxId, ct)
+
+        var box = await _uow.Boxes.GetByIdAsync(
+            boxId,
+            ct)
             ?? throw AppException.NotFound("Box");
-        await EnsureAsync(await AreaIdOfBoxAsync(box, ct), manage, ct);
+
+        var farmingAreaId =
+            await AreaIdOfBoxAsync(box, ct);
+
+        await EnsureAsync(
+            farmingAreaId,
+            manage,
+            ct);
     }
 
-    public async Task EnsureRowAsync(Guid rowId, bool manage, CancellationToken ct)
+    public async Task EnsureRowAsync(
+        Guid rowId,
+        bool manage,
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
         if (_currentUser is null)
+        {
+            EnsureUnscopedExecutionAllowed();
             return;
+        }
+
         _ = await CurrentUserAsync(ct);
-        var row = await _uow.FarmingRows.GetByIdAsync(rowId, ct)
+
+        var row = await _uow.FarmingRows.GetByIdAsync(
+            rowId,
+            ct)
             ?? throw AppException.NotFound("FarmingRow");
-        await EnsureAsync(row.FarmingAreaId, manage, ct);
+
+        await EnsureAsync(
+            row.FarmingAreaId,
+            manage,
+            ct);
     }
 
-    private async Task<HashSet<Guid>> AssignedAreaIdsAsync(AppUser user, CancellationToken ct)
+    /// <summary>
+    /// Resolves the operational area scope of an active
+    /// Farm Manager with valid explicit ownership.
+    ///
+    /// All assigned farming areas must belong exclusively
+    /// to the same active Farm Administrator.
+    /// Invalid ownership or assignments grant no access.
+    /// </summary>
+    private async Task<HashSet<Guid>> ResolveManagerAreaIdsAsync(
+        AppUser manager,
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+
+        if (manager.Id == Guid.Empty
+            || manager.Role != UserRole.FarmManager
+            || !manager.IsActive)
+        {
+            return new HashSet<Guid>();
+        }
+
+        if (manager.OwningFarmAdministratorId is not Guid ownerId
+            || ownerId == Guid.Empty)
+        {
+            return new HashSet<Guid>();
+        }
+
+        var assignments =
+            (await _uow.FarmManagerAssignments.FindAsync(
+                assignment =>
+                    assignment.ManagerUserId == manager.Id,
+                ct))
+            .ToList();
+
+        if (assignments.Count == 0)
+        {
+            return new HashSet<Guid>();
+        }
+
+        // Reject invalid assignments instead of silently
+        // discarding them and granting partial access.
+        if (assignments.Any(assignment =>
+                assignment.FarmingAreaId == Guid.Empty))
+        {
+            return new HashSet<Guid>();
+        }
+
+        var assignedAreaIds = assignments
+            .Select(assignment => assignment.FarmingAreaId)
+            .ToHashSet();
+
+        // A Manager must not also have a Staff assignment.
+        if (await _uow.FarmStaffAssignments.AnyAsync(
+                assignment =>
+                    assignment.StaffUserId == manager.Id,
+                ct))
+        {
+            return new HashSet<Guid>();
+        }
+
+        var ownershipGuard = new FarmOwnershipGuard(_uow);
+
+        try
+        {
+            // This also validates that the owning
+            // Farm Administrator exists and is active.
+            await ownershipGuard.RequireOwnedAreasAsync(
+                ownerId,
+                assignedAreaIds,
+                ct);
+        }
+        catch (AppException ex)
+            when (ex.StatusCode is 400 or 403 or 404)
+        {
+            // Invalid ownership must not grant access.
+            return new HashSet<Guid>();
+        }
+
+        return assignedAreaIds;
+    }
+
+    /// <summary>
+    /// Resolves the operational area scope of an active
+    /// Farm Staff account.
+    ///
+    /// Staff must have exactly one valid assignment and
+    /// an active responsible Manager belonging to the
+    /// same Farm Administrator.
+    /// </summary>
+    private async Task<HashSet<Guid>> ResolveStaffAreaIdsAsync(
+        AppUser staff,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (staff.Id == Guid.Empty
+            || staff.Role != UserRole.FarmStaff
+            || !staff.IsActive)
+        {
+            return new HashSet<Guid>();
+        }
+
+        if (staff.OwningFarmAdministratorId is not Guid ownerId
+            || ownerId == Guid.Empty)
+        {
+            return new HashSet<Guid>();
+        }
+
+        var assignments =
+            (await _uow.FarmStaffAssignments.FindAsync(
+                assignment =>
+                    assignment.StaffUserId == staff.Id,
+                ct))
+            .ToList();
+
+        // A Staff account must have exactly one assignment.
+        if (assignments.Count != 1)
+        {
+            return new HashSet<Guid>();
+        }
+
+        var assignment = assignments[0];
+
+        if (assignment.FarmingAreaId == Guid.Empty
+            || assignment.ManagerUserId == Guid.Empty
+            || assignment.ManagerUserId == staff.Id)
+        {
+            return new HashSet<Guid>();
+        }
+
+        // Staff must not have Manager assignments.
+        if (await _uow.FarmManagerAssignments.AnyAsync(
+                item => item.ManagerUserId == staff.Id,
+                ct))
+        {
+            return new HashSet<Guid>();
+        }
+
+        // Staff must not act as another Staff member's Manager.
+        if (await _uow.FarmStaffAssignments.AnyAsync(
+                item => item.ManagerUserId == staff.Id,
+                ct))
+        {
+            return new HashSet<Guid>();
+        }
+
+        var manager = await _uow.Users.GetByIdAsync(
+            assignment.ManagerUserId,
+            ct);
+
+        if (manager is null
+            || manager.Role != UserRole.FarmManager
+            || !manager.IsActive
+            || manager.OwningFarmAdministratorId != ownerId)
+        {
+            return new HashSet<Guid>();
+        }
+
+        // Reuse Manager operational validation so that
+        // Staff cannot inherit invalid Manager coverage.
+        var managerAreaIds =
+            await ResolveManagerAreaIdsAsync(
+                manager,
+                ct);
+
+        if (!managerAreaIds.Contains(
+                assignment.FarmingAreaId))
+        {
+            return new HashSet<Guid>();
+        }
+
+        // Staff receive only their own assigned area,
+        // never the Manager's complete area scope.
+        return new HashSet<Guid>
+        {
+            assignment.FarmingAreaId
+        };
+    }
+
+    /// <summary>
+    /// Resolves farming area access from persisted ownership
+    /// and assignment relationships.
+    ///
+    /// Client-supplied area identifiers must never be treated
+    /// as proof of operational authorization.
+    /// </summary>
+    private async Task<HashSet<Guid>> AssignedAreaIdsAsync(
+        AppUser user,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (user.Id == Guid.Empty || !user.IsActive)
+        {
+            return new HashSet<Guid>();
+        }
+
         if (user.Role == UserRole.FarmAdministrator)
         {
             var source = _uow.FarmingAreas.Query();
-            if (source is null) return new HashSet<Guid>();
+
+            if (source is null)
+            {
+                return new HashSet<Guid>();
+            }
+
             var query = source
-                .Where(area => area.Administrators.Any(admin => admin.Id == user.Id))
+                .Where(area =>
+                    area.Id != Guid.Empty
+                    && area.Administrators.Count == 1
+                    && area.Administrators.Any(admin =>
+                        admin.Id == user.Id
+                        && admin.Role
+                            == UserRole.FarmAdministrator
+                        && admin.IsActive))
                 .Select(area => area.Id);
-            var ids = query.Provider is Microsoft.EntityFrameworkCore.Query.IAsyncQueryProvider
-                ? await query.ToListAsync(ct)
-                : query.ToList();
+
+            var ids = query.Provider is
+                Microsoft.EntityFrameworkCore.Query.IAsyncQueryProvider
+                    ? await query.ToListAsync(ct)
+                    : query.ToList();
+
             return ids.ToHashSet();
         }
 
         if (user.Role == UserRole.FarmManager)
         {
-            var assignments = await _uow.FarmManagerAssignments.FindAsync(
-                item => item.ManagerUserId == user.Id, ct);
-            return assignments
-                .Select(item => item.FarmingAreaId)
-                .Where(id => id != Guid.Empty)
-                .ToHashSet();
+            return await ResolveManagerAreaIdsAsync(
+                user,
+                ct);
         }
 
         if (user.Role == UserRole.FarmStaff)
         {
-            var assignment = await _uow.FarmStaffAssignments.FirstOrDefaultAsync(
-                item => item.StaffUserId == user.Id, ct);
-            return assignment is null ? new HashSet<Guid>() : new HashSet<Guid> { assignment.FarmingAreaId };
+            return await ResolveStaffAreaIdsAsync(
+                user,
+                ct);
         }
 
+        // Unknown or unsupported roles have no
+        // operational farming area scope.
         return new HashSet<Guid>();
     }
 }

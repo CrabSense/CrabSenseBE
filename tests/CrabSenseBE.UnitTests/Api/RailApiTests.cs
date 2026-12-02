@@ -608,7 +608,10 @@ public sealed class RailApiTests
         var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt-h");
         area.Administrators.Add(farmAdmin);
         var manager = Person(UserRole.FarmManager, "qlt-h");
+        manager.OwningFarmAdministratorId = farmAdmin.Id;
+
         var staff = Person(UserRole.FarmStaff, "nv-h");
+        staff.OwningFarmAdministratorId = farmAdmin.Id;
         var media = new MediaAsset { Category = "image", BoxId = box.Id, FileName = "rail.jpg", StorageKey = "rail.jpg" };
         db.AddRange(area, row, box, device, admin, farmAdmin, manager, staff, media);
         db.FarmManagerAssignments.Add(new FarmManagerAssignment
@@ -617,6 +620,15 @@ public sealed class RailApiTests
             FarmingAreaId = area.Id,
             AssignedByUserId = farmAdmin.Id
         });
+
+        db.FarmStaffAssignments.Add(new FarmStaffAssignment
+        {
+            StaffUserId = staff.Id,
+            ManagerUserId = manager.Id,
+            FarmingAreaId = area.Id,
+            AssignedByUserId = farmAdmin.Id
+        });
+
         await db.SaveChangesAsync();
 
         RailDesk Desk(Guid userId) => new(new UnitOfWork(db), new FixedUser(userId));

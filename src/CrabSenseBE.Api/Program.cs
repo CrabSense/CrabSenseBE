@@ -10,6 +10,19 @@ using CrabSenseBE.Domain.Interfaces;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);
+// Unscoped execution is reserved for legacy
+// unit test compatibility and must never be enabled
+// in a production API process.
+if (builder.Environment.IsProduction()
+    && AppContext.TryGetSwitch(
+        "CrabSense.Authorization.AllowUnscopedTestExecution",
+        out var allowUnscopedExecution)
+    && allowUnscopedExecution)
+{
+    throw new InvalidOperationException(
+        "Unscoped authorization execution "
+        + "must not be enabled in production.");
+}
 LoadDotEnv(builder.Environment.ContentRootPath);
 LoadDotEnv(Directory.GetCurrentDirectory());
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
@@ -203,8 +216,14 @@ app.UseCors("AllowFrontend");
 app.UseRateLimiter();
 if (builder.Configuration.GetValue("Https:Redirect", false))
     app.UseHttpsRedirection();
+app.UseRouting();
+
 app.UseAuthentication();
+
+app.UseMiddleware<AuthorizationCoordinationMiddleware>();
+
 app.UseAuthorization();
+
 app.MapControllers();
 app.MapGet("/health/edge-control", (IConfiguration config) => Results.Ok(new
 {
@@ -224,10 +243,19 @@ app.MapHealthChecks("/health", new HealthCheckOptions
     Predicate = registration => registration.Tags.Contains("ready")
 });
 
-if (app.Environment.IsDevelopment())
+// Development bootstrap must be explicitly enabled.
+// Normal API startup must not automatically migrate,
+// repair or mutate database authorization data.
+if (app.Environment.IsDevelopment()
+    && app.Configuration.GetValue(
+        "Database:Bootstrap:Enabled",
+        false))
+{
     await DevDbBootstrap.InitializeAsync(app);
+}
 
 app.Run();
+
 
 static void LoadDotEnv(string startDir)
 {

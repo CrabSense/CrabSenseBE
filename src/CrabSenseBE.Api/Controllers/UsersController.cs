@@ -122,4 +122,48 @@ public class UsersController : ControllerBase
             throw AppException.Forbidden("Không xác định được role của người gọi.");
         return role;
     }
+
+    /// <summary>
+/// [UPDATE] Reassign a Farm Staff account to another
+/// farming area or responsible manager.
+/// </summary>
+/// <remarks>
+/// Only the owning Farm Administrator can perform
+/// this operation.
+///
+/// Existing tasks and historical records are preserved.
+/// A changed assignment revokes existing user sessions.
+/// An unchanged valid assignment is treated as a no-op.
+/// </remarks>
+[HttpPut("{id:guid}/staff-assignment")]
+[Authorize(Roles = AppRoles.FarmAdministrator)]
+[ProducesResponseType(
+    typeof(ApiResponse<UserDto>),
+    StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status400BadRequest)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
+[ProducesResponseType(StatusCodes.Status404NotFound)]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+public async Task<IActionResult> UpdateStaffAssignment(
+    Guid id,
+    [FromBody] UpdateStaffAssignmentRequest request,
+    CancellationToken ct)
+{
+    if (!_currentUser.IsAuthenticated
+        || _currentUser.UserId == Guid.Empty)
+    {
+        throw AppException.Unauthorized(
+            "Authentication is required.");
+    }
+
+    var result = await _users.UpdateStaffAssignmentAsync(
+        id,
+        request,
+        UserRole.FarmAdministrator,
+        _currentUser.UserId,
+        ct);
+
+    return Ok(result);
+}
 }

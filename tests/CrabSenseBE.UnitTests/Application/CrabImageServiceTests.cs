@@ -6,6 +6,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -36,20 +37,7 @@ public class CrabImageServiceTests
         var userId = Guid.NewGuid();
         _currentUser.SetupGet(service => service.IsAuthenticated).Returns(true);
         _currentUser.SetupGet(service => service.UserId).Returns(userId);
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(repo => repo.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser
-            {
-                Id = userId, Username = "staff", Role = UserRole.FarmStaff, IsActive = true
-            });
-        var assignments = new Mock<IRepository<FarmStaffAssignment>>();
-        assignments.Setup(repo => repo.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment
-            {
-                StaffUserId = userId, FarmingAreaId = _areaId
-            });
+
         var lotAreas = new Mock<IRepository<CrabLotArea>>();
         lotAreas.Setup(repo => repo.FindAsync(
                 It.IsAny<System.Linq.Expressions.Expression<Func<CrabLotArea, bool>>>(),
@@ -58,11 +46,10 @@ public class CrabImageServiceTests
             {
                 new CrabLotArea { CrabLotId = Guid.Empty, FarmingAreaId = _areaId }
             });
-        _uow.Setup(unit => unit.Users).Returns(users.Object);
-        _uow.Setup(unit => unit.FarmStaffAssignments).Returns(assignments.Object);
-        _uow.Setup(unit => unit.CrabLotAreas).Returns(lotAreas.Object);
-        _uow.Setup(unit => unit.FarmingAreas)
-            .Returns(new Mock<IRepository<FarmingArea>>().Object);
+        _uow.SetupSingleAreaStaff(userId, _areaId);
+
+        _uow.Setup(unit => unit.CrabLotAreas)
+            .Returns(lotAreas.Object);
     }
 
     private CrabImageService Create() =>
@@ -153,9 +140,24 @@ public class CrabImageServiceTests
         _uow.Setup(u => u.HarvestVouchers).Returns(vouchers.Object);
         _uow.Setup(u => u.HarvestLines).Returns(lines.Object);
 
+
+        var expectedFolder =
+            $"AREA-{_areaId:N}/ThuHoach/HAR-009";
+
         _storage.Setup(s => s.UploadAsync(
-                It.IsAny<Stream>(), "h.jpg", "image/jpeg", "ThuHoach/HAR-009", It.IsAny<CancellationToken>(), false))
-            .ReturnsAsync(new MediaUploadResult("k1", "https://v.jpg", "https://v.jpg", "https://v.jpg", 5));
+                It.IsAny<Stream>(),
+                "h.jpg",
+                "image/jpeg",
+                expectedFolder,
+                It.IsAny<CancellationToken>(),
+                false))
+            .ReturnsAsync(new MediaUploadResult(
+                "k1",
+                "https://v.jpg",
+                "https://v.jpg",
+                "https://v.jpg",
+                5));
+
 
         await using var stream = new MemoryStream(new byte[] { 0xFF, 0xD8, 0xFF });
         var result = await Create().UploadAsync(

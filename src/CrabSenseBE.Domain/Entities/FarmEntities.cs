@@ -175,17 +175,28 @@ public class CrabLot : BaseEntity
 
     /// <summary>Good | Average | Problem</summary>
     public string Condition { get; set; } = "Good";
-    /// <summary>Pending | Allocating | Completed | Cancelled. Trạng thái phân bổ cua, không phải ngày kết thúc lô.</summary>
-    public string Status { get; set; } = "Pending";
+    /// <summary>
+    /// WF-01 inbound and stocking workflow status.
+    /// Independent from farming lifecycle closure.
+    /// </summary>
+    public string Status { get; set; } = CrabLotStatuses.Pending;
     public int DeadOnArrival { get; set; }
     public string? Notes { get; set; }
     /// <summary>JSON array URL ảnh lô nhập (Google Drive).</summary>
     public string ImageUrlsJson { get; set; } = "[]";
 
-    /// <summary>Ngày bắt đầu thả cua. Tách khỏi ngày nhập và khỏi ngày kết thúc lô.</summary>
+    /// <summary>
+    /// UTC timestamp recorded when authorized stocking
+    /// actually begins.
+    /// Independent from ImportDate and ClosedAt.
+    /// </summary>
     public DateTime? StockedAt { get; set; }
 
-    /// <summary>Ngày kết thúc vòng đời lô. Không dùng UpdatedAt.</summary>
+    /// <summary>
+    /// Timestamp of farming lifecycle closure.
+    /// Closing a lot does not automatically complete
+    /// the inbound and stocking workflow.
+    /// </summary>
     public DateTime? ClosedAt { get; set; }
     public uint ConcurrencyVersion { get; set; }
 

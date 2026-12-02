@@ -47,4 +47,17 @@ public interface IUserAdminService
         UserRole callerRole,
         Guid callerId,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Updates the farming area and responsible Manager
+    /// of an existing FarmStaff account.
+    /// Only the owning Farm Administrator may perform this operation.
+    /// Employee ownership must remain unchanged.
+    /// </summary>
+    Task<ApiResponse<UserDto>> UpdateStaffAssignmentAsync(
+        Guid id,
+        UpdateStaffAssignmentRequest request,
+        UserRole callerRole,
+        Guid callerId,
+        CancellationToken ct = default);
 }
