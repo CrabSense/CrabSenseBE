@@ -476,7 +476,7 @@ private sealed record ConcurrentAssignmentOutcome(
             StringComparison.Ordinal))
     {
         throw new InvalidOperationException(
-            "Unsupported WF-06 database execution profile.");
+            "Unsupported WF-07 database execution profile.");
     }
 
     var clusterDirectory =
@@ -543,7 +543,7 @@ private sealed record ConcurrentAssignmentOutcome(
     Assert.False(
         string.IsNullOrWhiteSpace(
             connectionString),
-        "The isolated WF-06 connection is required.");
+        "The isolated WF-07 connection is required.");
 
     var builder =
         new NpgsqlConnectionStringBuilder(
@@ -572,7 +572,7 @@ private sealed record ConcurrentAssignmentOutcome(
     builder.CommandTimeout = 30;
 
     builder.ApplicationName =
-        "CrabSense.WF06.IntegrationTests";
+        "CrabSense.WF07.IntegrationTests";
 
     return builder.ConnectionString;
 }
