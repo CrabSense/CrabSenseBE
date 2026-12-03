@@ -517,3 +517,86 @@ The final registered quantity must be derived from persisted canonical registrat
 Stocking completion and crab lot closure must remain independent business operations.
 
 Existing STEP 07 behavior must not be weakened by subsequent implementation.
+
+
+## STEP 07H.4 — Canonical Registration Progress Compatibility
+
+### Objective
+
+Ensure that registration progress is calculated consistently across general crab lot responses, canonical stocking details, stocking task summaries, and lot closure snapshots.
+
+### Business Rules
+
+- Canonical registration targets are derived from the validated stocking assignment and its accepted Good inspection report.
+- Legacy registration targets retain the declared quantity minus declared dead-on-arrival quantity calculation.
+- Registered quantity includes all registered crabs, regardless of lifecycle status or current physical box assignment.
+- Remaining quantity represents registration progress rather than physical box availability.
+- Partial-scope callers must not receive unauthorized whole-lot registration quantities.
+- Inspected lots without a stocking assignment must not fall back to a legacy registration target.
+- Registration completion must not automatically change workflow status or close the crab lot.
+- Existing declared quantity fields and historical closure snapshots remain unchanged.
+
+### Implementation
+
+Added the shared `CrabLotRegistrationProgress` calculation component.
+
+Extended the following DTO contracts:
+
+| DTO                      | Added Properties                                                  |
+| ------------------------ | ----------------------------------------------------------------- |
+| CrabLotDto               | RegistrationTargetQuantity, RegisteredQuantity, RemainingQuantity |
+| CrabLotStockingDetailDto | RegisteredQuantity, RemainingQuantity                             |
+| CrabLotStockingTaskDto   | RegisteredQuantity, RemainingQuantity                             |
+
+General crab lot read operations now execute within the existing serializable transaction boundary.
+
+Canonical stocking read operations reuse their existing authorization and transaction infrastructure.
+
+Lot closure calculations now resolve the validated canonical stocking target instead of incorrectly relying on declared inbound quantities.
+
+Existing response fields, authorization boundaries, assignment concurrency versions, and workflow status semantics are preserved.
+
+### Test Infrastructure Compatibility
+
+Updated existing test fixtures to support:
+
+- Serializable execution for general crab lot list and detail responses.
+- Canonical inspection and stocking assignment repository access.
+- Predicate-based registered crab counting.
+- Existing API permission scenarios.
+
+No new executable tests were introduced.
+
+### Verification Results
+
+| Verification              | Result |
+| ------------------------- | ------ |
+| Release compilation       | PASS   |
+| Git diff check            | PASS   |
+| Scoped tests discovered   | 62     |
+| Passed                    | 60     |
+| Failed                    | 0      |
+| Expected PostgreSQL skips | 2      |
+| Test exit code            | 0      |
+| New migrations            | 0      |
+| New executable tests      | 0      |
+
+Test evidence:
+
+`WF01-STEP07H4-ScopedRegression-Final.trx`
+
+### Remaining Verification
+
+The two WF-06 PostgreSQL integration tests require the isolated PostgreSQL environment.
+
+PostgreSQL runtime verification, including offline sync transaction compatibility and registration progress consistency, remains part of STEP 07H.6.
+
+The additional per-lot and per-task read queries have not undergone performance benchmarking.
+
+No shared database deployment or main branch merge is authorized by this checkpoint.
+
+### Completion Status
+
+Implementation and scoped regression verification completed.
+
+Next phase: STEP 07H.5 — Latest Main Integration.

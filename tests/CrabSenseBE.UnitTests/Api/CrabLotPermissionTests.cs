@@ -152,21 +152,44 @@ private static readonly Guid LotC =
             .Callback<CrabLotArea, CancellationToken>((item, _) => _links.Add(item))
             .Returns(Task.CompletedTask);
 
-        var crabRepo = new Mock<IRepository<Crab>>();
-        crabRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => _crabs.ToList());
-        crabRepo.Setup(r => r.FindAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<Crab, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Crab, bool>> predicate, CancellationToken _) =>
-                _crabs.Where(predicate.Compile()).ToList());
+
+var crabRepo = new Mock<IRepository<Crab>>();
+
+crabRepo
+    .Setup(repo => repo.GetAllAsync(
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync(() => _crabs.ToList());
+
+crabRepo
+    .Setup(repo => repo.FindAsync(
+        It.IsAny<System.Linq.Expressions.Expression<Func<Crab, bool>>>(),
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync((
+        System.Linq.Expressions.Expression<Func<Crab, bool>> predicate,
+        CancellationToken _) =>
+            _crabs.Where(predicate.Compile()).ToList());
+
+// Count all registered crabs matching the requested predicate.
+crabRepo
+    .Setup(repo => repo.CountAsync(
+        It.IsAny<System.Linq.Expressions.Expression<Func<Crab, bool>>>(),
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync((
+        System.Linq.Expressions.Expression<Func<Crab, bool>> predicate,
+        CancellationToken _) =>
+            _crabs.Count(predicate.Compile()));
+
 
         var uow = new Mock<IUnitOfWork>();
 
-        uow.SetupSerializableExecution<
-            ApiResponse<CrabLotDto>>();
+uow.SetupSerializableExecution<
+    ApiResponse<CrabLotDto>>();
 
-        uow.SetupSerializableExecution<
-            ApiResponse>();
+uow.SetupSerializableExecution<
+    ApiResponse<IEnumerable<CrabLotDto>>>();
+
+uow.SetupSerializableExecution<
+    ApiResponse>();
 
         var inspectionAssignments =
             AuthorizationRepository(

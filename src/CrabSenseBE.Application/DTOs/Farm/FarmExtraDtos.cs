@@ -36,7 +36,11 @@ public record CrabLotDto(
     int? DeadCountAtClose = null,
     int? UnstockedCountAtClose = null,
     int? MissingCountAtClose = null,
-    string? WorkflowStatus = null);
+    string? WorkflowStatus = null,
+    int? RegistrationTargetQuantity = null,
+    int? RegisteredQuantity = null,
+    int? RemainingQuantity = null);
+
 
 public record NextCrabLotCodeDto(string Code);
 

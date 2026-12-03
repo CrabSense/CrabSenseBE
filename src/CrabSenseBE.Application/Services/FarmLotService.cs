@@ -23,28 +23,128 @@ public class FarmLotService : IFarmLotService
         _areas = new FarmAreaScope(uow, currentUser);
     }
 
-    public async Task<ApiResponse<IEnumerable<CrabLotDto>>> GetLotsAsync(CancellationToken ct = default)
+
+public Task<ApiResponse<IEnumerable<CrabLotDto>>> GetLotsAsync(
+    CancellationToken ct = default)
+{
+    return _uow.ExecuteSerializableAsync(
+        GetLotsCoreAsync,
+        ct);
+}
+
+private async Task<ApiResponse<IEnumerable<CrabLotDto>>>
+    GetLotsCoreAsync(
+        CancellationToken ct)
+{
+    var lots =
+        (await _uow.CrabLots.GetAllAsync(ct))
+        .ToList();
+
+    var links = await LoadLinksAsync(ct);
+
+    var scope = await _areas.AreaIdsAsync(ct);
+
+    if (scope is not null)
     {
-        var lots = (await _uow.CrabLots.GetAllAsync(ct)).ToList();
-        var links = await LoadLinksAsync(ct);
-        var scope = await _areas.AreaIdsAsync(ct);
-        if (scope is not null)
-            lots = lots.Where(lot => LinksOverlap(links, lot.Id, scope)).ToList();
-        var placed = await LoadPlacedCountsAsync(scope, ct);
-        return ApiResponse<IEnumerable<CrabLotDto>>.Ok(
-            lots.OrderByDescending(l => l.ImportDate)
-                .Select(l => MapLot(l, placed, links, scope)));
+        lots = lots
+            .Where(lot =>
+                LinksOverlap(
+                    links,
+                    lot.Id,
+                    scope))
+            .ToList();
     }
 
-    public async Task<ApiResponse<CrabLotDto>> GetLotByIdAsync(Guid id, CancellationToken ct = default)
+    var placed =
+        await LoadPlacedCountsAsync(
+            scope,
+            ct);
+
+    var result =
+        new List<CrabLotDto>(lots.Count);
+
+    foreach (var lot in lots
+        .OrderByDescending(l => l.ImportDate))
     {
-        var lot = await _uow.CrabLots.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("CrabLot");
-        var links = await LoadLinksAsync(ct);
-        var scope = await EnsureLotReadAsync(links, lot.Id, ct);
-        var placed = await LoadPlacedCountsAsync(scope, ct);
-        return ApiResponse<CrabLotDto>.Ok(MapLot(lot, placed, links, scope));
+        ct.ThrowIfCancellationRequested();
+
+        var response =
+            MapLot(
+                lot,
+                placed,
+                links,
+                scope);
+
+        response =
+            await PopulateRegistrationProgressAsync(
+                lot,
+                response,
+                links,
+                ct);
+
+        result.Add(response);
     }
+
+    return ApiResponse<IEnumerable<CrabLotDto>>
+        .Ok(result);
+}
+
+
+
+public Task<ApiResponse<CrabLotDto>> GetLotByIdAsync(
+    Guid id,
+    CancellationToken ct = default)
+{
+    return _uow.ExecuteSerializableAsync(
+        transactionCt =>
+            GetLotByIdCoreAsync(
+                id,
+                transactionCt),
+        ct);
+}
+
+private async Task<ApiResponse<CrabLotDto>>
+    GetLotByIdCoreAsync(
+        Guid id,
+        CancellationToken ct)
+{
+    var lot =
+        await _uow.CrabLots.GetByIdAsync(
+            id,
+            ct)
+        ?? throw AppException.NotFound("CrabLot");
+
+    var links =
+        await LoadLinksAsync(ct);
+
+    var scope =
+        await EnsureLotReadAsync(
+            links,
+            lot.Id,
+            ct);
+
+    var placed =
+        await LoadPlacedCountsAsync(
+            scope,
+            ct);
+
+    var response =
+        MapLot(
+            lot,
+            placed,
+            links,
+            scope);
+
+    response =
+        await PopulateRegistrationProgressAsync(
+            lot,
+            response,
+            links,
+            ct);
+
+    return ApiResponse<CrabLotDto>.Ok(response);
+}
+
 
     public async Task<ApiResponse<NextCrabLotCodeDto>> GetNextLotCodeAsync(
         DateTime? importDate = null, CancellationToken ct = default)
@@ -279,10 +379,23 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             [lot.Id] = areaIds
         };
 
-        var response = MapLot(
-            lot,
-            placed,
-            links);
+       var response = MapLot(
+    lot,
+    placed,
+    links) with
+{
+    RegistrationTargetQuantity =
+        Math.Max(
+            0,
+            lot.Quantity - lot.DeadOnArrival),
+
+    RegisteredQuantity = 0,
+
+    RemainingQuantity =
+        Math.Max(
+            0,
+            lot.Quantity - lot.DeadOnArrival)
+};
 
         return ApiResponse<CrabLotDto>.Ok(
             response,
@@ -418,8 +531,24 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         await _uow.SaveChangesAsync(ct);
 
         links = await LoadLinksAsync(ct);
-        var placed = await LoadPlacedCountsAsync(ct);
-        return ApiResponse<CrabLotDto>.Ok(MapLot(lot, placed, links));
+
+var placed =
+    await LoadPlacedCountsAsync(ct);
+
+var response =
+    MapLot(
+        lot,
+        placed,
+        links);
+
+response =
+    await PopulateRegistrationProgressAsync(
+        lot,
+        response,
+        links,
+        ct);
+
+return ApiResponse<CrabLotDto>.Ok(response);
     }
 
 
@@ -516,9 +645,10 @@ if (IsCancelled(lot.Status))
 
 // Canonical inbound lots must complete stocking before
 // the independent lot closure operation is permitted.
-await EnsureStockingLifecycleAllowsClosureAsync(
-    lot,
-    ct);
+var registrationTarget =
+    await ResolveStockingTargetForClosureAsync(
+        lot,
+        ct);
 
 if (lot.StockedAt is null)
     throw AppException.BadRequest(
@@ -552,7 +682,9 @@ if (lot.StockedAt is null)
             crab => crab.Status is CrabStatus.Harvested or CrabStatus.Sold);
         var dead = crabs.Count(crab => crab.Status == CrabStatus.Dead);
         var missing = crabs.Count(crab => crab.Status == CrabStatus.Missing);
-        var unstocked = Math.Max(0, lot.Quantity - lot.DeadOnArrival - registered);
+        var unstocked = Math.Max(
+    0,
+    registrationTarget - registered);
         var disposition = TrimOrNull(req.Disposition);
         if (unmolted > 0 && disposition is null)
             throw AppException.BadRequest("Lô còn cua chưa lột. Cần ghi phương án xử lý khi kết thúc.");
@@ -590,8 +722,28 @@ if (lot.StockedAt is null)
             throw AppException.Conflict("Crab Lot đã được sửa hoặc đóng bởi request khác.");
         }
 
-        var placed = await LoadPlacedCountsAsync(ct);
-        return ApiResponse<CrabLotDto>.Ok(MapLot(lot, placed, links), "Lot closed.");
+        var placed =
+    await LoadPlacedCountsAsync(ct);
+
+var response =
+    MapLot(
+        lot,
+        placed,
+        links) with
+    {
+        RegistrationTargetQuantity =
+            registrationTarget,
+
+        RegisteredQuantity =
+            registered,
+
+        RemainingQuantity =
+            unstocked
+    };
+
+return ApiResponse<CrabLotDto>.Ok(
+    response,
+    "Lot closed.");
     }
 
     public async Task<ApiResponse<IReadOnlyList<CrabImageDto>>> UploadImagesAsync(
@@ -721,6 +873,157 @@ if (lot.StockedAt is null)
 
         return await MediaPhotoResolver.OpenAsync(_images, url, assetMatch, ct);
     }
+
+
+/// <summary>
+/// Adds registration progress to a previously authorized
+/// crab lot response.
+///
+/// Partial-scope callers must not receive whole-lot quantities.
+/// Registration progress does not establish mutation eligibility.
+/// </summary>
+private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
+    CrabLot lot,
+    CrabLotDto response,
+    IReadOnlyDictionary<Guid, List<Guid>> links,
+    CancellationToken ct)
+{
+    ArgumentNullException.ThrowIfNull(lot);
+    ArgumentNullException.ThrowIfNull(response);
+
+    ct.ThrowIfCancellationRequested();
+
+    // Preserve existing partial-scope information boundaries.
+    if (response.IsPartialScope)
+    {
+        return response;
+    }
+
+    // Count all registered crabs, independently of their
+    // lifecycle status and current physical box assignment.
+    var registeredQuantity =
+        lot.ClosedAt.HasValue &&
+        lot.RegisteredCountAtClose.HasValue
+            ? lot.RegisteredCountAtClose.Value
+            : await _uow.Crabs.CountAsync(
+                crab => crab.CrabLotId == lot.Id,
+                ct);
+
+    var hasInspectionAssignment =
+        await HasInspectionAssignmentAsync(
+            lot.Id,
+            ct);
+
+    var stockingAssignments =
+        (await _uow.CrabLotStockingAssignments.FindAsync(
+            assignment => assignment.CrabLotId == lot.Id,
+            ct))
+        .ToList();
+
+    if (stockingAssignments.Count > 1)
+    {
+        throw AppException.Conflict(
+            "The crab lot contains conflicting " +
+            "canonical stocking assignments.");
+    }
+
+    // No stocking assignment exists yet.
+    if (stockingAssignments.Count == 0)
+    {
+        // Inspected lots must never fall back to their
+        // declared quantity as a canonical stocking target.
+        if (hasInspectionAssignment)
+        {
+            return response with
+            {
+                RegistrationTargetQuantity = null,
+                RegisteredQuantity = registeredQuantity,
+                RemainingQuantity = null
+            };
+        }
+
+        var legacyProgress =
+            CrabLotRegistrationProgress.CreateLegacy(
+                lot.Quantity,
+                lot.DeadOnArrival,
+                registeredQuantity);
+
+        return response with
+        {
+            RegistrationTargetQuantity =
+                legacyProgress.TargetQuantity,
+
+            RegisteredQuantity =
+                legacyProgress.RegisteredQuantity,
+
+            RemainingQuantity =
+                legacyProgress.RemainingQuantity
+        };
+    }
+
+    // A canonical stocking assignment must reference
+    // an existing canonical inspection.
+    if (!hasInspectionAssignment)
+    {
+        throw AppException.Conflict(
+            "The stocking assignment does not have " +
+            "a corresponding canonical inspection.");
+    }
+
+    var assignment = stockingAssignments[0];
+
+    // Reuse historical inspection validation without
+    // requiring current mutation eligibility.
+    var inspectionResolver =
+        new CrabLotAcceptedInspectionResolver(_uow);
+
+    var acceptedInspection =
+        await inspectionResolver.ResolveAsync(
+            lot,
+            ct);
+
+    if (!links.TryGetValue(
+            lot.Id,
+            out var lotAreaIds) ||
+        lotAreaIds.Count == 0 ||
+        lotAreaIds.Any(areaId => areaId == Guid.Empty))
+    {
+        throw AppException.Conflict(
+            "The crab lot contains invalid farming " +
+            "area associations.");
+    }
+
+    var canonicalContext =
+        new EligibleCrabLotStockingContext(
+            lot,
+            acceptedInspection);
+
+    // Validate assignment identity, accepted report,
+    // responsible Manager, execution area, and target.
+    CrabLotStockingAuthorizationGuard
+        .ValidateCanonicalAssignment(
+            assignment,
+            canonicalContext,
+            lotAreaIds);
+
+    var progress =
+        CrabLotRegistrationProgress.CreateCanonical(
+            assignment.TargetQuantity,
+            registeredQuantity);
+
+    return response with
+    {
+        RegistrationTargetQuantity =
+            progress.TargetQuantity,
+
+        RegisteredQuantity =
+            progress.RegisteredQuantity,
+
+        RemainingQuantity =
+            progress.RemainingQuantity
+    };
+}
+
 
     private async Task<Dictionary<Guid, int>> LoadPlacedCountsAsync(CancellationToken ct) =>
         await LoadPlacedCountsAsync(null, ct);
@@ -1097,7 +1400,7 @@ if (lot.StockedAt is null)
 /// Completing stocking does not automatically close a lot.
 /// Closure remains an independent lifecycle operation.
 /// </summary>
-private async Task EnsureStockingLifecycleAllowsClosureAsync(
+private async Task<int> ResolveStockingTargetForClosureAsync(
     CrabLot lot,
     CancellationToken ct)
 {
@@ -1128,11 +1431,14 @@ private async Task EnsureStockingLifecycleAllowsClosureAsync(
         .ToList();
 
     // Preserve existing closure behavior for legacy lots.
-    if (!hasInspectionAssignment &&
-        stockingAssignments.Count == 0)
-    {
-        return;
-    }
+    // Legacy lots retain their declared live quantity target.
+if (!hasInspectionAssignment &&
+    stockingAssignments.Count == 0)
+{
+    return Math.Max(
+        0,
+        lot.Quantity - lot.DeadOnArrival);
+}
 
     // A canonical stocking assignment requires an
     // existing canonical inspection assignment.
@@ -1256,6 +1562,10 @@ private async Task EnsureStockingLifecycleAllowsClosureAsync(
     }
 
     ct.ThrowIfCancellationRequested();
+
+// The assignment target has already been validated
+// against the canonical accepted inspection.
+return assignment.TargetQuantity;
 }
 
 

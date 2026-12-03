@@ -17,22 +17,35 @@ public class FarmLotServiceTests
     private readonly Mock<IPublicImageStorage> _images = new();
     private FarmLotService Create() => new(_uow.Object, _images.Object, currentUser: null);
 
-    public FarmLotServiceTests()
-    {
-        _uow.SetupSerializableExecution<
-            ApiResponse<CrabLotDto>>();
 
-        _uow.SetupSerializableExecution<
-            ApiResponse>();
+public FarmLotServiceTests()
+{
+    _uow.SetupSerializableExecution<
+        ApiResponse<CrabLotDto>>();
 
-        var inspectionAssignments =
-            AuthorizationFixtureExtensions.AuthorizationRepository(
-                () => Array.Empty<CrabLotInspectionAssignment>());
+    _uow.SetupSerializableExecution<
+        ApiResponse<IEnumerable<CrabLotDto>>>();
 
-        _uow.Setup(
-                unit => unit.CrabLotInspectionAssignments)
-            .Returns(inspectionAssignments.Object);
-    }
+    _uow.SetupSerializableExecution<
+        ApiResponse>();
+
+    var inspectionAssignments =
+        AuthorizationFixtureExtensions.AuthorizationRepository(
+            () => Array.Empty<CrabLotInspectionAssignment>());
+
+    _uow.Setup(
+            unit => unit.CrabLotInspectionAssignments)
+        .Returns(inspectionAssignments.Object);
+
+    var stockingAssignments =
+        AuthorizationFixtureExtensions.AuthorizationRepository(
+            () => Array.Empty<CrabLotStockingAssignment>());
+
+    _uow.Setup(
+            unit => unit.CrabLotStockingAssignments)
+        .Returns(stockingAssignments.Object);
+}
+
 
 
     [Fact]
@@ -155,14 +168,26 @@ public class FarmLotServiceTests
                 }
             });
 
-        var crabRepo = new Mock<IRepository<Crab>>();
-        crabRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[]
-            {
-                new Crab { CrabLotId = lotId, WeightGram = 100 },
-                new Crab { CrabLotId = lotId, WeightGram = 200 },
-                new Crab { CrabLotId = lotId, WeightGram = null },
-            });
+        var registeredCrabs = new[]
+{
+    new Crab
+    {
+        CrabLotId = lotId,
+        WeightGram = 100
+    },
+    new Crab
+    {
+        CrabLotId = lotId,
+        WeightGram = 200
+    },
+    new Crab
+    {
+        CrabLotId = lotId,
+        WeightGram = null
+    }
+};
+
+var crabRepo = RepoWithAll(registeredCrabs);
 
         _uow.Setup(u => u.CrabLots).Returns(lotRepo.Object);
         _uow.Setup(u => u.Crabs).Returns(crabRepo.Object);
@@ -220,9 +245,7 @@ public class FarmLotServiceTests
                     Status = "Cancelled"
                 }
             });
-        var crabRepo = new Mock<IRepository<Crab>>();
-        crabRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Array.Empty<Crab>());
+        var crabRepo = RepoWithAll<Crab>();
         _uow.Setup(u => u.CrabLots).Returns(lotRepo.Object);
         _uow.Setup(u => u.Crabs).Returns(crabRepo.Object);
 
@@ -495,14 +518,31 @@ public async Task UpdateLot_WorkflowFieldsCannotBeChangedDirectly()
         Times.Never);
 }
 
-    private static Mock<IRepository<T>> RepoWithAll<T>(params T[] items)
-        where T : BaseEntity
-    {
-        var repository = new Mock<IRepository<T>>();
-        repository.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(items);
-        return repository;
-    }
+
+private static Mock<IRepository<T>> RepoWithAll<T>(
+    params T[] items)
+    where T : BaseEntity
+{
+    var repository = new Mock<IRepository<T>>();
+
+    repository
+        .Setup(repo => repo.GetAllAsync(
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync(items);
+
+    repository
+        .Setup(repo => repo.CountAsync(
+            It.IsAny<
+                System.Linq.Expressions.Expression<Func<T, bool>>>(),
+            It.IsAny<CancellationToken>()))
+        .ReturnsAsync((
+            System.Linq.Expressions.Expression<Func<T, bool>> predicate,
+            CancellationToken _) =>
+                items.Count(predicate.Compile()));
+
+    return repository;
+}
+
 
     [Fact]
 public async Task CreateLot_InvalidInboundData_IsRejectedWithoutPersistence()
