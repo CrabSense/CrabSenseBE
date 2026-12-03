@@ -442,7 +442,16 @@ public static class DemoDataSeeder
         }
 
         db.BoxStatusHistories.RemoveRange(await db.BoxStatusHistories.Where(h => boxIds.Contains(h.BoxId)).ToListAsync(ct));
-        db.QrCodes.RemoveRange(await db.QrCodes.Where(q => q.BoxId != null && boxIds.Contains(q.BoxId.Value)).ToListAsync(ct));
+        // Remove QR dependencies referencing demo crabs or boxes.
+        var demoQrCodes = await db.QrCodes
+            .Where(q =>
+                (q.CrabId.HasValue &&
+                crabIds.Contains(q.CrabId.Value)) ||
+                (q.BoxId.HasValue &&
+                boxIds.Contains(q.BoxId.Value)))
+            .ToListAsync(ct);
+
+        db.QrCodes.RemoveRange(demoQrCodes);
         db.Boxes.RemoveRange(boxes);
         db.FarmingRows.RemoveRange(rows);
 

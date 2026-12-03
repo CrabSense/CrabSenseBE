@@ -366,10 +366,36 @@ public async Task<int> SaveChangesAsync(
         _context.RecordSerializablePersistenceFailure(
             exception);
 
+        // Standalone persistence operations do not pass
+        // through the serializable transaction exception mapper.
+        if (!_context.HasActiveSerializablePersistenceScope &&
+            IsCrabRegistrationConflict(exception))
+        {
+            throw new DbUpdateConcurrencyException(
+                "The operation conflicted with an existing crab identity, " +
+                "QR code, or box allocation. Reload the data before retrying.",
+                exception);
+        }
+
         throw;
     }
 }
 
+
+/// <inheritdoc />
+public void EnsureActiveDatabaseTransaction()
+{
+    _context.EnsurePersistenceContextUsable();
+
+    if (!_context.Database.IsRelational() ||
+        _context.Database.CurrentTransaction is null)
+    {
+        throw new InvalidOperationException(
+            "An active caller-owned database transaction is required.");
+    }
+
+    _context.ThrowIfSerializablePersistenceFailed();
+}
 
 
 

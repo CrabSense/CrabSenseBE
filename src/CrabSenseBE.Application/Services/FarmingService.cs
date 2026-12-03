@@ -1124,7 +1124,7 @@ private async Task EnsureAreaCanBeDeletedAsync(
 
     public async Task<ApiResponse<NextCrabCodeDto>> GetNextCrabCodeAsync(CancellationToken ct = default)
     {
-        var code = await CrabCodeAllocator.PeekNextAsync(_uow.Crabs, ct);
+        var code = await CrabCodeAllocator.PeekNextAsync(_uow, ct);
         return ApiResponse<NextCrabCodeDto>.Ok(new NextCrabCodeDto(code, $"QR-{code}"));
     }
 
@@ -1445,7 +1445,15 @@ private async Task EnsureAreaCanBeDeletedAsync(
         }
 
         var created = new List<Crab>(assigned.Count);
-        var nextNo = await CrabCodeAllocator.NextNumberAsync(_uow.Crabs, ct);
+
+        var allocatedCodes =
+            await CrabCodeAllocator.AllocateLegacyBatchAsync(
+                _uow,
+                assigned.Count,
+                ct);
+
+        var codeIndex = 0;
+
         foreach (var (item, box) in assigned)
         {
             var single = new CreateCrabRequest(
@@ -1465,8 +1473,14 @@ private async Task EnsureAreaCanBeDeletedAsync(
                 Condition: req.Condition,
                 CarapaceLengthMm: item.CarapaceLengthMm);
             var crab = await PersistNewCrabAsync(
-                single, box, item.AutoAssign, ct, forcedCode: $"CRAB-{nextNo:D4}");
-            nextNo++;
+                single,
+                box,
+                item.AutoAssign,
+                ct,
+                forcedCode: allocatedCodes[codeIndex]);
+
+            codeIndex++;
+
             created.Add(crab);
         }
 
@@ -3891,5 +3905,5 @@ private async Task EnsureAreaCanBeDeletedAsync(
     }
 
     private async Task<string> AllocateCrabCodeAsync(CancellationToken ct)
-        => await CrabCodeAllocator.AllocateAsync(_uow.Crabs, ct);
+        => await CrabCodeAllocator.AllocateAsync(_uow, ct);
 }

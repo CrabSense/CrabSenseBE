@@ -54,6 +54,12 @@ public class BoxQrService : IBoxQrService
         {
             var shortId = boxId.ToString("N")[..8].ToUpperInvariant();
             code = $"{box.Code}-{shortId}";
+
+            if (await _uow.QrCodes.AnyAsync(q => q.Code == code, ct))
+            {
+                throw AppException.Conflict(
+                    "The generated box QR code is already in use.");
+            }
         }
 
         var qr = new QrCode
@@ -281,7 +287,9 @@ public class BoxQrService : IBoxQrService
                 targetBoxId,
                 targetRow.FarmingAreaId,
                 targetRow.Id,
-                req.Notes ?? $"Move via QR {sourceBoxQrCode}"),
+                req.Notes ?? $"Move via QR {sourceBoxQrCode}",
+                SourceBoxId: sourceQr.BoxId.Value,
+                DestinationBoxId: targetBoxId),
             ct);
     }
 

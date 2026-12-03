@@ -860,7 +860,12 @@ private async Task ValidateSyncCommitAsync()
         {
             Conflict(inbox, failed, item); return;
         }
-        await _farmHistory.TransferCrabAsync(new MobileTransferCrabRequest(crabId, dest, source), HttpContext.RequestAborted);
+        await _farmHistory.TransferCrabInExistingTransactionAsync(
+    new MobileTransferCrabRequest(
+        crabId,
+        dest,
+        source),
+    HttpContext.RequestAborted);
         Done(inbox, processed, item);
     }
 

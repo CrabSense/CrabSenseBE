@@ -9,6 +9,14 @@ public interface IFarmHistoryService
 {
     Task<ApiResponse<CrabBoxAllocationDto>> AllocateCrabAsync(AllocateCrabRequest req, CancellationToken ct = default);
     Task<ApiResponse<CrabBoxAllocationDto>> TransferCrabAsync(MobileTransferCrabRequest req, CancellationToken ct = default);
+    /// <summary>
+    /// Transfers a crab inside an existing caller-owned transaction.
+    /// The caller owns commit, rollback, and savepoint handling.
+    /// </summary>
+    Task<ApiResponse<CrabBoxAllocationDto>>
+        TransferCrabInExistingTransactionAsync(
+            MobileTransferCrabRequest req,
+            CancellationToken ct = default);
     Task<ApiResponse<IEnumerable<CrabBoxAllocationDto>>> GetAllocationsByCrabAsync(
         Guid crabId, DateTime? from = null, DateTime? to = null, CancellationToken ct = default);
     Task<ApiResponse<IEnumerable<CrabBoxAllocationDto>>> GetAllocationsByBoxAsync(

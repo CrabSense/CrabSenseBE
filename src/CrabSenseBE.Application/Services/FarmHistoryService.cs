@@ -221,24 +221,67 @@ public class FarmHistoryService : IFarmHistoryService
         return ApiResponse<CrabBoxAllocationDto>.Ok(MapAlloc(alloc), "Allocated.");
     }
 
-    public async Task<ApiResponse<CrabBoxAllocationDto>> TransferCrabAsync(
-        MobileTransferCrabRequest req, CancellationToken ct = default)
-    {
-        var dest = req.TargetBoxId is Guid t && t != Guid.Empty ? t : req.DestinationBoxId;
-        if (string.Equals((req.ReasonCode ?? "").Trim(), "OTHER", StringComparison.OrdinalIgnoreCase)
-            && string.IsNullOrWhiteSpace(req.ReasonText) && string.IsNullOrWhiteSpace(req.Notes) && string.IsNullOrWhiteSpace(req.Note))
-            throw AppException.BadRequest("Nhập lý do chuyển hộp.");
+    public Task<ApiResponse<CrabBoxAllocationDto>>
+    TransferCrabAsync(
+        MobileTransferCrabRequest req,
+        CancellationToken ct = default)
+{
+    return AllocateCrabAsync(
+        BuildTransferAllocationRequest(req),
+        ct);
+}
 
-        var notes = ComposeTransferNotes(req);
-        return await AllocateCrabAsync(new AllocateCrabRequest(
-            req.CrabId,
-            dest,
-            FarmingAreaId: req.TargetFarmAreaId,
-            FarmingRowId: req.TargetRowId,
-            Notes: notes,
-            SourceBoxId: req.SourceBoxId,
-            DestinationBoxId: dest), ct);
+/// <inheritdoc />
+public Task<ApiResponse<CrabBoxAllocationDto>>
+    TransferCrabInExistingTransactionAsync(
+        MobileTransferCrabRequest req,
+        CancellationToken ct = default)
+{
+    ct.ThrowIfCancellationRequested();
+
+    _uow.EnsureActiveDatabaseTransaction();
+
+    return AllocateCrabCoreAsync(
+        BuildTransferAllocationRequest(req),
+        ct);
+}
+
+/// <summary>
+/// Builds the same allocation request for both online
+/// and offline crab transfers.
+/// </summary>
+private AllocateCrabRequest BuildTransferAllocationRequest(
+    MobileTransferCrabRequest req)
+{
+    var dest =
+        req.TargetBoxId is Guid target &&
+        target != Guid.Empty
+            ? target
+            : req.DestinationBoxId;
+
+    if (string.Equals(
+            (req.ReasonCode ?? "").Trim(),
+            "OTHER",
+            StringComparison.OrdinalIgnoreCase)
+        && string.IsNullOrWhiteSpace(req.ReasonText)
+        && string.IsNullOrWhiteSpace(req.Notes)
+        && string.IsNullOrWhiteSpace(req.Note))
+    {
+        throw AppException.BadRequest(
+            "Nhập lý do chuyển hộp.");
     }
+
+    var notes = ComposeTransferNotes(req);
+
+    return new AllocateCrabRequest(
+        req.CrabId,
+        dest,
+        FarmingAreaId: req.TargetFarmAreaId,
+        FarmingRowId: req.TargetRowId,
+        Notes: notes,
+        SourceBoxId: req.SourceBoxId,
+        DestinationBoxId: dest);
+}
 
     public async Task<ApiResponse<IEnumerable<CrabBoxAllocationDto>>> GetAllocationsByCrabAsync(
         Guid crabId, DateTime? from = null, DateTime? to = null, CancellationToken ct = default)
