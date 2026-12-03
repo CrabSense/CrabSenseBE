@@ -405,6 +405,16 @@ public class RailDeviceFlowTests
         (await farm.Manager.RunsAsync(farm.RailId)).Should().ContainSingle().Which.MediaAssetId.Should().Be(media);
     }
 
+    // 2026-12-03 19:00 (+07): quản trị hệ thống xem camera khung để chụp ảnh huấn luyện; vai trò khác thì không.
+    [Fact]
+    public async Task Only_the_system_administrator_may_open_the_platform_camera_view()
+    {
+        var farm = await Farm.CreateAsync("plat", homed: true);
+        await farm.Admin.EnsurePlatformAsync(farm.RailId);
+        await FluentActions.Awaiting(() => farm.FarmAdmin.EnsurePlatformAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await FluentActions.Awaiting(() => farm.Admin.EnsurePlatformAsync(Guid.NewGuid())).Should().ThrowAsync<AppException>();
+    }
+
     [Fact]
     public async Task A_late_picture_closes_the_gap_and_completes_the_request()
     {

@@ -295,6 +295,13 @@ public sealed class RailDesk
     }
 
     // 2026-11-30 23:39 (+07): cho trại dùng hoặc tạm khóa. Khóa thì việc đang chạy và yêu cầu đang chờ bị bỏ; lịch sử vẫn giữ.
+    // 2026-12-03 19:00 (+07): quản trị hệ thống xem camera của khung để chụp ảnh huấn luyện (không kiểm khu vì không thuộc trại nào).
+    public async Task EnsurePlatformAsync(Guid railId, CancellationToken ct = default)
+    {
+        await RequirePlatformAsync(ct);
+        await LoadRailAsync(railId, ct);
+    }
+
     public async Task SetRailEnabledAsync(Guid railId, bool enabled, CancellationToken ct = default)
     {
         var actor = await RequirePlatformAsync(ct);
