@@ -274,6 +274,15 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
             HttpMethod.Get,
             "/api/dashboard/overview?periodStartUtc=2026-10-01T00:00:00Z&periodEndUtc=2026-12-01T00:00:00Z",
             null);
+        const string reportFilters = "fromDate=2026-10-01&toDate=2026-12-01";
+        var kpiHarvest = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"/api/reports/harvest?farmingAreaId={AreaA}&crabLotId={LotC}&{reportFilters}", null);
+        var kpiSurvival = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"/api/reports/survival-rate?areaId={AreaA}&crabLotId={LotC}&{reportFilters}", null);
+        var kpiMolting = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"/api/reports/molting?areaId={AreaA}&crabLotId={LotC}&{reportFilters}", null);
+        var kpiEfficiency = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"/api/reports/operational-efficiency?farmingAreaId={AreaA}&crabLotId={LotC}&{reportFilters}", null);
 
         var harvestBody = await harvest.Content.ReadAsStringAsync();
         var lotBody = await lots.Content.ReadAsStringAsync();
@@ -297,6 +306,50 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         Expect(failures, "FA lọc KPI theo kỳ", 200,
             (int)periodOverview.StatusCode,
             periodOverviewBody);
+        Expect(failures, "Thu hoạch dùng cùng lọc khu/lô/kỳ", 200,
+            (int)kpiHarvest.StatusCode, await kpiHarvest.Content.ReadAsStringAsync());
+        Expect(failures, "Tỷ lệ sống dùng cùng lọc khu/lô/kỳ", 200,
+            (int)kpiSurvival.StatusCode, await kpiSurvival.Content.ReadAsStringAsync());
+        Expect(failures, "Lột dùng cùng lọc khu/lô/kỳ", 200,
+            (int)kpiMolting.StatusCode, await kpiMolting.Content.ReadAsStringAsync());
+        Expect(failures, "Hiệu quả dùng cùng lọc khu/lô/kỳ", 200,
+            (int)kpiEfficiency.StatusCode, await kpiEfficiency.Content.ReadAsStringAsync());
+
+        using (var harvestJson = System.Text.Json.JsonDocument.Parse(
+                   await kpiHarvest.Content.ReadAsStringAsync()))
+        {
+            var data = harvestJson.RootElement;
+            if (data.GetProperty("totalQuantity").GetInt32() != 3
+                || data.GetProperty("totalWeightKg").GetDecimal() != 0.6m)
+                failures.Add("Báo cáo thu hoạch phải khớp 3 cua / 0,6 kg của cohort KPI.");
+        }
+        using (var survivalJson = System.Text.Json.JsonDocument.Parse(
+                   await kpiSurvival.Content.ReadAsStringAsync()))
+        {
+            var data = survivalJson.RootElement.GetProperty("data");
+            if (data.GetProperty("totalCrabs").GetInt32() != 3
+                || data.GetProperty("harvestedCrabs").GetInt32() != 3
+                || data.GetProperty("harvestRate").GetDecimal() != 100m)
+                failures.Add("Báo cáo sống phải dùng cùng cohort và tỷ lệ thu hoạch KPI.");
+        }
+        using (var moltingJson = System.Text.Json.JsonDocument.Parse(
+                   await kpiMolting.Content.ReadAsStringAsync()))
+        {
+            var data = moltingJson.RootElement.GetProperty("data");
+            if (data.GetProperty("totalCrabs").GetInt32() != 3
+                || data.GetProperty("moltedCrabs").GetInt32() != 0
+                || data.GetProperty("moltingRate").GetDecimal() != 0m)
+                failures.Add("Báo cáo lột phải chỉ tính sự kiện thành công trong cùng cohort.");
+        }
+        using (var efficiencyJson = System.Text.Json.JsonDocument.Parse(
+                   await kpiEfficiency.Content.ReadAsStringAsync()))
+        {
+            var data = efficiencyJson.RootElement.GetProperty("data");
+            if (data.GetProperty("totalCrabs").GetInt32() != 3
+                || data.GetProperty("harvestedCrabs").GetInt32() != 3
+                || data.GetProperty("harvestRate").GetDecimal() != 100m)
+                failures.Add("Báo cáo hiệu quả phải khớp tỷ lệ thu hoạch KPI.");
+        }
 
         if (overview.StatusCode == System.Net.HttpStatusCode.OK
             && lotOverview.StatusCode == System.Net.HttpStatusCode.OK)
@@ -338,7 +391,7 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
             }
         }
 
-        if (!harvestBody.Contains("\"totalQuantity\":4", StringComparison.Ordinal)
+        if (!harvestBody.Contains("\"totalQuantity\":3", StringComparison.Ordinal)
             || harvestBody.Contains("\"totalQuantity\":9", StringComparison.Ordinal)
             || harvestBody.Contains("\"totalQuantity\":13", StringComparison.Ordinal))
             failures.Add($"Báo cáo thu hoạch phải chỉ tính khu A. {harvestBody}");
@@ -367,12 +420,12 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         Assert.Equal(403, (int)denied.StatusCode);
         using var json = System.Text.Json.JsonDocument.Parse(body);
         var data = json.RootElement.GetProperty("data");
-        Assert.Equal(1, data.GetProperty("totalCrabs").GetInt32());
-        Assert.Equal(1, data.GetProperty("aliveCrabs").GetInt32());
+        Assert.Equal(5, data.GetProperty("totalCrabs").GetInt32());
+        Assert.Equal(5, data.GetProperty("aliveCrabs").GetInt32());
         Assert.Equal(100m, data.GetProperty("survivalRate").GetDecimal());
         Assert.Equal(0m, data.GetProperty("harvestRate").GetDecimal());
         Assert.Equal(AreaA, data.GetProperty("farmingAreaId").GetGuid());
-        Assert.Equal("stockedAt-current-status-v1", data.GetProperty("cohortBasis").GetString());
+        Assert.Equal("dashboard-kpi-event-cohort-v1", data.GetProperty("cohortBasis").GetString());
     }
 
     private static IRepository<T> ListRepo<T>(IEnumerable<T> items, bool queryable = false) where T : class

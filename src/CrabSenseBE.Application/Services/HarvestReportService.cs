@@ -11,17 +11,30 @@ public class HarvestReportService : IHarvestReportService
 {
     private readonly IUnitOfWork _unitOfWork;
     private readonly ReportAreaGate _areas;
+    private readonly KpiCalculationService _kpi;
 
     public HarvestReportService(IUnitOfWork unitOfWork, ICurrentUserService? currentUser = null)
     {
         _unitOfWork = unitOfWork;
         _areas = new ReportAreaGate(unitOfWork, currentUser);
+        _kpi = new KpiCalculationService(unitOfWork);
     }
 
     public async Task<HarvestReportDto> GetHarvestReportAsync(
         HarvestReportFilterDto filter,
         CancellationToken cancellationToken = default)
     {
+        if (filter is null)
+            throw AppException.BadRequest("Harvest report filter is required.");
+        if (filter.FromDate.HasValue && filter.ToDate.HasValue
+            && filter.FromDate.Value.Date > filter.ToDate.Value.Date)
+            throw AppException.BadRequest("FromDate cannot be greater than ToDate.");
+
+        // Ngày của báo cáo lọc sự kiện thu hoạch; khu/lô được xác thực theo phạm vi quyền.
+        var areaIds = await _areas.AreasAsync(filter.FarmingAreaId, cancellationToken);
+        var periodStartUtc = filter.FromDate?.Date;
+        var periodEndUtc = filter.ToDate?.Date.AddDays(1);
+
         // 1. Lấy các phiếu thu hoạch đã hoàn thành
         var completedVouchers =
             await _unitOfWork.HarvestVouchers.FindAsync(
@@ -30,6 +43,10 @@ public class HarvestReportService : IHarvestReportService
 
         var vouchers = completedVouchers.ToList();
         vouchers = await LimitVouchersAsync(vouchers, filter.FarmingAreaId, cancellationToken);
+        if (periodStartUtc.HasValue)
+            vouchers = vouchers.Where(voucher => voucher.HarvestDate >= periodStartUtc.Value).ToList();
+        if (periodEndUtc.HasValue)
+            vouchers = vouchers.Where(voucher => voucher.HarvestDate < periodEndUtc.Value).ToList();
 
         // 2. Lấy tất cả dòng thu hoạch thuộc các voucher đã hoàn thành
         var voucherIds = vouchers
@@ -136,18 +153,53 @@ public class HarvestReportService : IHarvestReportService
             .Where(line => line.IsSoftshell)
             .Sum(line => line.WeightGram) / 1000m;
 
-        // 7. Trả kết quả
+        // Đồng bộ số cua, kg và xu hướng với lịch sử sự kiện trong cohort KPI.
+        var kpi = await _kpi.CalculateAsync(
+            areaIds,
+            periodStartUtc,
+            periodEndUtc,
+            filter.CrabLotId,
+            cancellationToken);
+        var kpiTrend = kpi.Trend
+            .Where(item => item.HarvestedCrabs > 0 || item.HarvestWeightKg > 0m)
+            .Select(item => new HarvestByDateDto
+            {
+                Date = item.Date,
+                Quantity = item.HarvestedCrabs,
+                WeightKg = item.HarvestWeightKg
+            })
+            .ToList();
+        var kpiGrades = kpi.HarvestRecords
+            .Where(record => !string.IsNullOrWhiteSpace(record.Grade))
+            .GroupBy(record => record.Grade!)
+            .OrderBy(group => group.Key)
+            .Select(group => new HarvestByGradeDto
+            {
+                Grade = group.Key,
+                WeightKg = group.Sum(record => record.WeightGram ?? 0m) / 1000m
+            })
+            .ToList();
+        var kpiHarvestCrabIds = kpi.HarvestRecords
+            .Select(record => record.CrabId)
+            .ToHashSet();
+        softshellWeightKg = lines
+            .Where(line => line.IsSoftshell
+                && line.CrabId is Guid crabId
+                && kpiHarvestCrabIds.Contains(crabId))
+            .Sum(line => line.WeightGram) / 1000m;
+
+        // Trả kết quả
         return new HarvestReportDto
         {
             TotalVouchers = totalVouchers,
 
-            TotalQuantity = totalQuantity,
+            TotalQuantity = kpi.HarvestedCrabs,
 
-            TotalWeightKg = totalWeightKg,
+            TotalWeightKg = kpi.Summary.TotalHarvestWeightKg,
 
-            ByDate = byDate,
+            ByDate = kpiTrend,
 
-            ByGrade = byGrade,
+            ByGrade = kpiGrades,
 
             Softshell = new HarvestSoftshellDto
             {

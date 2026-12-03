@@ -74,5 +74,6 @@ public record InventoryReportFilterDto
 (
     DateTime? AsOfDate,         // Xem tồn kho tại thời điểm
     int? ExpiryWarningDays = 30, // Cảnh báo hết hạn trong X ngày
-    Guid? CrabLotId = null
+    Guid? CrabLotId = null,
+    Guid? FarmingAreaId = null
 );

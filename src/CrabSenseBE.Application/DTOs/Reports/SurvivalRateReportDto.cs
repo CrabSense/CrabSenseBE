@@ -1,8 +1,6 @@
 namespace CrabSenseBE.Application.DTOs.Reports;
 
-/// <summary>
-/// Báo cáo tổng quan tình trạng cua.
-/// </summary>
+/// <summary>Báo cáo dùng cohort và sự kiện theo công thức KPI Dashboard.</summary>
 public record SurvivalRateReportDto
 (
     int TotalCrabs,
@@ -17,7 +15,8 @@ public record SurvivalRateReportDto
     List<SurvivalByAreaDto> ByAreas,
     List<SurvivalTrendDto> Trend,
     int? MissingCrabs = null,
-    decimal? MissingRate = null
+    decimal? MissingRate = null,
+    int SurvivalCrabs = 0 // Cua còn sống cuối kỳ hoặc đã thu hoạch trong kỳ
 );
 
 /// <summary>
@@ -37,7 +36,8 @@ public record SurvivalByAreaDto
     decimal MortalityRate,
     decimal HarvestRate,
     int MissingCrabs = 0,
-    decimal MissingRate = 0
+    decimal MissingRate = 0,
+    int SurvivalCrabs = 0 // Tử số của SurvivalRate
 );
 
 /// <summary>
@@ -61,5 +61,6 @@ public record SurvivalTrendDto
     int HarvestedCrabs,
     decimal SurvivalRate,
     int MissingCrabs = 0,
-    decimal MissingRate = 0
+    decimal MissingRate = 0,
+    int SurvivalCrabs = 0 // Tử số của SurvivalRate theo ngày
 );

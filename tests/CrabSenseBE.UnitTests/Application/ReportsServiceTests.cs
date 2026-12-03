@@ -49,15 +49,16 @@ public class ReportsServiceTests
 
         _uow.Setup(u => u.HarvestVouchers).Returns(voucherRepo.Object);
         _uow.Setup(u => u.HarvestLines).Returns(lineRepo.Object);
+        ConfigureKpiSources(Array.Empty<Crab>());
 
         var service = new HarvestReportService(_uow.Object);
         var result = await service.GetHarvestReportAsync(new HarvestReportFilterDto());
 
         result.TotalVouchers.Should().Be(2);
-        result.TotalQuantity.Should().Be(8);
-        result.TotalWeightKg.Should().Be(16);
-        result.ByGrade.Should().HaveCount(3);
-        result.Softshell.WeightKg.Should().Be(8);
+        result.TotalQuantity.Should().Be(0);
+        result.TotalWeightKg.Should().Be(0);
+        result.ByGrade.Should().BeEmpty();
+        result.Softshell.WeightKg.Should().Be(0);
     }
 
     [Fact]
@@ -73,6 +74,7 @@ public class ReportsServiceTests
 
         _uow.Setup(u => u.HarvestVouchers).Returns(voucherRepo.Object);
         _uow.Setup(u => u.HarvestLines).Returns(lineRepo.Object);
+        ConfigureKpiSources(Array.Empty<Crab>());
 
         var service = new HarvestReportService(_uow.Object);
         var result = await service.GetHarvestReportAsync(new HarvestReportFilterDto());
@@ -211,16 +213,28 @@ public async Task HarvestReport_WithCrabLotFilter_OnlyCountsLinesFromSelectedLot
         .Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
         .ReturnsAsync(lines);
 
-    var crabRepo = new Mock<IRepository<Crab>>();
-    crabRepo
-        .Setup(r => r.FindAsync(
-            It.IsAny<System.Linq.Expressions.Expression<Func<Crab, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync(new List<Crab> { selectedCrab1, selectedCrab2 });
-
     _uow.Setup(u => u.HarvestVouchers).Returns(voucherRepo.Object);
     _uow.Setup(u => u.HarvestLines).Returns(lineRepo.Object);
-    _uow.Setup(u => u.Crabs).Returns(crabRepo.Object);
+    ConfigureKpiSources(
+        new[] { selectedCrab1, selectedCrab2, otherLotCrab },
+        new[]
+        {
+            new CrabHarvestHistory
+            {
+                CrabId = selectedCrab1.Id, HarvestedAt = DateTime.UtcNow.AddMinutes(-2),
+                WeightGram = 1800m, Grade = "M"
+            },
+            new CrabHarvestHistory
+            {
+                CrabId = selectedCrab2.Id, HarvestedAt = DateTime.UtcNow.AddMinutes(-1),
+                WeightGram = 2200m, Grade = "L"
+            },
+            new CrabHarvestHistory
+            {
+                CrabId = otherLotCrab.Id, HarvestedAt = DateTime.UtcNow,
+                WeightGram = 2000m, Grade = "S"
+            }
+        });
 
     var service = new HarvestReportService(_uow.Object);
 
@@ -243,4 +257,46 @@ public async Task HarvestReport_WithCrabLotFilter_OnlyCountsLinesFromSelectedLot
 
     result.Softshell.WeightKg.Should().Be(1.8m);
 }
+
+    private void ConfigureKpiSources(
+        IEnumerable<Crab> crabs,
+        IEnumerable<CrabHarvestHistory>? harvestHistory = null)
+    {
+        var crabList = crabs.ToList();
+        var crabRepo = new Mock<IRepository<Crab>>();
+        crabRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(crabList);
+        crabRepo.Setup(repo => repo.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<Crab, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                System.Linq.Expressions.Expression<Func<Crab, bool>> predicate,
+                CancellationToken _) => crabList.Where(predicate.Compile()).ToList());
+        _uow.Setup(unit => unit.Crabs).Returns(crabRepo.Object);
+
+        var lotRepo = new Mock<IRepository<CrabLot>>();
+        lotRepo.Setup(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => new CrabLot { Id = id });
+        _uow.Setup(unit => unit.CrabLots).Returns(lotRepo.Object);
+
+        var statusRepo = new Mock<IRepository<CrabStatusHistory>>();
+        statusRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CrabStatusHistory>());
+        _uow.Setup(unit => unit.CrabStatusHistories).Returns(statusRepo.Object);
+
+        var deathRepo = new Mock<IRepository<CrabMortalityRecord>>();
+        deathRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CrabMortalityRecord>());
+        _uow.Setup(unit => unit.CrabMortalityRecords).Returns(deathRepo.Object);
+
+        var harvestRepo = new Mock<IRepository<CrabHarvestHistory>>();
+        harvestRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync((harvestHistory ?? Array.Empty<CrabHarvestHistory>()).ToList());
+        _uow.Setup(unit => unit.CrabHarvestHistories).Returns(harvestRepo.Object);
+
+        var moltRepo = new Mock<IRepository<MoltingRecord>>();
+        moltRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MoltingRecord>());
+        _uow.Setup(unit => unit.MoltingRecords).Returns(moltRepo.Object);
+    }
 }

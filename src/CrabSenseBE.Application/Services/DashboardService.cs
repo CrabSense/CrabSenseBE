@@ -10,11 +10,13 @@ public class DashboardService : IDashboardService
 {
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
+    private readonly KpiCalculationService _kpi;
 
     public DashboardService(IUnitOfWork uow, ICurrentUserService? currentUser = null)
     {
         _uow = uow;
         _areas = new FarmAreaScope(uow, currentUser);
+        _kpi = new KpiCalculationService(uow);
     }
 
     public async Task<ApiResponse<DashboardOverviewDto>> GetOverviewAsync(
@@ -54,12 +56,13 @@ public class DashboardService : IDashboardService
         // ============================================================
         // MỚI: TÍNH KPI SUMMARY
         // ============================================================
-        var kpiSummary = await CalculateKpiSummaryAsync(
-            scope,
+        var kpiSummary = (await _kpi.CalculateAsync(
+            scope.AreaIds,
             periodStartUtc?.UtcDateTime,
             periodEndUtc?.UtcDateTime,
             crabLotId,
-            ct);
+            ct,
+            includeFrozenInventory: true)).Summary;
 
         return ApiResponse<DashboardOverviewDto>.Ok(new DashboardOverviewDto(
             totalBoxes,

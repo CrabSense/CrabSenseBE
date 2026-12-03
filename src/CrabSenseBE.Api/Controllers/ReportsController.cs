@@ -95,10 +95,11 @@ public class ReportsController : ControllerBase
     /// </summary>
     [HttpGet("inventory")]
     public async Task<IActionResult> Inventory(
+        [FromQuery] InventoryReportFilterDto filter,
         CancellationToken cancellationToken)
     {
         var result = await _inventoryReportService
-            .GetInventoryReportAsync(cancellationToken);
+            .GetInventoryReportAsync(filter, cancellationToken);
 
         return Ok(new
         {
