@@ -170,7 +170,11 @@ public sealed class TrainingImageService(
     public async Task DeleteAsync(Guid id, CancellationToken ct = default)
     {
         var asset = await FindAsync(id, ct);
-        await storage.DeleteAsync(asset.StorageKey, ct);
+        // 2026-12-03 19:25 (+07): Drive trả 403 (file do Apps Script tạo, service account không có quyền xóa)
+        // thì vẫn gỡ ảnh khỏi danh sách; file thừa trong Drive để quản lý dọn tay. Trước đây lỗi 403 làm không xóa được.
+        try { await storage.DeleteAsync(asset.StorageKey, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception) { /* file còn lại trong Drive */ }
         uow.MediaAssets.Remove(asset);
         await uow.SaveChangesAsync(ct);
     }
