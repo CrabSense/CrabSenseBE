@@ -87,6 +87,36 @@ public class RailDeskTests
         (await db.OperationLogs.AnyAsync(x => x.EntityId == railId && x.Details!.Contains("=>"))).Should().BeTrue();
     }
 
+    // 2026-12-03 15:45 (+07): mạch ray hỏi việc hoặc báo cáo thì chuyển Online, Bảo trì giữ nguyên.
+    [Fact]
+    public async Task Board_polling_and_reporting_mark_the_controller_online_but_keep_maintenance()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-A01", Name = "Nha 1" };
+        var device = new Device { DeviceCode = "RailCam-01", FarmingAreaId = area.Id, DeviceType = "esp32", Status = DeviceStatus.Offline };
+        var admin = Person(UserRole.SystemAdministrator, "qtht");
+        db.AddRange(area, device, admin);
+        await db.SaveChangesAsync();
+        await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-01");
+
+        device.Status = DeviceStatus.Offline;
+        device.LastSeenAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        await Desk(db, admin.Id).JobForDeviceAsync("RailCam-01");
+        (await db.Devices.SingleAsync()).Status.Should().Be(DeviceStatus.Online);
+
+        device.Status = DeviceStatus.Offline;
+        await db.SaveChangesAsync();
+        await Desk(db, admin.Id).ReportAsync(new RailReport("RailCam-01", "position", X: 1, Z: 1));
+        (await db.Devices.SingleAsync()).Status.Should().Be(DeviceStatus.Online);
+
+        device.Status = DeviceStatus.Maintenance;
+        await db.SaveChangesAsync();
+        await Desk(db, admin.Id).JobForDeviceAsync("RailCam-01");
+        (await db.Devices.SingleAsync()).Status.Should().Be(DeviceStatus.Maintenance);
+    }
+
     // 2026-11-29 20:57 (+07): hai lần chạy tay liên tiếp phải có mốc khác nhau.
     [Fact]
     public async Task Each_manual_move_gets_its_own_issue_stamp()
