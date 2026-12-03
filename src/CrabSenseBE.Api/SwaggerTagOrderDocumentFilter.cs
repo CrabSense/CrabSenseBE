@@ -134,7 +134,7 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
 
         if (Is("api/ai/services") || Is("api/ai/runtime"))
             return "40. AI - Services & Runtime";
-        if (Is("api/ai") || Is("api/training-data"))
+        if (Is("api/ai") || Is("api/training-data") || Is("api/training-images"))
             return "41. AI - Inference & Training";
 
         if (Is("api/system/device-monitoring") || Is("api/system/device-locations"))

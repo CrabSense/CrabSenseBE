@@ -437,6 +437,21 @@ public sealed class RailsController : ControllerBase
             : new RailPreviewView(frame.TakenAt, Convert.ToBase64String(frame.Jpeg))));
     }
 
+    // 2026-12-03 19:00 (+07): cùng hình camera cho quản trị hệ thống, dùng ở trang chụp ảnh huấn luyện.
+    [HttpGet("{id:guid}/platform-preview")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> PlatformPreview(
+        Guid id, [FromServices] RailPreviewStore preview, CancellationToken ct)
+    {
+        await _desk.EnsurePlatformAsync(id, ct);
+        preview.Ask(id);
+        var frame = preview.Latest(id);
+        Response.Headers.CacheControl = "no-store";
+        return Ok(ApiResponse<RailPreviewView?>.Ok(frame is null
+            ? null
+            : new RailPreviewView(frame.TakenAt, Convert.ToBase64String(frame.Jpeg))));
+    }
+
     [HttpPost("jobs/preview")]
     [AllowAnonymous]
     [RequestSizeLimit(RailPreviewStore.MaxBytes + 64 * 1024)]
