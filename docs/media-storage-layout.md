@@ -7,7 +7,7 @@ Configure distinct public and private folder IDs: `GoogleDrive:SharedFolderId` a
 | Root | Contents |
 | --- | --- |
 | 01_NhapHang | Inbound lots |
-| 02_NuoiCua | Farm, area, row, box, crab and related events |
+| 02_NuoiCua | Farm, area, row, box, crab and related events. Rail stills: area/row/box/YYYY/MM/DD/KhungRay/{rail}/{run} |
 | 03_GhiHinh | Camera videos, area/row/camera/YYYY/MM/DD/source |
 | 04_PhanTichNuoc | Existing water analysis run or batch/chemical/Raw |
 | 05_ThuHoach | Harvest evidence |
@@ -18,7 +18,7 @@ Configure distinct public and private folder IDs: `GoogleDrive:SharedFolderId` a
 | 10_HeThong | Logs |
 | 99_TamThoi | Unassociated images |
 
-Dates in new camera and water paths are UTC. Camera runtime uploads derive location, start time and mode from the server-side execution and schedule; the agent need not know the path. A water upload linked to an already-created run resolves by its batch and analyte. Samples uploaded before a run exists still use their existing upload contract; linking or reorganizing these samples requires a separate batch-aware upload feature. No new automatic deletion policy is introduced by this change. Existing camera retention policies remain authoritative. Public legacy upload routes retain their existing sharing behavior.
+Dates in new camera, water and rail paths are UTC. Camera runtime uploads derive location, start time and mode from the server-side execution and schedule; the agent need not know the path. Rail stills are placed by the backend from the stopped box and run; Kiosk does not pick the Drive folder. A water upload linked to an already-created run resolves by its batch and analyte. Samples uploaded before a run exists still use their existing upload contract; linking or reorganizing these samples requires a separate batch-aware upload feature. No new automatic deletion policy is introduced by this change. Existing camera retention policies remain authoritative. Public legacy upload routes retain their existing sharing behavior.
 
 Before deployment: confirm distinct public/private roots, service-account quota and permissions, test a public image, a private crab image and a scheduled MP4; verify download via authenticated API and verify old files remain readable.
 

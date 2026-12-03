@@ -98,7 +98,11 @@ public sealed class AiRuntimeAdminController(AppDbContext db) : ControllerBase
     {
         await Service(id, ct);
         var d = await db.Devices.AsNoTracking().FirstOrDefaultAsync(x => x.Id == deviceId, ct) ?? throw AppException.NotFound("Camera");
-        if (!(d.DeviceType ?? "").Contains("cam", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(d.StreamUrl) && string.IsNullOrWhiteSpace(d.SnapshotUrl))
+        // 2026-11-30 23:39 (+07): ảnh khung ray ghi theo camera đã khai, không khai thì theo bộ điều khiển. Thiết bị đó cũng
+        // là camera, nếu không ảnh khung ray không bao giờ vào hàng AI.
+        var railCamera = await db.CameraRails.AnyAsync(
+            r => r.CameraDeviceId == deviceId || (r.CameraDeviceId == null && r.ControllerDeviceId == deviceId), ct);
+        if (!railCamera && !(d.DeviceType ?? "").Contains("cam", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(d.StreamUrl) && string.IsNullOrWhiteSpace(d.SnapshotUrl))
             throw AppException.BadRequest("Thiết bị không phải camera.");
         if (!await db.AiCameraAssignments.AnyAsync(x => x.AiServiceId == id && x.DeviceId == deviceId, ct))
         {

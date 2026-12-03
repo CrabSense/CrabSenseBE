@@ -8,6 +8,8 @@ using CrabSenseBE.Domain.Interfaces;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -37,6 +39,8 @@ public sealed class RasPermissionTests : IAsyncLifetime
         var manager = new AppUser { Id = ManagerA, Role = UserRole.FarmManager, IsActive = true, Username = "fm" };
         var staff = new AppUser { Id = StaffA, Role = UserRole.FarmStaff, IsActive = true, Username = "fs" };
         var system = new AppUser { Id = SystemId, Role = UserRole.SystemAdministrator, IsActive = true, Username = "sa" };
+        manager.OwningFarmAdministratorId = AdminA;
+        staff.OwningFarmAdministratorId = AdminA;
         var area = new FarmingArea
         {
             Id = AreaA, Code = "AREA-A01", Name = "Khu A", IsActive = true,
@@ -62,11 +66,6 @@ public sealed class RasPermissionTests : IAsyncLifetime
         {
             [AdminA] = admin, [ManagerA] = manager, [StaffA] = staff, [SystemId] = system
         };
-
-        var areas = new Mock<IRepository<FarmingArea>>();
-        areas.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid id, CancellationToken _) => id == AreaA ? area : null);
-        areas.Setup(r => r.Query()).Returns(() => new[] { area }.AsQueryable());
 
         var systems = new Mock<IRepository<WaterSystem>>();
         systems.Setup(r => r.FindAsync(
@@ -106,17 +105,31 @@ public sealed class RasPermissionTests : IAsyncLifetime
         devices.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) => id == DeviceA ? deviceA : id == DeviceB ? deviceB : null);
 
-        var userRepo = new Mock<IRepository<AppUser>>();
-        userRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid id, CancellationToken _) => users.GetValueOrDefault(id));
-        var staffRepo = new Mock<IRepository<FarmStaffAssignment>>();
-        staffRepo.Setup(r => r.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment { StaffUserId = StaffA, FarmingAreaId = AreaA, ManagerUserId = ManagerA });
 
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(u => u.FarmingAreas).Returns(areas.Object);
+
+        uow.SetupAuthorizationGraph(
+            users: users.Values,
+            areas: new[] { area },
+            managers: new[]
+            {
+                CreateManagerAssignment(
+                    ManagerA,
+                    AreaA,
+                    AdminA)
+            },
+            staff: new[]
+            {
+                new FarmStaffAssignment
+                {
+                    Id = Guid.NewGuid(),
+                    StaffUserId = StaffA,
+                    ManagerUserId = ManagerA,
+                    FarmingAreaId = AreaA,
+                    AssignedByUserId = AdminA
+                }
+            });
+
         uow.Setup(u => u.WaterSystems).Returns(systems.Object);
         uow.Setup(u => u.RasComponents).Returns(nodes.Object);
         uow.Setup(u => u.WaterFlows).Returns(flows.Object);
@@ -127,8 +140,6 @@ public sealed class RasPermissionTests : IAsyncLifetime
         commands.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<EdgeCommand, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<EdgeCommand>());
         uow.Setup(u => u.EdgeCommands).Returns(commands.Object);
-        uow.Setup(u => u.Users).Returns(userRepo.Object);
-        uow.Setup(u => u.FarmStaffAssignments).Returns(staffRepo.Object);
         uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Callback(() => _saves++)
             .ReturnsAsync(1);

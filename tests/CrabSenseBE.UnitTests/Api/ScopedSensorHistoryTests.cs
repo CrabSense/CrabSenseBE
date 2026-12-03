@@ -31,12 +31,89 @@ public sealed class ScopedSensorHistoryTests
     public async Task HistoryExcludesLegacyOtherAreaOtherRowAndUnknownQualityPreservesRealZero()
     {
         await using var db=new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
-        var area=Guid.NewGuid();var other=Guid.NewGuid();var row=Guid.NewGuid();
-        var actor=new AppUser{Username="history-staff",Role=UserRole.FarmStaff,IsActive=true};
-        var sensor=new Sensor{SensorCode="TEST-SAL",SensorType="Salinity",Unit="ppt",FarmingAreaId=area,FarmingRowId=row};
-        db.AppUsers.Add(actor);
-        db.FarmStaffAssignments.Add(new FarmStaffAssignment{StaffUserId=actor.Id,FarmingAreaId=area});
-        db.FarmingRows.Add(new FarmingRow{Id=row,FarmingAreaId=area,Code="TEST"});
+
+        var area = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        var row = Guid.NewGuid();
+
+        var administrator = new AppUser
+        {
+            Id = Guid.NewGuid(),
+            Username = "history-admin",
+            Role = UserRole.FarmAdministrator,
+            IsActive = true
+        };
+
+        var manager = new AppUser
+        {
+            Id = Guid.NewGuid(),
+            Username = "history-manager",
+            Role = UserRole.FarmManager,
+            IsActive = true,
+            OwningFarmAdministratorId = administrator.Id
+        };
+
+        var actor = new AppUser
+        {
+            Id = Guid.NewGuid(),
+            Username = "history-staff",
+            Role = UserRole.FarmStaff,
+            IsActive = true,
+            OwningFarmAdministratorId = administrator.Id
+        };
+
+        var farmingArea = new FarmingArea
+        {
+            Id = area,
+            Code = "AREA-HISTORY",
+            Name = "Sensor History Area",
+            IsActive = true,
+            Administrators = { administrator }
+        };
+
+        var sensor = new Sensor
+        {
+            SensorCode = "TEST-SAL",
+            SensorType = "Salinity",
+            Unit = "ppt",
+            FarmingAreaId = area,
+            FarmingRowId = row
+        };
+
+        db.AppUsers.AddRange(
+            administrator,
+            manager,
+            actor);
+
+        db.FarmingAreas.Add(farmingArea);
+
+        db.FarmManagerAssignments.Add(
+            new FarmManagerAssignment
+            {
+                Id = Guid.NewGuid(),
+                ManagerUserId = manager.Id,
+                FarmingAreaId = area,
+                AssignedByUserId = administrator.Id
+            });
+
+        db.FarmStaffAssignments.Add(
+            new FarmStaffAssignment
+            {
+                Id = Guid.NewGuid(),
+                StaffUserId = actor.Id,
+                ManagerUserId = manager.Id,
+                FarmingAreaId = area,
+                AssignedByUserId = administrator.Id
+            });
+
+        db.FarmingRows.Add(
+            new FarmingRow
+            {
+                Id = row,
+                FarmingAreaId = area,
+                Code = "TEST"
+            });
+
         db.Sensors.Add(sensor);
         var now=DateTimeOffset.UtcNow;
         var at=now.AddMinutes(-10).UtcDateTime;

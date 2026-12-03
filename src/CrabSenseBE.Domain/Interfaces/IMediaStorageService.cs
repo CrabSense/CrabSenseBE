@@ -44,6 +44,16 @@ public interface IMediaStorageService
     Task DeleteAsync(string storageKey, CancellationToken ct = default);
 }
 
+// 2026-11-29 23:04 (+07): liệt kê tệp đang có trong kho để đối soát với cơ sở dữ liệu.
+public record StoredMediaFile(string StorageKey, string FileName, long SizeBytes, DateTime StoredAtUtc);
+
+/// <summary>Kho media liệt kê được tệp của vùng riêng tư. Chỉ đọc, không xóa.</summary>
+public interface IMediaStorageInventory
+{
+    Task<IReadOnlyList<StoredMediaFile>> ListFilesAsync(
+        Func<string, bool> fileNameMatches, CancellationToken ct = default);
+}
+
 /// <summary>
 /// Upload ảnh công khai (AWS S3 khi cấu hình AwsS3:Bucket; fallback Drive/Local).
 /// Dùng cho ảnh cua — trả URL ổn định để lưu DB.

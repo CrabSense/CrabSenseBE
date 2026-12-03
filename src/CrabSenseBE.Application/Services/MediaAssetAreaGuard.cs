@@ -1,6 +1,7 @@
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Entities;
+using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 
 namespace CrabSenseBE.Application.Services;
@@ -23,7 +24,7 @@ internal sealed class MediaAssetAreaGuard
         {
             var actor = await _scope.CurrentUserAsync(ct);
             if (actor is null || actor.Id != asset.UploadedBy
-                || actor.Role == CrabSenseBE.Domain.Enums.UserRole.SystemAdministrator)
+                || actor.Role == UserRole.SystemAdministrator)
                 throw AppException.Forbidden("Ảnh chờ đăng ký chỉ thuộc người đã tải lên.");
             return;
         }
@@ -32,6 +33,22 @@ internal sealed class MediaAssetAreaGuard
         var required = await AreaIdsAsync(asset, ct);
         if (required.Count == 0 || required.Any(id => !allowed.Contains(id)))
             throw AppException.Forbidden("Bạn không có quyền truy cập media ngoài khu được phân công.");
+        if (asset.Notes?.StartsWith("rail-run:", StringComparison.Ordinal) == true)
+            await EnsureRailPictureAsync(asset, ct);
+    }
+
+    // 2026-12-01 10:03 (+07): ảnh chụp từ khung ray: quản lý trại xem trong khu của mình; nhân viên chỉ xem hộp đang được
+    // giao kiểm tra (việc chưa xong, chưa hủy; quá hạn vẫn còn là đang giao); quản trị viên trại không xem.
+    private async Task EnsureRailPictureAsync(MediaAsset asset, CancellationToken ct)
+    {
+        var actor = await _scope.CurrentUserAsync(ct);
+        if (actor is null || actor.Role == UserRole.FarmManager) return;
+        if (actor.Role == UserRole.FarmStaff && asset.BoxId is Guid boxId
+            && await _uow.BoxInspectionAssignments.AnyAsync(
+                x => x.BoxId == boxId && x.AssignedToUserId == actor.Id
+                    && x.Status == BoxInspectionStatus.Assigned, ct))
+            return;
+        throw AppException.Forbidden("Ảnh khung ray chỉ quản lý trại và nhân viên được giao kiểm tra hộp đó xem được.");
     }
 
     public async Task<bool> CanAccessAsync(MediaAsset asset, CancellationToken ct)

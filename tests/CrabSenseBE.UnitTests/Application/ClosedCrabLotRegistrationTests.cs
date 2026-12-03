@@ -6,6 +6,7 @@ using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.Domain.Enums;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -89,6 +90,58 @@ public sealed class ClosedCrabLotRegistrationTests
     }
 
     [Fact]
+public async Task CreateCrab_ProtectedWorkflowStates_AreRejectedWithoutMutation()
+{
+    var lot = new CrabLot
+    {
+        Id = Guid.NewGuid(),
+        Quantity = 10,
+        Status = CrabLotStatuses.PendingApproval
+    };
+
+    var fixture = Fixture(lot);
+
+    var pendingApproval = () => fixture.Service.CreateCrabAsync(
+        new CreateCrabRequest(lot.Id));
+
+    var pendingError = await pendingApproval
+        .Should().ThrowAsync<AppException>();
+
+    pendingError.Which.StatusCode.Should().Be(409);
+
+    lot.Status = CrabLotStatuses.Completed;
+
+    var completed = () => fixture.Service.CreateCrabAsync(
+        new CreateCrabRequest(lot.Id));
+
+    var completedError = await completed
+        .Should().ThrowAsync<AppException>();
+
+    completedError.Which.StatusCode.Should().Be(409);
+
+    lot.Status = "InvalidStatus";
+
+    var invalid = () => fixture.Service.CreateCrabAsync(
+        new CreateCrabRequest(lot.Id));
+
+    var invalidError = await invalid
+        .Should().ThrowAsync<AppException>();
+
+    invalidError.Which.StatusCode.Should().Be(409);
+
+    fixture.Crabs.Verify(
+        repo => repo.AddAsync(
+            It.IsAny<Crab>(),
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+
+    fixture.UnitOfWork.Verify(
+        unit => unit.SaveChangesAsync(
+            It.IsAny<CancellationToken>()),
+        Times.Never);
+}
+
+    [Fact]
     public void UpdateCrabRequest_DoesNotExposeCrabLotId()
     {
         typeof(UpdateCrabRequest).GetProperty(nameof(Crab.CrabLotId))
@@ -132,6 +185,22 @@ public sealed class ClosedCrabLotRegistrationTests
                     FarmingAreaId = areaA.Id
                 }));
         var uow = new Mock<IUnitOfWork>();
+
+        // This scenario verifies area authorization for a legacy
+        // crab lot without an inbound inspection assignment.
+        var inspectionAssignments =
+            new Mock<IRepository<CrabLotInspectionAssignment>>();
+
+        inspectionAssignments.Setup(
+                repository => repository.AnyAsync(
+                    It.IsAny<System.Linq.Expressions.Expression<
+                        Func<CrabLotInspectionAssignment, bool>>>(),
+                    It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        uow.Setup(
+                unit => unit.CrabLotInspectionAssignments)
+            .Returns(inspectionAssignments.Object);
         uow.Setup(unit => unit.CrabLots).Returns(lots.Object);
         uow.Setup(unit => unit.FarmingAreas).Returns(areas.Object);
         uow.Setup(unit => unit.FarmingRows).Returns(rows.Object);

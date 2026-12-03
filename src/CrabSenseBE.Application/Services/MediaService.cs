@@ -28,12 +28,17 @@ public class MediaService : IMediaService
     private readonly IMediaStorageService _storage;
     private readonly MediaAssetAreaGuard _areaGuard;
     private readonly FarmAreaScope _areas;
+    // 2026-12-02 14:45 (+07): true chỉ cho kiosk gửi ảnh khung ray bằng khóa trại (không có người đăng nhập).
+    // Quyền đã kiểm bằng EdgeKeyGuard + phiếu RailDesk.PrepareImageAsync trước khi gọi, nên bỏ qua kiểm theo khu.
+    private readonly bool _trustedEdge;
 
     public MediaService(
         IUnitOfWork uow,
         IMediaStorageService storage,
-        ICurrentUserService? currentUser = null)
+        ICurrentUserService? currentUser = null,
+        bool trustedEdge = false)
     {
+        _trustedEdge = trustedEdge;
         _uow = uow;
         _storage = storage;
         _areaGuard = new MediaAssetAreaGuard(uow, currentUser);
@@ -48,6 +53,10 @@ public class MediaService : IMediaService
         Guid? uploadedBy,
         CancellationToken ct = default)
     {
+        // Server-controlled evidence markers cannot be supplied
+        // through the generic media upload endpoint.
+        CrabLotInspectionEvidenceGuard
+            .EnsureMarkerIsNotReserved(meta.Notes);
         var category = (meta.Category ?? "image").Trim().ToLowerInvariant();
         if (!AllowedCategories.Contains(category))
             throw AppException.BadRequest("Category phải là image | video | log.");
@@ -57,7 +66,7 @@ public class MediaService : IMediaService
         var safeFileName = ValidateFileName(fileName, category);
         var validatedContentType = ValidateContent(
             fileStream, category, contentType);
-        if (meta.SharePublic)
+        if (meta.SharePublic && !_trustedEdge)
             await EnsureCanPublishAsync(ct);
 
         var entityType = meta.RelatedEntityType
@@ -66,18 +75,19 @@ public class MediaService : IMediaService
                 : meta.DeviceId is Guid ? "device"
                 : meta.Category);
         var entityId = meta.RelatedEntityId ?? meta.CrabId ?? meta.BoxId ?? meta.DeviceId;
-        await _areaGuard.EnsureAsync(new MediaAsset
-        {
-            BoxId = meta.BoxId,
-            CrabId = meta.CrabId,
-            DeviceId = meta.DeviceId,
-            RelatedEntityType = meta.RelatedEntityType,
-            RelatedEntityId = meta.RelatedEntityId
-        }, ct);
+        if (!_trustedEdge)
+            await _areaGuard.EnsureAsync(new MediaAsset
+            {
+                BoxId = meta.BoxId,
+                CrabId = meta.CrabId,
+                DeviceId = meta.DeviceId,
+                RelatedEntityType = meta.RelatedEntityType,
+                RelatedEntityId = meta.RelatedEntityId
+            }, ct);
         if (meta.ServerFolder is not null &&
-            (meta.SharePublic || category != "image" || meta.DeviceId is null ||
-             !meta.ServerFolder.StartsWith(MediaStorageLayout.Water + "/", StringComparison.Ordinal)))
-            throw AppException.BadRequest("Invalid private water sample storage context.");
+            ((meta.SharePublic && !meta.AllowPublicServerFolder) || category != "image" || meta.DeviceId is null ||
+             !MediaStorageLayout.IsTrustedPrivateFolder(meta.ServerFolder)))
+            throw AppException.BadRequest("Invalid private storage context.");
         if (meta.ServerFolder is null &&
             (meta.Notes?.StartsWith("water-batch:", StringComparison.OrdinalIgnoreCase) == true ||
              meta.Notes?.StartsWith("water-bench:", StringComparison.OrdinalIgnoreCase) == true))
@@ -179,26 +189,60 @@ public class MediaService : IMediaService
         return ApiResponse<MediaAssetDto>.Ok(Map(asset));
     }
 
-    public async Task<ApiResponse<MediaShareResultDto>> ShareAsync(Guid id, CancellationToken ct = default)
+
+    public async Task<ApiResponse<MediaShareResultDto>> ShareAsync(
+        Guid id,
+        CancellationToken ct = default)
     {
         await EnsureCanPublishAsync(ct);
-        var asset = await _uow.MediaAssets.GetByIdAsync(id, ct)
+
+        var asset = await _uow.MediaAssets.GetByIdAsync(
+            id,
+            ct)
             ?? throw AppException.NotFound("MediaAsset");
+
         await _areaGuard.EnsureAsync(asset, ct);
 
-        if (asset.Notes?.StartsWith("water-batch:", StringComparison.OrdinalIgnoreCase) == true ||
-            asset.Notes?.StartsWith("water-bench:", StringComparison.OrdinalIgnoreCase) == true)
-            throw AppException.Forbidden("Water batch evidence must remain private.");
-        var link = await _storage.EnsureShareLinkAsync(asset.StorageKey, ct);
+        await CrabLotInspectionEvidenceGuard
+            .EnsureMediaMutationAllowedAsync(
+                _uow,
+                asset,
+                ct);
+
+        if (asset.Notes?.StartsWith(
+                "water-batch:",
+                StringComparison.OrdinalIgnoreCase) == true ||
+            asset.Notes?.StartsWith(
+                "water-bench:",
+                StringComparison.OrdinalIgnoreCase) == true)
+        {
+            throw AppException.Forbidden(
+                "Water batch evidence must remain private.");
+        }
+
+        var link = await _storage.EnsureShareLinkAsync(
+            asset.StorageKey,
+            ct);
+
         asset.ShareLink = link;
         asset.IsShared = true;
+
         if (string.IsNullOrWhiteSpace(asset.WebViewLink))
+        {
             asset.WebViewLink = link;
+        }
 
         _uow.MediaAssets.Update(asset);
+
         await _uow.SaveChangesAsync(ct);
-        return ApiResponse<MediaShareResultDto>.Ok(new MediaShareResultDto(asset.Id, link, true));
+
+        return ApiResponse<MediaShareResultDto>.Ok(
+            new MediaShareResultDto(
+                asset.Id,
+                link,
+                true));
     }
+
 
     public async Task<MediaContentResult> OpenContentAsync(
         Guid id,
@@ -225,19 +269,47 @@ public class MediaService : IMediaService
             asset.SizeBytes);
     }
 
-    public async Task<ApiResponse> DeleteAsync(Guid id, CancellationToken ct = default)
-    {
-        var asset = await _uow.MediaAssets.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("MediaAsset");
-        await _areaGuard.EnsureAsync(asset, ct);
 
-        if (asset.Notes?.StartsWith("water-bench:", StringComparison.OrdinalIgnoreCase) == true)
-            throw AppException.Forbidden("WaterBench evidence is retained; deletion requires a reviewed retention workflow.");
-        await _storage.DeleteAsync(asset.StorageKey, ct);
+    public async Task<ApiResponse> DeleteAsync(
+        Guid id,
+        CancellationToken ct = default)
+    {
+        var asset = await _uow.MediaAssets.GetByIdAsync(
+            id,
+            ct)
+            ?? throw AppException.NotFound("MediaAsset");
+
+        if (!_trustedEdge)
+            await _areaGuard.EnsureAsync(asset, ct);
+
+        // This validation must execute before external storage
+        // deletion because database rollback cannot restore a file.
+        await CrabLotInspectionEvidenceGuard
+            .EnsureMediaMutationAllowedAsync(
+                _uow,
+                asset,
+                ct);
+
+        if (asset.Notes?.StartsWith(
+                "water-bench:",
+                StringComparison.OrdinalIgnoreCase) == true)
+        {
+            throw AppException.Forbidden(
+                "WaterBench evidence is retained; " +
+                "deletion requires a reviewed retention workflow.");
+        }
+
+        await _storage.DeleteAsync(
+            asset.StorageKey,
+            ct);
+
         _uow.MediaAssets.Remove(asset);
+
         await _uow.SaveChangesAsync(ct);
+
         return ApiResponse.Ok("Deleted.");
     }
+
 
     private static MediaAssetDto Map(MediaAsset a) => new(
         a.Id, a.Category, a.FileName, a.ContentType, a.SizeBytes, a.Provider, string.Empty,

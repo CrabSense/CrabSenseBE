@@ -31,4 +31,8 @@
     <ProjectReference Include="..\CrabSenseBE.Domain\CrabSenseBE.Domain.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="CrabSenseBE.UnitTests" />
+  </ItemGroup>
+
 </Project>

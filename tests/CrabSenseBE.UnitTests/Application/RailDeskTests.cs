@@ -26,7 +26,19 @@ public class RailDeskTests
         area.Administrators.Add(farmAdmin);
         var manager = Person(UserRole.FarmManager, "qlt");
         var staff = Person(UserRole.FarmStaff, "nv");
-        db.AddRange(area, row, box, device, admin, farmAdmin, manager, staff);
+
+        manager.OwningFarmAdministratorId = farmAdmin.Id;
+        staff.OwningFarmAdministratorId = farmAdmin.Id;
+
+        db.AddRange(
+            area,
+            row,
+            box,
+            device,
+            admin,
+            farmAdmin,
+            manager,
+            staff);
         db.FarmManagerAssignments.Add(new FarmManagerAssignment
         {
             ManagerUserId = manager.Id,
@@ -42,14 +54,15 @@ public class RailDeskTests
         });
         await db.SaveChangesAsync();
 
-        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-01", row.Id, null);
-        await Desk(db, admin.Id).SetLimitsAsync(railId, 800, 600);
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-01");
+        await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
-        await Desk(db, admin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
+        await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
         await Desk(db, manager.Id).RequestCaptureAsync(railId, box.Id);
 
         var status = await Desk(db, manager.Id).StatusAsync(railId);
-        status.SchedulePaused.Should().BeTrue();
+        // 2026-12-01 20:03 (+07): áp dụng vùng khi chưa có điểm nào ngoài vùng thì không dừng lịch.
+        status.SchedulePaused.Should().BeFalse();
         status.MaxX.Should().Be(800);
         status.Waiting.Should().Be(1);
         (await db.RailBoxSlots.SingleAsync()).StopStatus.Should().Be("valid");
@@ -60,12 +73,50 @@ public class RailDeskTests
         error.Which.Message.Should().Be("BR-83");
         (await Desk(db, staff.Id).Awaiting(d => d.StatusAsync(railId)).Should().ThrowAsync<AppException>())
             .Which.StatusCode.Should().Be(403);
-        (await Desk(db, farmAdmin.Id).Awaiting(d => d.StatusAsync(railId)).Should().ThrowAsync<AppException>())
+        // 2026-11-30 23:43 (+07): quản trị hệ thống không xem trạng thái khung của trại; quản trị viên trại thì xem được.
+        (await Desk(db, admin.Id).Awaiting(d => d.StatusAsync(railId)).Should().ThrowAsync<AppException>())
             .Which.StatusCode.Should().Be(403);
-        (await Desk(db, manager.Id).Awaiting(d => d.ListAsync()).Should().ThrowAsync<AppException>())
-            .Which.StatusCode.Should().Be(403);
+        (await Desk(db, farmAdmin.Id).StatusAsync(railId)).Id.Should().Be(railId);
+        // 2026-11-29 19:48 (+07): quản lý trại nay đọc được danh sách khung của khu mình.
+        (await Desk(db, manager.Id).ListAsync()).Should().ContainSingle(x => x.Id == railId);
         await Desk(db, farmAdmin.Id).SetLayoutAsync(railId, 3, 2);
+        await Desk(db, farmAdmin.Id).SetLayoutAsync(railId, 10, 12);
+        (await db.CameraRails.SingleAsync(x => x.Id == railId)).TierCount.Should().Be(10);
+        await Desk(db, farmAdmin.Id).Awaiting(d => d.SetLayoutAsync(railId, 0, 2))
+            .Should().ThrowAsync<AppException>().WithMessage("BR-75");
         (await db.OperationLogs.AnyAsync(x => x.EntityId == railId && x.Details!.Contains("=>"))).Should().BeTrue();
+    }
+
+    // 2026-11-29 20:57 (+07): hai lần chạy tay liên tiếp phải có mốc khác nhau.
+    [Fact]
+    public async Task Each_manual_move_gets_its_own_issue_stamp()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-A01", Name = "Nha 1" };
+        var device = new Device { DeviceCode = "RailCam-01", FarmingAreaId = area.Id, DeviceType = "esp32" };
+        var admin = Person(UserRole.SystemAdministrator, "qtht");
+        var owner = Person(UserRole.FarmAdministrator, "qtvt");
+        area.Administrators.Add(owner);
+        db.AddRange(area, device, admin, owner);
+        await db.SaveChangesAsync();
+
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-01");
+        var desk = Desk(db, owner.Id);
+        await desk.SetLimitsAsync(railId, 800, 600);
+
+        await desk.JogAsync(railId, "x", 10);
+        var first = await desk.JobForDeviceAsync("RailCam-01");
+        var again = await desk.JobForDeviceAsync("RailCam-01");
+        first!.IssuedAt.Should().NotBeNull();
+        again!.IssuedAt.Should().Be(first.IssuedAt);
+
+        await desk.ReportAsync(new RailReport("RailCam-01", "moved", X: 10, Z: 0));
+        (await desk.JobForDeviceAsync("RailCam-01")).Should().BeNull();
+        await Task.Delay(5);
+        await desk.JogAsync(railId, "x", 10);
+        var second = await desk.JobForDeviceAsync("RailCam-01");
+        second!.IssuedAt.Should().NotBe(first.IssuedAt);
     }
 
     [Fact]
@@ -81,6 +132,7 @@ public class RailDeskTests
         var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt2");
         area.Administrators.Add(farmAdmin);
         var manager = Person(UserRole.FarmManager, "qlt2");
+        manager.OwningFarmAdministratorId = farmAdmin.Id;
         db.AddRange(area, row, box, device, admin, farmAdmin, manager);
         db.FarmManagerAssignments.Add(new FarmManagerAssignment
         {
@@ -90,22 +142,22 @@ public class RailDeskTests
         });
         await db.SaveChangesAsync();
 
-        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-02", row.Id, null);
-        await Desk(db, admin.Id).SetLimitsAsync(railId, 800, 600);
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-02");
+        await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
-        await Desk(db, admin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
-        await Desk(db, admin.Id).HomeAsync(railId);
-        await Desk(db, admin.Id).ResumeAsync(railId);
+        await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
+        await PutHome(db, railId);
+        await Desk(db, farmAdmin.Id).ResumeAsync(railId);
         await Desk(db, manager.Id).RequestCaptureAsync(railId, box.Id);
 
-        var moving = await Desk(db, admin.Id).StartNextAsync(railId);
+        var moving = await Desk(db, farmAdmin.Id).StartNextAsync(railId);
         moving.CurrentKind.Should().Be("immediate");
-        await Desk(db, admin.Id).MarkStoppedAsync(railId);
-        await Desk(db, admin.Id).AcceptImageAsync(railId, box.Id);
-        var scheduled = await Desk(db, admin.Id).StartNextAsync(railId);
-        scheduled.CurrentKind.Should().Be("scheduled");
-        var run = await db.RailCaptureRuns.SingleAsync(x => x.Phase == "moving");
-        run.FinishedAt.Should().BeNull();
+        await Desk(db, farmAdmin.Id).MarkStoppedAsync(railId);
+        await Desk(db, farmAdmin.Id).AcceptImageAsync(railId, box.Id);
+        (await db.RailCaptureRequests.SingleAsync()).Status.Should().Be("done");
+        var idle = await Desk(db, farmAdmin.Id).StartNextAsync(railId);
+        idle.CurrentKind.Should().BeNull();
+        (await db.RailCaptureRuns.SingleAsync()).Phase.Should().Be("done");
     }
 
     [Fact]
@@ -121,6 +173,7 @@ public class RailDeskTests
         var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt3");
         area.Administrators.Add(farmAdmin);
         var manager = Person(UserRole.FarmManager, "qlt3");
+        manager.OwningFarmAdministratorId = farmAdmin.Id;
         db.AddRange(area, row, box, device, admin, farmAdmin, manager);
         db.FarmManagerAssignments.Add(new FarmManagerAssignment
         {
@@ -130,43 +183,64 @@ public class RailDeskTests
         });
         await db.SaveChangesAsync();
 
-        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-03", row.Id, null);
-        await Desk(db, admin.Id).SetLimitsAsync(railId, 800, 600);
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-03");
+        await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
-        await Desk(db, admin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
-        await Desk(db, admin.Id).HomeAsync(railId);
-        await Desk(db, admin.Id).ResumeAsync(railId);
+        await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
+        await PutHome(db, railId);
+        await Desk(db, farmAdmin.Id).ResumeAsync(railId);
         var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, FarmZone());
         var later = (local.Hour * 60 + local.Minute + 30) % 1440;
-        await Desk(db, admin.Id).AddScheduleAsync(railId, later, "1111111");
+        await Desk(db, farmAdmin.Id).AddScheduleAsync(railId, later, "1111111");
         await Desk(db, manager.Id).RequestCaptureAsync(railId, box.Id);
 
-        var moving = await Desk(db, admin.Id).StartNextAsync(railId);
+        var moving = await Desk(db, farmAdmin.Id).StartNextAsync(railId);
         moving.CurrentKind.Should().Be("immediate");
-        await Desk(db, admin.Id).MarkStoppedAsync(railId);
-        await Desk(db, admin.Id).AcceptImageAsync(railId, box.Id, null);
-        var idle = await Desk(db, admin.Id).StartNextAsync(railId);
+        await Desk(db, farmAdmin.Id).MarkStoppedAsync(railId);
+        await Desk(db, farmAdmin.Id).AcceptImageAsync(railId, box.Id, null);
+        var idle = await Desk(db, farmAdmin.Id).StartNextAsync(railId);
         idle.CurrentKind.Should().BeNull();
         (await db.RailCaptureRuns.SingleAsync()).Phase.Should().Be("done");
         (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode)).Should().BeNull();
 
         var scheduleId = (await db.RailCaptureSchedules.SingleAsync()).Id;
-        await Desk(db, admin.Id).UpdateScheduleAsync(railId, scheduleId, later, "0111111", false);
-        await Desk(db, admin.Id).DeleteScheduleAsync(railId, scheduleId);
-        await Desk(db, admin.Id).JogAsync(railId, "x", 20);
+        await Desk(db, farmAdmin.Id).UpdateScheduleAsync(railId, scheduleId, later, "0111111", false);
+        await Desk(db, farmAdmin.Id).DeleteScheduleAsync(railId, scheduleId);
+        (await Desk(db, farmAdmin.Id).StartNextAsync(railId)).CurrentKind.Should().BeNull();
+        await Desk(db, farmAdmin.Id).RunDueAsync();
+        (await Desk(db, farmAdmin.Id).StatusAsync(railId)).CurrentKind.Should().BeNull();
+        var openMinute = local.Hour * 60 + local.Minute;
+        await Desk(db, farmAdmin.Id).AddScheduleAsync(railId, openMinute, "1111111");
+        await Desk(db, farmAdmin.Id).JogAsync(railId, "x", 20);
         var jog = await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode);
         jog!.Axis.Should().Be("x");
         jog.Distance.Should().Be(20);
-        await Desk(db, admin.Id).CancelAsync(railId);
-        await Desk(db, admin.Id).SetCaptureAsync(railId, 40, 300, false, 0);
-        (await Desk(db, admin.Id).StartNextAsync(railId)).CurrentKind.Should().Be("scheduled");
+        await Desk(db, farmAdmin.Id).CancelAsync(railId);
+        await Desk(db, farmAdmin.Id).SetCaptureAsync(railId, 40, 300, false, 0);
+        await Desk(db, farmAdmin.Id).RunDueAsync();
+        (await Desk(db, farmAdmin.Id).StatusAsync(railId)).CurrentKind.Should().Be("scheduled");
         (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("received");
         var leasedRail = await db.CameraRails.SingleAsync();
         leasedRail.CurrentLeasedAt = DateTime.UtcNow.AddMinutes(-6);
+        var openRun = await db.RailCaptureRuns.SingleAsync(x => x.FinishedAt == null);
+        openRun.StartedAt = DateTime.UtcNow.AddMinutes(-6);
         await db.SaveChangesAsync();
-        (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("unknown");
-        await Desk(db, admin.Id).FailCaptureAsync(railId);
-        (await db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(1);
+        (await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode))!.Phase.Should().Be("received");
+        await Desk(db, farmAdmin.Id).RunDueAsync();
+        var expired = await db.CameraRails.SingleAsync();
+        expired.CurrentKind.Should().BeNull();
+        expired.IsHomed.Should().BeFalse();
+        (await db.RailCaptureRuns.SingleAsync(x => x.Kind == "scheduled")).Phase.Should().Be("unknown");
+        (await db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
+    }
+
+    // 2026-11-29 20:15 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
+    private static async Task PutHome(AppDbContext db, Guid railId)
+    {
+        var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
+        rail.IsHomed = true;
+        rail.LastHomedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
     }
 
     private static TimeZoneInfo FarmZone()
@@ -193,6 +267,119 @@ public class RailDeskTests
         Role = role,
         IsActive = true
     };
+
+    // 2026-12-01 10:25 (+07): đăng ký chỉ bằng mã bộ mạch; một mạch gồm cả camera và TMC2209.
+    [Fact]
+    public async Task Registering_with_a_board_code_creates_or_reuses_the_device()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-A05", Name = "Nha 5" };
+        var other = new FarmingArea { Code = "AREA-A06", Name = "Nha 6" };
+        var spare = new Device { DeviceCode = "RailCam-Spare", DeviceType = "esp32" };
+        var elsewhere = new Device { DeviceCode = "RailCam-Other", FarmingAreaId = other.Id, DeviceType = "esp32" };
+        var admin = Person(UserRole.SystemAdministrator, "qtht5");
+        db.AddRange(area, other, spare, elsewhere, admin);
+        await db.SaveChangesAsync();
+        var desk = Desk(db, admin.Id);
+
+        var first = await desk.RegisterAsync(area.Id, null, "RAY-A", controllerCode: " RailCam-New ");
+        var created = await db.Devices.SingleAsync(x => x.DeviceCode == "RailCam-New");
+        created.FarmingAreaId.Should().Be(area.Id);
+        (await db.CameraRails.SingleAsync(x => x.Id == first)).ControllerDeviceId.Should().Be(created.Id);
+
+        // Mã đã có mà chưa thuộc khu nào thì dùng lại và nhận khu này, không phân biệt hoa thường.
+        var second = await desk.RegisterAsync(area.Id, null, "RAY-B", controllerCode: "railcam-spare");
+        (await db.CameraRails.SingleAsync(x => x.Id == second)).ControllerDeviceId.Should().Be(spare.Id);
+        (await db.Devices.SingleAsync(x => x.Id == spare.Id)).FarmingAreaId.Should().Be(area.Id);
+        (await db.Devices.CountAsync()).Should().Be(3);
+
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C", controllerCode: "RailCam-Other"))
+            .Should().ThrowAsync<AppException>().WithMessage("Bộ điều khiển không thuộc khu này.");
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C", controllerCode: "RailCam-New"))
+            .Should().ThrowAsync<AppException>().WithMessage("Bộ điều khiển đã gắn khung ray khác.");
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C", controllerCode: "Mạch số 1"))
+            .Should().ThrowAsync<AppException>();
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-C"))
+            .Should().ThrowAsync<AppException>().WithMessage("Nhập mã bộ mạch.");
+        (await db.CameraRails.CountAsync()).Should().Be(2);
+
+        // Đổi sang mạch khác khi sửa khung: mạch mới được tạo.
+        await desk.UpdateRailAsync(first, null, "RAY-A", null, null, controllerCode: "RailCam-Swap");
+        var swapped = await db.Devices.SingleAsync(x => x.DeviceCode == "RailCam-Swap");
+        (await db.CameraRails.SingleAsync(x => x.Id == first)).ControllerDeviceId.Should().Be(swapped.Id);
+    }
+
+    // 2026-12-01 10:39 (+07): quản trị viên trại chọn khu mà khung chạy.
+    [Fact]
+    public async Task Farm_administrator_moves_an_empty_idle_rail_between_own_areas()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var first = new FarmingArea { Code = "AREA-M1", Name = "Nha 1" };
+        var second = new FarmingArea { Code = "AREA-M2", Name = "Nha 2" };
+        var foreign = new FarmingArea { Code = "AREA-M3", Name = "Nha 3" };
+        var row = new FarmingRow { FarmingAreaId = first.Id, Code = "DAY-M1", Name = "Day 1" };
+        var box = new Box { FarmingRowId = row.Id, Code = "M-01" };
+        var oldKiosk = new FarmKiosk { Code = "K-M1", FarmingAreaId = first.Id };
+        var newKiosk = new FarmKiosk { Code = "K-M2", FarmingAreaId = second.Id };
+        var admin = Person(UserRole.SystemAdministrator, "qtht-m");
+        var owner = Person(UserRole.FarmAdministrator, "qtvt-m");
+        first.Administrators.Add(owner);
+        second.Administrators.Add(owner);
+        db.AddRange(first, second, foreign, row, box, oldKiosk, newKiosk, admin, owner);
+        await db.SaveChangesAsync();
+        var platform = Desk(db, admin.Id);
+        var desk = Desk(db, owner.Id);
+        var railId = await platform.RegisterAsync(
+            first.Id, null, "RAY-M", oldKiosk.Id, controllerCode: "RailCam-Move");
+        await desk.SetRowAsync(railId, row.Id);
+        await desk.SetLimitsAsync(railId, 800, 600);
+        await desk.AssignSlotAsync(railId, box.Id, 0, 0);
+
+        await desk.Awaiting(d => d.SetAreaAsync(railId, second.Id)).Should().ThrowAsync<AppException>()
+            .WithMessage("Gỡ hết hộp khỏi ô trước khi chuyển khung sang khu khác.");
+        await desk.RemoveSlotAsync(railId, box.Id);
+        await desk.Awaiting(d => d.SetAreaAsync(railId, foreign.Id)).Should().ThrowAsync<AppException>();
+        await platform.Awaiting(d => d.SetAreaAsync(railId, second.Id)).Should().ThrowAsync<AppException>();
+
+        await desk.HomeAsync(railId);
+        await desk.Awaiting(d => d.SetAreaAsync(railId, second.Id)).Should().ThrowAsync<AppException>()
+            .WithMessage("BR-78");
+        await desk.CancelAsync(railId);
+
+        await desk.SetAreaAsync(railId, second.Id);
+
+        var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
+        rail.FarmingAreaId.Should().Be(second.Id);
+        rail.FarmingRowId.Should().BeNull();
+        rail.KioskId.Should().Be(newKiosk.Id);
+        rail.IsHomed.Should().BeFalse();
+        (await db.Devices.SingleAsync(x => x.Id == rail.ControllerDeviceId)).FarmingAreaId.Should().Be(second.Id);
+    }
+
+    [Fact]
+    public async Task Register_stores_frame_width_and_height()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-SZ", Name = "Nha SZ" };
+        // 2026-12-02 20:45 (+07): trả việc đăng ký khung về Quản trị hệ thống; Quản trị viên trại không đăng ký được.
+        var admin = Person(UserRole.FarmAdministrator, "qtvt-sz");
+        area.Administrators.Add(admin);
+        var system = Person(UserRole.SystemAdministrator, "qtht-sz");
+        db.AddRange(area, admin, system);
+        await db.SaveChangesAsync();
+        var desk = Desk(db, system.Id);
+        var railId = await desk.RegisterAsync(area.Id, null, "RAY-SZ", controllerCode: "RailCam-SZ",
+            maxX: 820, maxZ: 800);
+        var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
+        rail.MaxXmm.Should().Be(820);
+        rail.MaxZmm.Should().Be(800);
+        (await desk.PlatformListAsync()).Single().MaxX.Should().Be(820);
+        await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-BAD", controllerCode: "RailCam-BAD",
+            maxX: 10, maxZ: 800)).Should().ThrowAsync<AppException>().WithMessage("BR-75");
+    }
 
     private sealed class FixedUser(Guid userId) : ICurrentUserService
     {

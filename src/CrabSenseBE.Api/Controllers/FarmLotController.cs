@@ -4,6 +4,7 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Http;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 
@@ -39,6 +40,599 @@ public class CrabLotsController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Create([FromBody] CreateCrabLotRequest req, CancellationToken ct)
         => Ok(await _service.CreateLotAsync(req, ct));
+
+
+    /// <summary>
+    /// [WF-01] Performs a direct Farm Manager inspection
+    /// of an inbound crab lot.
+    /// </summary>
+    /// <remarks>
+    /// The authenticated Farm Manager must be active and authorized
+    /// to manage every farming area associated with the crab lot.
+    ///
+    /// The crab lot must be pending, open, and unstocked.
+    ///
+    /// A successful inspection is accepted immediately.
+    /// A Good result transitions the lot to Allocating.
+    /// A Bad result transitions the lot to Cancelled.
+    ///
+    /// Accepted inspection evidence cannot be modified or resubmitted.
+    /// </remarks>
+    [HttpPost("{id:guid}/inspections/direct")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotInspectionDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> CreateDirectInspection(
+        [FromRoute] Guid id,
+        [FromBody] CreateDirectCrabLotInspectionRequest request,
+        [FromServices] ICrabLotInspectionService inspectionService,
+        CancellationToken ct)
+    {
+        var response =
+            await inspectionService.CreateDirectInspectionAsync(
+                id,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+    /// <summary>
+/// [WF-01] Assigns a Farm Staff member to inspect
+/// an entire inbound crab lot.
+/// </summary>
+/// <remarks>
+/// The authenticated Farm Manager must be authorized
+/// over every farming area associated with the crab lot.
+///
+/// The selected Staff must belong to the same Farm Administrator,
+/// report to the responsible Manager, and belong to a farming
+/// area associated with the lot.
+///
+/// The lot must be pending, open, unstocked, and must not
+/// already contain an inspection assignment.
+///
+/// The assignment is created without changing the lot status.
+/// </remarks>
+[HttpPost("{id:guid}/inspections/assign")]
+[Authorize(Roles = AppRoles.FarmManager)]
+[Consumes("application/json")]
+[ProducesResponseType(
+    typeof(ApiResponse<CrabLotInspectionDetailDto>),
+    StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status400BadRequest)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
+[ProducesResponseType(StatusCodes.Status404NotFound)]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+[ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+public async Task<IActionResult> AssignStaffInspection(
+    [FromRoute] Guid id,
+    [FromBody] AssignCrabLotInspectionRequest request,
+    [FromServices] ICrabLotStaffInspectionService inspectionService,
+    CancellationToken ct)
+{
+    var response =
+        await inspectionService.AssignStaffInspectionAsync(
+            id,
+            request,
+            ct);
+
+    return Ok(response);
+}
+
+/// <summary>
+/// [WF-01] Reassigns an existing Staff inspection task.
+/// </summary>
+/// <remarks>
+/// Only the responsible Manager may reassign the inspection.
+///
+/// Reassignment is permitted before the first report submission
+/// or after the latest report has received ChangesRequested.
+///
+/// Reassignment preserves the inspection assignment identity,
+/// responsible Manager, and historical report revisions.
+///
+/// The expected assignment version must match the current
+/// persisted assignment version.
+/// </remarks>
+[HttpPatch("{id:guid}/inspections/reassign")]
+[Authorize(Roles = AppRoles.FarmManager)]
+[Consumes("application/json")]
+[ProducesResponseType(
+    typeof(ApiResponse<CrabLotInspectionDetailDto>),
+    StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status400BadRequest)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
+[ProducesResponseType(StatusCodes.Status404NotFound)]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+[ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+public async Task<IActionResult> ReassignStaffInspection(
+    [FromRoute] Guid id,
+    [FromBody] ReassignCrabLotInspectionRequest request,
+    [FromServices] ICrabLotStaffInspectionService inspectionService,
+    CancellationToken ct)
+{
+    var response =
+        await inspectionService.ReassignStaffInspectionAsync(
+            id,
+            request,
+            ct);
+
+    return Ok(response);
+}
+
+/// <summary>
+/// [WF-01] Submits a new Staff inspection report revision.
+/// </summary>
+/// <remarks>
+/// Only the currently assigned and authorized Farm Staff
+/// may submit an inspection report.
+///
+/// The first submission must not reference a previous report.
+///
+/// A corrected submission must reference the latest
+/// ChangesRequested report.
+///
+/// Submitted report content is immutable.
+/// Submission does not complete the inspection assignment
+/// or transition the crab lot out of Pending.
+///
+/// Evidence URLs must reference authorized registered
+/// images belonging to the crab lot.
+/// </remarks>
+[HttpPost("{id:guid}/inspections/reports")]
+[Authorize(Roles = AppRoles.FarmStaff)]
+[Consumes("application/json")]
+[ProducesResponseType(
+    typeof(ApiResponse<CrabLotInspectionDetailDto>),
+    StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status400BadRequest)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
+[ProducesResponseType(StatusCodes.Status404NotFound)]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+[ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+public async Task<IActionResult> SubmitInspectionReport(
+    [FromRoute] Guid id,
+    [FromBody] SubmitCrabLotInspectionReportRequest request,
+    [FromServices] ICrabLotStaffInspectionService inspectionService,
+    CancellationToken ct)
+{
+    var response =
+        await inspectionService.SubmitInspectionReportAsync(
+            id,
+            request,
+            ct);
+
+    return Ok(response);
+}
+
+/// <summary>
+/// [WF-01] Reviews the latest submitted Staff inspection report.
+/// </summary>
+/// <remarks>
+/// Only the responsible Manager may review the report,
+/// subject to current whole-lot authorization.
+///
+/// Supported actions are Accept and RequestChanges.
+///
+/// RequestChanges preserves the Pending crab lot and the
+/// Assigned inspection assignment.
+///
+/// Accept atomically accepts the report, completes the
+/// assignment, and transitions the crab lot.
+///
+/// Good transitions the lot to Allocating.
+/// Bad transitions the lot to Cancelled.
+///
+/// Review operations cannot modify submitted inspection content.
+/// </remarks>
+[HttpPost("{id:guid}/inspections/reports/{reportId:guid}/review")]
+[Authorize(Roles = AppRoles.FarmManager)]
+[Consumes("application/json")]
+[ProducesResponseType(
+    typeof(ApiResponse<CrabLotInspectionDetailDto>),
+    StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status400BadRequest)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
+[ProducesResponseType(StatusCodes.Status404NotFound)]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+[ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+public async Task<IActionResult> ReviewInspectionReport(
+    [FromRoute] Guid id,
+    [FromRoute] Guid reportId,
+    [FromBody] ReviewCrabLotInspectionReportRequest request,
+    [FromServices] ICrabLotStaffInspectionService inspectionService,
+    CancellationToken ct)
+{
+    var response =
+        await inspectionService.ReviewInspectionReportAsync(
+            id,
+            reportId,
+            request,
+            ct);
+
+    return Ok(response);
+}
+
+/// <summary>
+/// [WF-01] Returns authorized crab lot inspection details.
+/// </summary>
+/// <remarks>
+/// A Farm Manager must have full authorization over the lot.
+///
+/// Once an inspection assignment exists, only its responsible
+/// Manager may access the complete inspection history.
+///
+/// Farm Staff may access only their currently authorized
+/// inspection task and its latest report revision.
+///
+/// Staff responses do not expose historical evidence URLs.
+///
+/// This operation does not mutate workflow state
+/// or concurrency versions.
+/// </remarks>
+[HttpGet("{id:guid}/inspections")]
+[Authorize(
+    Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
+[ProducesResponseType(
+    typeof(ApiResponse<CrabLotInspectionDetailDto>),
+    StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status400BadRequest)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
+[ProducesResponseType(StatusCodes.Status404NotFound)]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+public async Task<IActionResult> GetInspectionDetails(
+    [FromRoute] Guid id,
+    [FromServices] ICrabLotStaffInspectionService inspectionService,
+    CancellationToken ct)
+{
+    var response =
+        await inspectionService.GetInspectionDetailsAsync(
+            id,
+            ct);
+
+    return Ok(response);
+}
+
+/// <summary>
+/// [WF-01] Returns inspection tasks visible to the current actor.
+/// </summary>
+/// <remarks>
+/// Farm Managers receive inspection tasks for which they
+/// remain the authorized responsible Manager.
+///
+/// Farm Staff receive only their currently authorized
+/// inspection assignments.
+///
+/// The response contains lightweight task summaries without
+/// detailed report history or evidence URLs.
+///
+/// An empty list is returned when no inspection tasks
+/// are visible to the current actor.
+/// </remarks>
+[HttpGet("inspection-tasks")]
+[Authorize(
+    Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
+[ProducesResponseType(
+    typeof(ApiResponse<IReadOnlyList<CrabLotInspectionTaskDto>>),
+    StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+public async Task<IActionResult> GetInspectionTasks(
+    [FromServices] ICrabLotStaffInspectionService inspectionService,
+    CancellationToken ct)
+{
+    var response =
+        await inspectionService.GetInspectionTasksAsync(ct);
+
+    return Ok(response);
+}
+
+
+    /// <summary>
+    /// [WF-01] Assigns an eligible Farm Staff member
+    /// to perform stocking for an inbound crab lot.
+    /// </summary>
+    /// <remarks>
+    /// Only the responsible inspection Farm Manager
+    /// may create the stocking assignment.
+    ///
+    /// The crab lot must have a canonical Accepted Good
+    /// inspection and remain open, unstocked, and Allocating.
+    ///
+    /// The selected Staff must belong to the responsible
+    /// Manager and the requested execution area.
+    ///
+    /// The selected area must have sufficient available
+    /// physical box capacity for the entire accepted
+    /// inspection target.
+    ///
+    /// The expected lot concurrency version must match
+    /// the current persisted lot version.
+    ///
+    /// This operation creates one independent stocking
+    /// assignment without starting stocking, reserving boxes,
+    /// or registering individual crabs.
+    /// </remarks>
+    [HttpPost("{id:guid}/stocking/assign")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingOperationDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(
+        StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(
+        StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(
+        StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(
+        StatusCodes.Status404NotFound)]
+    [ProducesResponseType(
+        StatusCodes.Status409Conflict)]
+    [ProducesResponseType(
+        StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> AssignStocking(
+        [FromRoute] Guid id,
+        [FromBody] AssignCrabLotStockingRequest request,
+        [FromServices]
+        ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.AssignStockingAsync(
+                id,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+
+
+    /// <summary>
+    /// [WF-01] Reassigns an existing stocking assignment
+    /// before stocking starts.
+    /// </summary>
+    /// <remarks>
+    /// Only the responsible inspection Farm Manager
+    /// may reassign stocking responsibility.
+    ///
+    /// Reassignment is permitted only while the stocking
+    /// assignment remains Assigned and unstarted.
+    ///
+    /// The replacement Staff and execution area must
+    /// satisfy current ownership, membership, authorization,
+    /// and physical box capacity requirements.
+    ///
+    /// Both expected concurrency versions must match
+    /// the current persisted lot and assignment versions.
+    ///
+    /// Reassignment preserves the assignment identity,
+    /// accepted inspection report, responsible Manager,
+    /// and registration target.
+    ///
+    /// An identical valid request may complete without
+    /// modifying persisted state or concurrency versions.
+    ///
+    /// This operation does not reserve physical boxes.
+    /// </remarks>
+    [HttpPatch("{id:guid}/stocking/reassign")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingOperationDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(
+        StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(
+        StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(
+        StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(
+        StatusCodes.Status404NotFound)]
+    [ProducesResponseType(
+        StatusCodes.Status409Conflict)]
+    [ProducesResponseType(
+        StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> ReassignStocking(
+        [FromRoute] Guid id,
+        [FromBody] ReassignCrabLotStockingRequest request,
+        [FromServices]
+        ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.ReassignStockingAsync(
+                id,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+
+
+    /// <summary>
+    /// [WF-01] Starts an existing stocking assignment.
+    /// </summary>
+    /// <remarks>
+    /// Only the currently assigned and authorized Farm Staff
+    /// member may start stocking.
+    ///
+    /// The Staff member's current ownership, membership,
+    /// responsible Manager, and farming area must match
+    /// the persisted stocking assignment.
+    ///
+    /// The responsible Manager must retain authorization
+    /// over every farming area associated with the crab lot.
+    ///
+    /// Canonical accepted inspection integrity, expected
+    /// concurrency versions, lifecycle state, and available
+    /// execution-area capacity must be revalidated.
+    ///
+    /// A successful operation transitions the stocking
+    /// assignment from Assigned to InProgress and atomically
+    /// records Assignment.StartedAt and CrabLot.StockedAt
+    /// using the same UTC timestamp.
+    ///
+    /// The crab lot remains Allocating.
+    ///
+    /// Starting stocking does not reserve boxes or create
+    /// individual crab registration records.
+    /// </remarks>
+    [HttpPost("{id:guid}/stocking/start")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingOperationDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(
+        StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(
+        StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(
+        StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(
+        StatusCodes.Status404NotFound)]
+    [ProducesResponseType(
+        StatusCodes.Status409Conflict)]
+    [ProducesResponseType(
+        StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> StartStocking(
+        [FromRoute] Guid id,
+        [FromBody] StartCrabLotStockingRequest request,
+        [FromServices]
+        ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.StartStockingAsync(
+                id,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+
+    /// <summary>
+    /// [WF-01] Returns authorized details of a
+    /// canonical crab lot stocking assignment.
+    /// </summary>
+    /// <remarks>
+    /// Only the responsible Farm Manager or currently
+    /// assigned Farm Staff may access the assignment.
+    ///
+    /// Current ownership, membership, Manager scope,
+    /// and canonical assignment integrity are validated.
+    ///
+    /// Both unstarted and started stocking assignments
+    /// are supported.
+    ///
+    /// Available physical box capacity is not a
+    /// requirement for authorized read access.
+    ///
+    /// This operation does not change persisted state
+    /// or concurrency versions.
+    /// </remarks>
+    [HttpGet("{id:guid}/stocking")]
+    [Authorize(
+        Roles = AppRoles.FarmManager + "," +
+                AppRoles.FarmStaff)]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingDetailDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(
+        StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(
+        StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(
+        StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(
+        StatusCodes.Status404NotFound)]
+    [ProducesResponseType(
+        StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> GetStockingDetails(
+        [FromRoute] Guid id,
+        [FromServices]
+        ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.GetStockingDetailsAsync(
+                id,
+                ct);
+
+        return Ok(response);
+    }
+
+
+
+    /// <summary>
+    /// [WF-01] Returns stocking tasks visible
+    /// to the currently authenticated actor.
+    /// </summary>
+    /// <remarks>
+    /// Farm Managers receive stocking assignments
+    /// for which they remain the responsible and
+    /// currently authorized Manager.
+    ///
+    /// Farm Staff receive only their currently
+    /// assigned and authorized stocking tasks.
+    ///
+    /// Assignments that no longer satisfy current
+    /// authorization are excluded from the result.
+    ///
+    /// Task summaries exclude historical inspection
+    /// evidence and unrelated farming area details.
+    ///
+    /// An empty list is returned when no stocking
+    /// assignments are visible to the current actor.
+    ///
+    /// This operation does not mutate persisted state.
+    /// </remarks>
+    [HttpGet("stocking-tasks")]
+    [Authorize(
+        Roles = AppRoles.FarmManager + "," +
+                AppRoles.FarmStaff)]
+    [ProducesResponseType(
+        typeof(ApiResponse<
+            IReadOnlyList<CrabLotStockingTaskDto>>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(
+        StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(
+        StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(
+        StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> GetStockingTasks(
+        [FromServices]
+        ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.GetStockingTasksAsync(ct);
+
+        return Ok(response);
+    }
+
+
+
 
     /// <summary>[UPDATE] Sửa thông tin lô — Farm Manager, trong khu được phân công.</summary>
     [HttpPut("{id:guid}")]

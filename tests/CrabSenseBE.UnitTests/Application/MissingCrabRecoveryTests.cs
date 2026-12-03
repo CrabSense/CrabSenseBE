@@ -7,6 +7,8 @@ using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -90,7 +92,6 @@ public sealed class MissingCrabRecoveryTests
             Uow.Setup(x => x.Crabs).Returns(Repo(new List<Crab> { Crab }, x => x.Id).Object);
             Uow.Setup(x => x.Boxes).Returns(boxes.Object);
             Uow.Setup(x => x.FarmingRows).Returns(rows.Object);
-            Uow.Setup(x => x.FarmingAreas).Returns(Repo(new List<FarmingArea> { Area }, x => x.Id).Object);
             Uow.Setup(x => x.CrabLots).Returns(Repo(new List<CrabLot> { Lot }, x => x.Id).Object);
             Uow.Setup(x => x.CrabLotAreas).Returns(Repo(new List<CrabLotArea> { new() { CrabLotId = Lot.Id, FarmingAreaId = Area.Id } }, _ => Guid.Empty).Object);
             Uow.Setup(x => x.CrabBoxAllocations).Returns(allocations.Object);
@@ -100,8 +101,35 @@ public sealed class MissingCrabRecoveryTests
             Uow.Setup(x => x.CrabMortalityRecords).Returns(Repo(new List<CrabMortalityRecord>(), x => x.Id).Object);
             Uow.Setup(x => x.HarvestAssignmentLines).Returns(Repo(new List<HarvestAssignmentLine>(), x => x.Id).Object);
             Uow.Setup(x => x.HarvestLines).Returns(Repo(new List<HarvestLine>(), x => x.Id).Object);
-            Uow.Setup(x => x.Users).Returns(Repo(new List<AppUser> { Manager }, x => x.Id).Object);
-            Uow.Setup(x => x.FarmManagerAssignments).Returns(Repo(new List<FarmManagerAssignment> { new() { ManagerUserId = Manager.Id, FarmingAreaId = Area.Id } }, _ => Guid.Empty).Object);
+
+            var administrator =
+                CreateAdministrator(Guid.NewGuid());
+
+            Manager.OwningFarmAdministratorId =
+                administrator.Id;
+
+            Area.Administrators.Clear();
+            Area.Administrators.Add(administrator);
+
+            Uow.SetupAuthorizationGraph(
+                users: new[]
+                {
+                    administrator,
+                    Manager
+                },
+                areas: new[]
+                {
+                    Area
+                },
+                managers: new[]
+                {
+                    CreateManagerAssignment(
+                        Manager.Id,
+                        Area.Id,
+                        administrator.Id)
+                },
+                staff: Array.Empty<FarmStaffAssignment>());
+
             Uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
             var user = new Mock<ICurrentUserService>();
             user.SetupGet(x => x.UserId).Returns(Manager.Id);

@@ -61,6 +61,9 @@ public sealed class ScopedSensorHistoryPostgresTests
         var staff=Actor("history-staff",UserRole.FarmStaff);
         var platform=Actor("history-platform",UserRole.SystemAdministrator);
         var outsider=Actor("history-outsider",UserRole.FarmStaff);
+        // 2026-12-02 13:30 (+07): quyền theo khu giờ cần Farm Administrator sở hữu Manager và Staff.
+        manager.OwningFarmAdministratorId=admin.Id;
+        staff.OwningFarmAdministratorId=admin.Id;
         admin.ManagedAreas.Add(area);
         var staffAssignment=new FarmStaffAssignment{StaffUserId=staff.Id,ManagerUserId=manager.Id,FarmingAreaId=area.Id,AssignedByUserId=admin.Id};
         const string key="synthetic-history-integration-device-key";

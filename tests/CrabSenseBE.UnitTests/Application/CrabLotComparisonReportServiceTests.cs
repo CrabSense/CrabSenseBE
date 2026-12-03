@@ -5,6 +5,8 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -78,19 +80,38 @@ public sealed class CrabLotComparisonReportServiceTests
             Role = role,
             IsActive = true
         };
-        var areas = new List<FarmingArea>
-        {
-            new()
-            {
-                Id = areaA, Code = "AREA-A", Name = "Khu A",
-                Administrators = role == UserRole.FarmAdministrator ? [user] : []
-            },
-            new()
-            {
-                Id = areaB, Code = "AREA-B", Name = "Khu B",
-                Administrators = role == UserRole.FarmAdministrator ? [user] : []
-            }
-        };
+
+var administrator =
+    role == UserRole.FarmAdministrator
+        ? user
+        : CreateAdministrator(Guid.NewGuid());
+
+if (role == UserRole.FarmManager)
+{
+    user.OwningFarmAdministratorId =
+        administrator.Id;
+}
+
+var ownedAreaA = CreateOwnedArea(
+    areaA,
+    administrator);
+
+ownedAreaA.Code = "AREA-A";
+ownedAreaA.Name = "Khu A";
+
+var ownedAreaB = CreateOwnedArea(
+    areaB,
+    administrator);
+
+ownedAreaB.Code = "AREA-B";
+ownedAreaB.Name = "Khu B";
+
+var areas = new List<FarmingArea>
+{
+    ownedAreaA,
+    ownedAreaB
+};
+
         var lots = new List<CrabLot>
         {
             new()
@@ -133,21 +154,29 @@ public sealed class CrabLotComparisonReportServiceTests
         var lineA = Line(voucherA.Id, harvestedA.Id, boxA, 250);
         var lineB = Line(voucherB.Id, harvestedB.Id, boxB, 300);
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(unit => unit.Users).Returns(ListRepo([user]).Object);
-        var areaRepo = ListRepo(areas);
-        areaRepo.Setup(repo => repo.Query()).Returns(() => areas.AsQueryable());
-        uow.Setup(unit => unit.FarmingAreas).Returns(areaRepo.Object);
-        uow.Setup(unit => unit.FarmManagerAssignments).Returns(
-            ListRepo(new[]
-            {
-                new FarmManagerAssignment
-                {
-                    ManagerUserId = userId,
-                    FarmingAreaId = areaA
-                }
-            }).Object);
-        uow.Setup(unit => unit.FarmStaffAssignments).Returns(
-            ListRepo(Array.Empty<FarmStaffAssignment>()).Object);
+
+var authorizationUsers =
+    role == UserRole.FarmAdministrator
+        ? new[] { user }
+        : new[] { administrator, user };
+
+var managerAssignments =
+    role == UserRole.FarmManager
+        ? new[]
+        {
+            CreateManagerAssignment(
+                user.Id,
+                areaA,
+                administrator.Id)
+        }
+        : Array.Empty<FarmManagerAssignment>();
+
+uow.SetupAuthorizationGraph(
+    users: authorizationUsers,
+    areas: areas,
+    managers: managerAssignments,
+    staff: Array.Empty<FarmStaffAssignment>());
+
         uow.Setup(unit => unit.CrabLots).Returns(ListRepo(lots).Object);
         uow.Setup(unit => unit.CrabLotAreas).Returns(ListRepo(new[]
         {

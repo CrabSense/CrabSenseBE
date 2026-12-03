@@ -7,6 +7,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -150,39 +151,26 @@ public sealed class CrabConditionScopeTests
         uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    private static (
-        Mock<IUnitOfWork> Uow,
-        Mock<ICurrentUserService> Current) ScopeFixture(
+
+private static (
+    Mock<IUnitOfWork> Uow,
+    Mock<ICurrentUserService> Current) ScopeFixture(
         Guid staffId,
         Guid areaId)
-    {
-        var current = new Mock<ICurrentUserService>();
-        current.SetupGet(service => service.IsAuthenticated).Returns(true);
-        current.SetupGet(service => service.UserId).Returns(staffId);
-        var users = new Mock<IRepository<AppUser>>();
-        users.Setup(repo => repo.GetByIdAsync(
-                staffId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser
-            {
-                Id = staffId,
-                Username = "staff",
-                Role = UserRole.FarmStaff,
-                IsActive = true
-            });
-        var assignments = new Mock<IRepository<FarmStaffAssignment>>();
-        assignments.Setup(repo => repo.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<
-                    Func<FarmStaffAssignment, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new FarmStaffAssignment
-            {
-                StaffUserId = staffId,
-                ManagerUserId = Guid.NewGuid(),
-                FarmingAreaId = areaId
-            });
-        var uow = new Mock<IUnitOfWork>();
-        uow.Setup(unit => unit.Users).Returns(users.Object);
-        uow.Setup(unit => unit.FarmStaffAssignments).Returns(assignments.Object);
-        return (uow, current);
-    }
+{
+    var current = new Mock<ICurrentUserService>();
+
+    current.SetupGet(service => service.IsAuthenticated)
+        .Returns(true);
+
+    current.SetupGet(service => service.UserId)
+        .Returns(staffId);
+
+    var uow = new Mock<IUnitOfWork>();
+
+    uow.SetupSingleAreaStaff(staffId, areaId);
+
+    return (uow, current);
+}
+
 }

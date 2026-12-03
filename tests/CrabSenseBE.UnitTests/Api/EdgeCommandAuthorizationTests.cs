@@ -16,6 +16,8 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
+using CrabSenseBE.UnitTests;
+using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -50,26 +52,11 @@ public sealed class EdgeCommandAuthorizationTests : IAsyncLifetime
         var deviceA = Device("device-a", _areaA);
         var deviceB = Device("device-b", _areaB);
         var deviceC = Device("device-c", _areaC);
-        var users = Repository(_staff, _manager, _admin);
+        _manager.OwningFarmAdministratorId = _admin.Id;
+        _staff.OwningFarmAdministratorId = _admin.Id;
+
         var devices = Repository(deviceA, deviceB, deviceC);
-        var managerAssignments = Repository(
-            new FarmManagerAssignment
-            {
-                ManagerUserId = _manager.Id,
-                FarmingAreaId = _areaA
-            },
-            new FarmManagerAssignment
-            {
-                ManagerUserId = _manager.Id,
-                FarmingAreaId = _areaB
-            });
-        var staffAssignments = Repository(
-            new FarmStaffAssignment
-            {
-                StaffUserId = _staff.Id,
-                ManagerUserId = _manager.Id,
-                FarmingAreaId = _areaA
-            });
+
         var components = Repository(
             new RasComponent
             {
@@ -83,11 +70,49 @@ public sealed class EdgeCommandAuthorizationTests : IAsyncLifetime
                 _commands.Add(command))
             .Returns(Task.CompletedTask);
 
+
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(x => x.Users).Returns(users.Object);
-        uow.Setup(x => x.Devices).Returns(devices.Object);
-        uow.Setup(x => x.FarmManagerAssignments).Returns(managerAssignments.Object);
-        uow.Setup(x => x.FarmStaffAssignments).Returns(staffAssignments.Object);
+
+        uow.SetupAuthorizationGraph(
+            users: new[]
+            {
+                _staff,
+                _manager,
+                _admin
+            },
+            areas: new[]
+            {
+                CreateOwnedArea(_areaA, _admin),
+                CreateOwnedArea(_areaB, _admin),
+                CreateOwnedArea(_areaC, _admin)
+            },
+            managers: new[]
+            {
+                CreateManagerAssignment(
+                    _manager.Id,
+                    _areaA,
+                    _admin.Id),
+
+                CreateManagerAssignment(
+                    _manager.Id,
+                    _areaB,
+                    _admin.Id)
+            },
+            staff: new[]
+            {
+                new FarmStaffAssignment
+                {
+                    Id = Guid.NewGuid(),
+                    StaffUserId = _staff.Id,
+                    ManagerUserId = _manager.Id,
+                    FarmingAreaId = _areaA,
+                    AssignedByUserId = _admin.Id
+                }
+            });
+
+        uow.Setup(x => x.Devices)
+            .Returns(devices.Object);
+
         uow.Setup(x => x.RasComponents).Returns(components.Object);
         uow.Setup(x => x.EdgeCommands).Returns(commandRepo.Object);
         uow.Setup(x => x.OperationLogs).Returns(Repository<OperationLog>().Object);

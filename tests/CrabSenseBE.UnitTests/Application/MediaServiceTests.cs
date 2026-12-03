@@ -7,6 +7,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
+using CrabSenseBE.UnitTests;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -123,6 +124,36 @@ public class MediaServiceTests
     }
 
     [Fact]
+    public async Task Upload_RailFolderUsesPrivateDrivePath()
+    {
+        var deviceId = Guid.NewGuid();
+        var boxId = Guid.NewGuid();
+        var run = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var folder = MediaStorageLayout.RailCapture(
+            "AREA-H", "DAY-H", "H-01", "RAY-H", run,
+            new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+        _storage.SetupGet(s => s.ProviderName).Returns("GoogleDrive");
+        _storage.Setup(s => s.UploadAsync(It.IsAny<Stream>(), "rail.jpg", "image/jpeg",
+            folder, It.IsAny<CancellationToken>(), false))
+            .ReturnsAsync(new MediaUploadResult("rail-key", null, null, null, 3));
+        var repo = new Mock<IRepository<MediaAsset>>();
+        repo.Setup(r => r.AddAsync(It.IsAny<MediaAsset>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _uow.Setup(u => u.MediaAssets).Returns(repo.Object);
+        _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        var boxes = new Mock<IRepository<Box>>();
+        boxes.Setup(r => r.GetByIdAsync(boxId, It.IsAny<CancellationToken>())).ReturnsAsync((Box?)null);
+        _uow.Setup(u => u.Boxes).Returns(boxes.Object);
+        await using var stream = Jpeg();
+        var meta = new MediaUploadMeta("image", boxId, null, deviceId, null, null, "rail-run:" + run.ToString("N"), false)
+        { ServerFolder = folder };
+        var result = await Create().UploadAsync(stream, "rail.jpg", "image/jpeg", meta, null);
+        Assert.False(result.Data!.IsShared);
+        _storage.Verify(s => s.UploadAsync(It.IsAny<Stream>(), "rail.jpg", "image/jpeg",
+            folder, It.IsAny<CancellationToken>(), false), Times.Once);
+    }
+
+    [Fact]
     public async Task Upload_InvalidCategory_Throws()
     {
         await using var stream = new MemoryStream(new byte[] { 1 });
@@ -213,18 +244,8 @@ public class MediaServiceTests
             SizeBytes = 4
         };
         var uow = new Mock<IUnitOfWork>();
-        uow.Setup(x => x.Users).Returns(Repo(new AppUser
-        {
-            Id = userId,
-            Role = UserRole.FarmManager,
-            IsActive = true
-        }));
-        uow.Setup(x => x.FarmManagerAssignments).Returns(Repo(
-            new FarmManagerAssignment
-            {
-                ManagerUserId = userId,
-                FarmingAreaId = areaA
-            }));
+
+        uow.SetupSingleAreaManager(userId, areaA);
         uow.Setup(x => x.FarmingRows).Returns(Repo(rowA, rowB));
         uow.Setup(x => x.Boxes).Returns(Repo(boxA, boxB));
         uow.Setup(x => x.MediaAssets).Returns(Repo(allowed, denied));

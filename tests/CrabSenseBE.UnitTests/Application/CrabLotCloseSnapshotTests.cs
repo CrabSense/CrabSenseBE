@@ -20,10 +20,21 @@ public sealed class CrabLotCloseSnapshotTests
     {
         var stockedAt = DateTime.UtcNow.AddDays(-2);
         var lot = Lot(stockedAt, quantity: 10, deadOnArrival: 2);
+
+        lot.Status = CrabLotStatuses.Allocating;
+
         var fixture = Fixture(lot);
 
         var result = await fixture.Service.CloseLotAsync(
             lot.Id, new CloseCrabLotRequest(ClosedAt: stockedAt.AddDays(1)));
+
+        lot.Status.Should().Be(CrabLotStatuses.Allocating);
+        lot.ClosedAt.Should().Be(stockedAt.AddDays(1));
+
+        result.Data!.Status.Should().Be("Closed");
+
+        result.Data.WorkflowStatus.Should()
+            .Be(CrabLotStatuses.Allocating);
 
         result.Data!.RegisteredCountAtClose.Should().Be(0);
         result.Data.AliveCountAtClose.Should().Be(0);
@@ -251,6 +262,38 @@ public sealed class CrabLotCloseSnapshotTests
         crabs ??= new List<Crab>();
         moltingRecords ??= Array.Empty<MoltingRecord>();
         var uow = new Mock<IUnitOfWork>();
+
+// Existing closure snapshot scenarios operate on
+// legacy lots without canonical inspection assignments.
+var inspectionAssignments =
+    new Mock<IRepository<CrabLotInspectionAssignment>>();
+
+inspectionAssignments
+    .Setup(repository => repository.AnyAsync(
+        It.IsAny<Expression<
+            Func<CrabLotInspectionAssignment, bool>>>(),
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync(false);
+
+uow.Setup(unit => unit.CrabLotInspectionAssignments)
+    .Returns(inspectionAssignments.Object);
+
+// Legacy closure scenarios do not contain
+// canonical stocking assignments.
+var stockingAssignments =
+    new Mock<IRepository<CrabLotStockingAssignment>>();
+
+stockingAssignments
+    .Setup(repository => repository.FindAsync(
+        It.IsAny<Expression<
+            Func<CrabLotStockingAssignment, bool>>>(),
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync(
+        Array.Empty<CrabLotStockingAssignment>());
+
+uow.Setup(unit => unit.CrabLotStockingAssignments)
+    .Returns(stockingAssignments.Object);
+
         var lots = new Mock<IRepository<CrabLot>>();
         lots.Setup(repo => repo.GetByIdAsync(lot.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(lot);

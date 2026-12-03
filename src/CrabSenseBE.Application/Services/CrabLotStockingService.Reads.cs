@@ -1,0 +1,464 @@
+
+using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Farm;
+using CrabSenseBE.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query;
+
+namespace CrabSenseBE.Application.Services;
+
+public sealed partial class CrabLotStockingService
+{
+    /// <summary>
+    /// Returns the currently authorized details
+    /// of a canonical stocking assignment.
+    ///
+    /// The actor must remain the responsible Manager
+    /// or currently assigned and authorized Staff.
+    ///
+    /// This operation supports both unstarted and
+    /// started stocking assignments without requiring
+    /// mutation eligibility or available capacity.
+    /// </summary>
+    public Task<ApiResponse<CrabLotStockingDetailDto>>
+        GetStockingDetailsAsync(
+            Guid crabLotId,
+            CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (crabLotId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Crab lot identifier is required.");
+        }
+
+        return ExecuteStockingReadAsync(
+            transactionCt =>
+                GetStockingDetailsCoreAsync(
+                    crabLotId,
+                    transactionCt),
+            ct);
+    }
+
+    /// <summary>
+    /// Resolves stocking details inside a consistent
+    /// read transaction and maps only authorized data.
+    /// </summary>
+    private async Task<ApiResponse<CrabLotStockingDetailDto>>
+        GetStockingDetailsCoreAsync(
+            Guid crabLotId,
+            CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var context =
+            await _readAuthorizationGuard
+                .RequireReadAccessAsync(
+                    crabLotId,
+                    ct);
+
+        var response =
+            MapStockingDetails(context);
+
+        ct.ThrowIfCancellationRequested();
+
+        return ApiResponse<CrabLotStockingDetailDto>
+            .Ok(response);
+    }
+
+    /// <summary>
+    /// Returns stocking assignments visible to the
+    /// currently authenticated Manager or Staff.
+    ///
+    /// Candidate selection is scoped by actor identity.
+    /// Every candidate must subsequently satisfy
+    /// current task-specific read authorization.
+    /// </summary>
+    public Task<
+        ApiResponse<IReadOnlyList<CrabLotStockingTaskDto>>>
+        GetStockingTasksAsync(
+            CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        return ExecuteStockingReadAsync(
+            GetStockingTasksCoreAsync,
+            ct);
+    }
+
+    /// <summary>
+    /// Queries actor-scoped candidate assignments
+    /// and returns only currently authorized tasks.
+    ///
+    /// Assignments that no longer satisfy current
+    /// authorization are excluded from the result.
+    ///
+    /// Unexpected persistence or canonical integrity
+    /// failures must not be silently suppressed.
+    /// </summary>
+    private async Task<
+        ApiResponse<IReadOnlyList<CrabLotStockingTaskDto>>>
+        GetStockingTasksCoreAsync(
+            CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        // 1. Establish current persisted actor
+        // authorization before querying assignments.
+        var actor =
+            await _readAuthorizationGuard
+                .RequireReadActorAsync(ct);
+
+        var actorId = actor.Id;
+
+        var assignments =
+            _uow.CrabLotStockingAssignments.Query();
+
+        if (assignments is null)
+        {
+            throw new InvalidOperationException(
+                "The stocking assignment query is unavailable.");
+        }
+
+        // 2. Restrict candidate selection by
+        // the current authenticated actor.
+        //
+        // Area membership alone must never establish
+        // stocking task visibility.
+        var scopedAssignments =
+            actor.Role switch
+            {
+                UserRole.FarmManager =>
+                    assignments.Where(assignment =>
+                        assignment.AssignedByUserId ==
+                            actorId),
+
+                UserRole.FarmStaff =>
+                    assignments.Where(assignment =>
+                        assignment.AssignedStaffUserId ==
+                            actorId),
+
+                _ => throw AppException.Forbidden(
+                    "The current account cannot access " +
+                    "stocking tasks.")
+            };
+
+        // 3. Load only candidate identity information.
+        //
+        // Full assignment and lot information is
+        // loaded by the dedicated read authorization
+        // guard before any DTO is produced.
+        var candidateQuery =
+            scopedAssignments
+                .OrderByDescending(assignment =>
+                    assignment.AssignedAt)
+                .ThenBy(assignment =>
+                    assignment.Id)
+                .Select(assignment => new
+                {
+                    assignment.Id,
+                    assignment.CrabLotId
+                });
+
+        var candidates =
+            candidateQuery.Provider is IAsyncQueryProvider
+                ? await candidateQuery.ToListAsync(ct)
+                : candidateQuery.ToList();
+
+        ct.ThrowIfCancellationRequested();
+
+        if (candidates.Any(candidate =>
+                candidate.Id == Guid.Empty ||
+                candidate.CrabLotId == Guid.Empty))
+        {
+            throw AppException.Conflict(
+                "The stocking task list contains invalid " +
+                "persisted assignment identifiers.");
+        }
+
+        if (candidates
+                .GroupBy(candidate => candidate.CrabLotId)
+                .Any(group => group.Count() != 1))
+        {
+            throw AppException.Conflict(
+                "The stocking task list contains " +
+                "conflicting canonical assignments.");
+        }
+
+        var tasks =
+            new List<CrabLotStockingTaskDto>(
+                candidates.Count);
+
+        // 4. Validate each candidate against current
+        // task-specific authorization.
+        //
+        // Execute sequentially because all repository
+        // operations use the same scoped UnitOfWork
+        // and DbContext.
+        foreach (var candidate in candidates)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            AuthorizedCrabLotStockingReadContext context;
+
+            try
+            {
+                context =
+                    await _readAuthorizationGuard
+                        .RequireReadAccessAsync(
+                            candidate.CrabLotId,
+                            ct);
+            }
+            catch (AppException ex)
+                when (ex.StatusCode is 403 or 404)
+            {
+                // The candidate may no longer be visible
+                // because of current ownership, membership,
+                // area scope, or resource availability.
+                //
+                // Do not expose unauthorized task details.
+                continue;
+            }
+
+            if (context.Actor.Id != actorId ||
+                context.Actor.Role != actor.Role)
+            {
+                throw AppException.Forbidden(
+                    "The stocking task authorization " +
+                    "context changed unexpectedly.");
+            }
+
+            if (context.Assignment.Id != candidate.Id ||
+                context.CrabLotId != candidate.CrabLotId)
+            {
+                throw AppException.Conflict(
+                    "The stocking task does not match " +
+                    "the canonical assignment.");
+            }
+
+            // 5. Produce a lightweight DTO only after
+            // all read authorization has succeeded.
+            tasks.Add(
+                MapStockingTask(context));
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        IReadOnlyList<CrabLotStockingTaskDto> result =
+            tasks.AsReadOnly();
+
+        return ApiResponse<
+            IReadOnlyList<CrabLotStockingTaskDto>>
+            .Ok(result);
+    }
+
+    /// <summary>
+    /// Executes a complete stocking read operation
+    /// inside the existing serializable transaction
+    /// infrastructure.
+    ///
+    /// The read operation must not call SaveChanges
+    /// or perform domain mutations.
+    ///
+    /// Authorization and response mapping must remain
+    /// inside the same consistent-read boundary.
+    /// </summary>
+    private async Task<ApiResponse<TResult>>
+        ExecuteStockingReadAsync<TResult>(
+            Func<
+                CancellationToken,
+                Task<ApiResponse<TResult>>
+            > operation,
+            CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+
+        ct.ThrowIfCancellationRequested();
+
+        try
+        {
+            return await _uow.ExecuteSerializableAsync(
+                operation,
+                ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict(
+                "The stocking information changed during " +
+                "the read operation. Reload the current " +
+                "stocking information and retry.");
+        }
+    }
+
+    /// <summary>
+    /// Maps an authorized stocking context to its
+    /// detailed public response contract.
+    ///
+    /// No internal domain entities, authorization
+    /// contexts, or historical inspection evidence
+    /// are exposed to the caller.
+    /// </summary>
+    private static CrabLotStockingDetailDto
+        MapStockingDetails(
+            AuthorizedCrabLotStockingReadContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        EnsureAuthorizedReadMapping(context);
+
+        var lot = context.Lot;
+
+        return new CrabLotStockingDetailDto
+        {
+            CrabLotId =
+                lot.Id,
+
+            LotCode =
+                lot.LotCode,
+
+            LotStatus =
+                lot.Status,
+
+            StockedAt =
+                lot.StockedAt,
+
+            ClosedAt =
+                lot.ClosedAt,
+
+            LotConcurrencyVersion =
+                lot.ConcurrencyVersion,
+
+            Assignment =
+                MapAssignment(context.Assignment),
+
+            IsResponsibleManager =
+                context.IsResponsibleManager,
+
+            IsAssignedStaff =
+                context.IsAssignedStaff
+        };
+    }
+
+    /// <summary>
+    /// Maps an authorized stocking context to a
+    /// lightweight task summary.
+    ///
+    /// Task summaries include the concurrency versions
+    /// required by subsequent mutation requests.
+    /// </summary>
+    private static CrabLotStockingTaskDto
+        MapStockingTask(
+            AuthorizedCrabLotStockingReadContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        EnsureAuthorizedReadMapping(context);
+
+        var lot = context.Lot;
+
+        var assignment = context.Assignment;
+
+        return new CrabLotStockingTaskDto
+        {
+            AssignmentId =
+                assignment.Id,
+
+            CrabLotId =
+                lot.Id,
+
+            LotCode =
+                lot.LotCode,
+
+            LotStatus =
+                lot.Status,
+
+            InspectionReportId =
+                assignment.InspectionReportId,
+
+            FarmingAreaId =
+                assignment.FarmingAreaId,
+
+            ResponsibleManagerId =
+                assignment.AssignedByUserId,
+
+            AssignedStaffUserId =
+                assignment.AssignedStaffUserId,
+
+            TargetQuantity =
+                assignment.TargetQuantity,
+
+            AssignmentStatus =
+                assignment.Status.ToString(),
+
+            AssignedAt =
+                assignment.AssignedAt,
+
+            StartedAt =
+                assignment.StartedAt,
+
+            StockedAt =
+                lot.StockedAt,
+
+            ClosedAt =
+                lot.ClosedAt,
+
+            LotConcurrencyVersion =
+                lot.ConcurrencyVersion,
+
+            AssignmentConcurrencyVersion =
+                assignment.ConcurrencyVersion,
+
+            UpdatedAt =
+                assignment.UpdatedAt,
+
+            IsResponsibleManager =
+                context.IsResponsibleManager,
+
+            IsAssignedStaff =
+                context.IsAssignedStaff
+        };
+    }
+
+    /// <summary>
+    /// Performs defensive consistency validation
+    /// before producing an authorized read response.
+    ///
+    /// This method does not establish authorization
+    /// independently from the dedicated read guard.
+    /// </summary>
+    private static void EnsureAuthorizedReadMapping(
+        AuthorizedCrabLotStockingReadContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        if (!context.IsResponsibleManager &&
+            !context.IsAssignedStaff)
+        {
+            throw new InvalidOperationException(
+                "The stocking read response does not " +
+                "contain an authorized actor.");
+        }
+
+        if (context.Actor.Id == Guid.Empty ||
+            context.FarmAdministratorId == Guid.Empty ||
+            context.Lot.Id == Guid.Empty ||
+            context.Assignment.Id == Guid.Empty ||
+            context.Assignment.CrabLotId !=
+                context.Lot.Id ||
+            context.Assignment.InspectionReportId !=
+                context.AcceptedInspection.InspectionReportId ||
+            context.Assignment.AssignedByUserId !=
+                context.ResponsibleManager.Id ||
+            context.Assignment.AssignedByUserId !=
+                context.AcceptedInspection.ResponsibleManagerId ||
+            context.Assignment.TargetQuantity !=
+                context.AcceptedInspection.TargetQuantity ||
+            context.Assignment.TargetQuantity <= 0)
+        {
+            throw new InvalidOperationException(
+                "The stocking read response contains " +
+                "inconsistent canonical information.");
+        }
+    }
+}

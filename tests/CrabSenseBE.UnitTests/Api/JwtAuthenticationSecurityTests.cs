@@ -130,6 +130,129 @@ public sealed class JwtAuthenticationSecurityTests : IAsyncLifetime
         (await Send(legacy)).ShouldBe(HttpStatusCode.Unauthorized);
     }
 
+
+[Theory]
+[InlineData(false, true)]
+[InlineData(true, false)]
+[InlineData(true, true)]
+public async Task StaffReassignment_RevokesPreviouslyIssuedAccessToken(
+    bool changeArea,
+    bool changeManager)
+{
+    _user.Role = UserRole.FarmStaff;
+    _user.IsActive = true;
+    _user.TokenVersion = 5;
+    _user.RefreshTokenVersion = 7;
+    _user.OwningFarmAdministratorId = Guid.NewGuid();
+
+    var assignment = new FarmStaffAssignment
+    {
+        StaffUserId = _user.Id,
+        FarmingAreaId = Guid.NewGuid(),
+        ManagerUserId = Guid.NewGuid(),
+        AssignedByUserId =
+            _user.OwningFarmAdministratorId.Value
+    };
+
+    var oldAreaId = assignment.FarmingAreaId;
+    var oldManagerId = assignment.ManagerUserId;
+
+    var originalToken =
+        _jwt.GenerateAccessToken(_user).Token;
+
+    (await Send(originalToken))
+        .ShouldBe(HttpStatusCode.OK);
+
+    var changedAt = DateTime.UtcNow;
+
+    assignment.Reassign(
+        changeArea
+            ? Guid.NewGuid()
+            : oldAreaId,
+        changeManager
+            ? Guid.NewGuid()
+            : oldManagerId,
+        _user.OwningFarmAdministratorId.Value,
+        changedAt);
+
+    _user.InvalidateSessionsForStaffReassignment(
+        changedAt);
+
+    Assert.Equal(6, _user.TokenVersion);
+    Assert.Equal(8, _user.RefreshTokenVersion);
+
+    Assert.Equal(
+        changeArea,
+        assignment.FarmingAreaId != oldAreaId);
+
+    Assert.Equal(
+        changeManager,
+        assignment.ManagerUserId != oldManagerId);
+
+    Assert.Equal(UserRole.FarmStaff, _user.Role);
+    Assert.True(_user.IsActive);
+
+    // The old access token must fail the production
+    // JWT authentication pipeline.
+    (await Send(originalToken))
+        .ShouldBe(HttpStatusCode.Unauthorized);
+
+    // A newly issued access token must carry the
+    // current token generation.
+    var newToken =
+        _jwt.GenerateAccessToken(_user).Token;
+
+    Assert.NotEqual(originalToken, newToken);
+
+    (await Send(newToken))
+        .ShouldBe(HttpStatusCode.OK);
+
+    // Issuing a new token must not restore the old one.
+    (await Send(originalToken))
+        .ShouldBe(HttpStatusCode.Unauthorized);
+}
+
+
+
+[Fact]
+public async Task StaffReassignment_InactiveStaffCannotAuthenticateWithAnyToken()
+{
+    _user.Role = UserRole.FarmStaff;
+    _user.IsActive = true;
+    _user.TokenVersion = 5;
+    _user.RefreshTokenVersion = 7;
+
+    var oldToken =
+        _jwt.GenerateAccessToken(_user).Token;
+
+    (await Send(oldToken))
+        .ShouldBe(HttpStatusCode.OK);
+
+    _user.IsActive = false;
+
+    _user.InvalidateSessionsForStaffReassignment(
+        DateTime.UtcNow);
+
+    Assert.False(_user.IsActive);
+    Assert.Equal(6, _user.TokenVersion);
+    Assert.Equal(8, _user.RefreshTokenVersion);
+
+    (await Send(oldToken))
+        .ShouldBe(HttpStatusCode.Unauthorized);
+
+    // Deliberately generate a token with the current
+    // version to verify that inactive state independently
+    // prevents authentication.
+    var currentVersionToken =
+        _jwt.GenerateAccessToken(_user).Token;
+
+    (await Send(currentVersionToken))
+        .ShouldBe(HttpStatusCode.Unauthorized);
+}
+
+
+
+
     private async Task<HttpStatusCode> Send(string? token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "/protected");
@@ -190,4 +313,6 @@ internal static class JwtTestTokenFactory
                 SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);
     }
+
+
 }

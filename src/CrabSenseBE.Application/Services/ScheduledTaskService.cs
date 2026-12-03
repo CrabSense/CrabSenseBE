@@ -14,6 +14,7 @@ public sealed class ScheduledTaskService : IScheduledTaskService
     private readonly TimeProvider _clock;
     private readonly FarmAreaScope _areas;
     private readonly TimeZoneInfo _farmTimeZone;
+    private readonly ICurrentUserService? _currentUser;
 
     public ScheduledTaskService(
         IUnitOfWork uow,
@@ -22,14 +23,19 @@ public sealed class ScheduledTaskService : IScheduledTaskService
         ICurrentUserService? currentUser = null)
     {
         _uow = uow;
+        _currentUser = currentUser;
         _areas = new FarmAreaScope(uow, currentUser);
         _clock = clock ?? TimeProvider.System;
-        _farmTimeZone = ResolveFarmTimeZone(configuration?["Farm:TimeZone"]);
+        _farmTimeZone = ResolveFarmTimeZone(
+            configuration?["Farm:TimeZone"]);
     }
 
     public async Task<ApiResponse<IEnumerable<ScheduledTaskDto>>> ListAsync(
         Guid ownerId, Guid? farmingAreaId, CancellationToken ct = default)
     {
+
+        await RequireCurrentOwnerAsync(ownerId, ct);
+
         var allowed = await _areas.SelectionAsync(farmingAreaId, ct);
         var tasks = await _uow.ScheduledFarmTasks.FindAsync(
             task => task.OwnerId == ownerId &&
@@ -45,6 +51,8 @@ public sealed class ScheduledTaskService : IScheduledTaskService
     public async Task<ApiResponse<IEnumerable<ScheduledTaskDto>>> TodayAsync(
         Guid ownerId, Guid? farmingAreaId, CancellationToken ct = default)
     {
+
+        await RequireCurrentOwnerAsync(ownerId, ct);
         var allowed = await _areas.SelectionAsync(farmingAreaId, ct);
         var tasks = await _uow.ScheduledFarmTasks.FindAsync(
             task => task.OwnerId == ownerId &&
@@ -66,6 +74,8 @@ public sealed class ScheduledTaskService : IScheduledTaskService
     public async Task<ApiResponse<ScheduledTaskDto>> CreateAsync(
         Guid ownerId, CreateScheduledTaskRequest request, CancellationToken ct = default)
     {
+
+        await RequireCurrentOwnerAsync(ownerId, ct);
         if (request.FarmingAreaId is Guid areaId) await _areas.EnsureAsync(areaId, false, ct);
         Validate(request.Title, request.RecurrenceType, request.DaysOfWeek,
             request.ReminderMinuteOfDay, request.StartDate, request.EndDate);
@@ -89,34 +99,116 @@ public sealed class ScheduledTaskService : IScheduledTaskService
         return ApiResponse<ScheduledTaskDto>.Ok(Map(task), "Scheduled task created.");
     }
 
+
     public async Task<ApiResponse<ScheduledTaskDto>> UpdateAsync(
-        Guid ownerId, Guid id, UpdateScheduledTaskRequest request, CancellationToken ct = default)
+        Guid ownerId,
+        Guid id,
+        UpdateScheduledTaskRequest request,
+        CancellationToken ct = default)
     {
         var task = await FindOwnedAsync(ownerId, id, ct);
-        if (request.Title is not null) task.Title = request.Title.Trim();
-        if (request.Description is not null) task.Description = request.Description.Trim();
+
+        // Validate destination area access before modifying
+        // any tracked task properties.
         if (request.FarmingAreaId is Guid areaId)
         {
             await _areas.EnsureAsync(areaId, false, ct);
-            task.FarmingAreaId = areaId;
         }
-        if (request.RecurrenceType is not null)
-            task.RecurrenceType = request.RecurrenceType.Trim().ToLowerInvariant();
-        if (request.DaysOfWeek is not null)
-            task.DaysOfWeekJson = JsonSerializer.Serialize(NormalizeDays(request.DaysOfWeek));
-        if (request.StartDate.HasValue) task.StartDate = request.StartDate.Value.Date;
-        if (request.EndDate.HasValue) task.EndDate = request.EndDate.Value.Date;
-        if (request.ReminderMinuteOfDay.HasValue)
-            task.ReminderMinuteOfDay = request.ReminderMinuteOfDay.Value;
-        if (request.IsEnabled.HasValue) task.IsEnabled = request.IsEnabled.Value;
-        Validate(task.Title, task.RecurrenceType, ParseDays(task.DaysOfWeekJson),
-            task.ReminderMinuteOfDay, task.StartDate, task.EndDate);
-        task.NextRunAt = task.IsEnabled ? NextRun(task, _clock.GetUtcNow().UtcDateTime) : null;
-        task.UpdatedAt = _clock.GetUtcNow().UtcDateTime;
+
+        // Prepare the candidate state without modifying
+        // the existing tracked task.
+        var title = request.Title is not null
+            ? request.Title.Trim()
+            : task.Title;
+
+        var description = request.Description is not null
+            ? request.Description.Trim()
+            : task.Description;
+
+        var farmingAreaId =
+            request.FarmingAreaId ?? task.FarmingAreaId;
+
+        var recurrenceType = request.RecurrenceType is not null
+            ? request.RecurrenceType.Trim().ToLowerInvariant()
+            : task.RecurrenceType;
+
+        var daysOfWeekJson = request.DaysOfWeek is not null
+            ? JsonSerializer.Serialize(
+                NormalizeDays(request.DaysOfWeek))
+            : task.DaysOfWeekJson;
+
+        var startDate = request.StartDate.HasValue
+            ? request.StartDate.Value.Date
+            : task.StartDate;
+
+        var endDate = request.EndDate.HasValue
+            ? request.EndDate.Value.Date
+            : task.EndDate;
+
+        var reminderMinuteOfDay =
+            request.ReminderMinuteOfDay
+            ?? task.ReminderMinuteOfDay;
+
+        var isEnabled =
+            request.IsEnabled ?? task.IsEnabled;
+
+        // Validate the complete candidate state before
+        // changing any persisted task property.
+        Validate(
+            title,
+            recurrenceType,
+            ParseDays(daysOfWeekJson),
+            reminderMinuteOfDay,
+            startDate,
+            endDate);
+
+        // Calculate scheduling information using an independent
+        // candidate entity so scheduling failures cannot leave
+        // partially modified tracked task properties.
+        var candidate = new ScheduledFarmTask
+        {
+            Id = task.Id,
+            OwnerId = task.OwnerId,
+            FarmingAreaId = farmingAreaId,
+            Title = title,
+            Description = description,
+            RecurrenceType = recurrenceType,
+            DaysOfWeekJson = daysOfWeekJson,
+            StartDate = startDate,
+            EndDate = endDate,
+            ReminderMinuteOfDay = reminderMinuteOfDay,
+            IsEnabled = isEnabled
+        };
+
+        var changedAt = _clock.GetUtcNow().UtcDateTime;
+
+        candidate.NextRunAt = candidate.IsEnabled
+            ? NextRun(candidate, changedAt)
+            : null;
+
+        // Apply the validated state to the existing entity.
+        // Preserve task identity, ownership, and creation time.
+        task.Title = candidate.Title;
+        task.Description = candidate.Description;
+        task.FarmingAreaId = candidate.FarmingAreaId;
+        task.RecurrenceType = candidate.RecurrenceType;
+        task.DaysOfWeekJson = candidate.DaysOfWeekJson;
+        task.StartDate = candidate.StartDate;
+        task.EndDate = candidate.EndDate;
+        task.ReminderMinuteOfDay = candidate.ReminderMinuteOfDay;
+        task.IsEnabled = candidate.IsEnabled;
+        task.NextRunAt = candidate.NextRunAt;
+        task.UpdatedAt = changedAt;
+
         _uow.ScheduledFarmTasks.Update(task);
+
         await _uow.SaveChangesAsync(ct);
-        return ApiResponse<ScheduledTaskDto>.Ok(Map(task), "Scheduled task updated.");
+
+        return ApiResponse<ScheduledTaskDto>.Ok(
+            Map(task),
+            "Scheduled task updated.");
     }
+
 
     public async Task<ApiResponse> DeleteAsync(Guid ownerId, Guid id, CancellationToken ct = default)
     {
@@ -138,13 +230,67 @@ public sealed class ScheduledTaskService : IScheduledTaskService
         return ApiResponse<ScheduledTaskDto>.Ok(Map(task), "Scheduled task toggled.");
     }
 
-    private async Task<ScheduledFarmTask> FindOwnedAsync(
-        Guid ownerId, Guid id, CancellationToken ct)
+
+    /// <summary>
+    /// Requires the requested task owner to match the current
+    /// authenticated and active user.
+    ///
+    /// This protection also applies to personal reminders
+    /// that are not associated with a farming area.
+    /// </summary>
+    private async Task RequireCurrentOwnerAsync(
+        Guid ownerId,
+        CancellationToken ct)
     {
-        var task = await _uow.ScheduledFarmTasks.FirstOrDefaultAsync(
-            task => task.Id == id && task.OwnerId == ownerId, ct)
+        var currentUser = _currentUser;
+
+        if (currentUser is null
+            || !currentUser.IsAuthenticated
+            || currentUser.UserId == Guid.Empty)
+        {
+            throw AppException.Unauthorized();
+        }
+
+        var currentUserId = currentUser.UserId;
+
+        var user = await _uow.Users.GetByIdAsync(
+            currentUserId,
+            ct);
+
+        if (user is null || !user.IsActive)
+        {
+            throw AppException.Unauthorized();
+        }
+
+        if (ownerId == Guid.Empty
+            || ownerId != currentUserId)
+        {
+            throw AppException.Forbidden(
+                "Scheduled tasks can only be accessed by their owner.");
+        }
+    }
+
+
+
+    private async Task<ScheduledFarmTask> FindOwnedAsync(
+        Guid ownerId,
+        Guid id,
+        CancellationToken ct)
+    {
+        await RequireCurrentOwnerAsync(ownerId, ct);
+
+        var task = await _uow.ScheduledFarmTasks
+            .FirstOrDefaultAsync(
+                task => task.Id == id
+                    && task.OwnerId == ownerId,
+                ct)
             ?? throw AppException.NotFound("Scheduled task");
-        if (task.FarmingAreaId is Guid areaId) await _areas.EnsureAsync(areaId, false, ct);
+
+        if (task.FarmingAreaId is Guid areaId)
+        {
+            await _areas.EnsureAsync(areaId, false, ct);
+        }
+
         return task;
     }
 

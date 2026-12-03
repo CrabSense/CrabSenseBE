@@ -40,8 +40,27 @@ public class AuthService : IAuthService
     public async Task<ApiResponse<LoginResponse>> LoginAsync(
         LoginRequest request, CancellationToken ct = default, string? ipAddress = null, string? userAgent = null)
     {
-        var user = await _uow.Users.FirstOrDefaultAsync(
-            u => (u.Username == request.Username || u.Email == request.Username) && u.IsActive, ct);
+        // Reject ambiguous login identifiers instead of
+        // selecting an arbitrary matching account.
+        var matchingUsers =
+            (await _uow.Users.FindAsync(
+                user =>
+                    user.Username == request.Username
+                    || user.Email == request.Username,
+                ct))
+            .Take(2)
+            .ToList();
+
+        if (matchingUsers.Count > 1)
+        {
+            throw AppException.Unauthorized(
+                "Invalid username or password.");
+        }
+
+        var user = matchingUsers.Count == 1
+            && matchingUsers[0].IsActive
+                ? matchingUsers[0]
+                : null;
 
         if (user is null || !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
         {
@@ -163,29 +182,70 @@ public class AuthService : IAuthService
             }, ct);
     }
 
-    public async Task<ApiResponse> LogoutAsync(Guid userId, CancellationToken ct = default)
+
+    public async Task<ApiResponse> LogoutAsync(
+        Guid userId,
+        CancellationToken ct = default)
     {
-        var user = await _uow.Users.GetByIdAsync(userId, ct)
+        var user = await _uow.Users.GetByIdAsync(
+            userId,
+            ct)
             ?? throw AppException.NotFound("User");
+
+        var nextRefreshTokenVersion =
+            checked(user.RefreshTokenVersion + 1);
+
+        var nextTokenVersion =
+            checked(user.TokenVersion + 1);
+
         user.RefreshToken = null;
         user.RefreshTokenHash = null;
         user.RefreshTokenExpiry = null;
-        user.RefreshTokenVersion++;
-        user.TokenVersion++;
+
+        user.RefreshTokenVersion = nextRefreshTokenVersion;
+        user.TokenVersion = nextTokenVersion;
+
         _uow.Users.Update(user);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok("Logged out successfully.");
+
+        try
+        {
+            await _uow.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict(
+                "The account session was concurrently modified. " +
+                "Reload the current account state before retrying.");
+        }
+
+        return ApiResponse.Ok(
+            "Logged out successfully.");
     }
 
-    public async Task<ApiResponse<UserDto>> RegisterAsync(
-        RegisterRequest request, UserRole callerRole, Guid callerId, CancellationToken ct = default)
+
+    public Task<ApiResponse<UserDto>> RegisterAsync(
+        RegisterRequest request,
+        UserRole callerRole,
+        Guid callerId,
+        CancellationToken ct = default)
+    {
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => RegisterCoreAsync(
+                request,
+                callerRole,
+                callerId,
+                transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse<UserDto>> RegisterCoreAsync(
+        RegisterRequest request,
+        UserRole callerRole,
+        Guid callerId,
+        CancellationToken ct)
     {
         if (request is null)
             throw AppException.BadRequest("Request is required.");
-        if (await _uow.Users.AnyAsync(u => u.Username == request.Username, ct))
-            throw AppException.Conflict("Username already taken.");
-        if (await _uow.Users.AnyAsync(u => u.Email == request.Email, ct))
-            throw AppException.Conflict("Email already registered.");
 
         if (!UserRoleParsing.TryParse(request.Role, out var role))
             throw AppException.BadRequest(
@@ -195,115 +255,196 @@ public class AuthService : IAuthService
             throw AppException.BadRequest(
                 "Không thể đăng ký System Administrator qua API.");
 
-        // Chỉ System Administrator được tạo Farm Administrator; Farm Administrator
-        // chỉ được tạo Manager/Staff. Role khác không được tạo tài khoản.
+        // WF-01 account creation authorization.
+        // System Administrators create Farm Administrators only.
+        // Farm Administrators create Managers and Staff only.
         var allowed = callerRole switch
         {
-            UserRole.SystemAdministrator => true,
-            UserRole.FarmAdministrator => role != UserRole.FarmAdministrator,
+            UserRole.SystemAdministrator =>
+                role == UserRole.FarmAdministrator,
+
+            UserRole.FarmAdministrator =>
+                role is UserRole.FarmManager or UserRole.FarmStaff,
+
             _ => false
         };
-        if (!allowed)
-            throw AppException.Forbidden(
-                "Role của bạn không được phép tạo tài khoản với role này.");
 
-        // Giữ nguyên ma trận quyền tạo tài khoản, đồng thời bắt buộc gán khu phù hợp với role.
+        if (!allowed)
+        {
+            throw AppException.Forbidden(
+                "You are not authorized to create accounts with this role.");
+        }
+
+        // Verify the authenticated account against the current database state.
+        if (callerId == Guid.Empty)
+        {
+            throw AppException.Forbidden(
+                "A valid account creation actor is required.");
+        }
+
+        var caller = await _uow.Users.GetByIdAsync(callerId, ct);
+
+        if (caller is null
+            || !caller.IsActive
+            || caller.Role != callerRole)
+        {
+            throw AppException.Forbidden(
+                "The account creation actor is invalid or inactive.");
+        }
+
+        // Validate account identifiers after caller authorization.
+var identityGuard = new AccountIdentityGuard(_uow);
+
+var username =
+    AccountIdentityGuard.NormalizeUsername(
+        request.Username);
+
+var email =
+    AccountIdentityGuard.NormalizeEmail(
+        request.Email);
+
+await identityGuard.RequireAvailableIdentifierAsync(
+    username,
+    excludedUserId: null,
+    ct: ct);
+
+await identityGuard.RequireAvailableIdentifierAsync(
+    email,
+    excludedUserId: null,
+    ct: ct);
+
+
+        // WF-01 ownership and assignment validation.
+        var ownershipGuard = new FarmOwnershipGuard(_uow);
+
         FarmingArea? area = null;
-        List<FarmingArea> managedAreas = [];
         List<FarmingArea> managerAreas = [];
+        Guid? owningFarmAdministratorId = null;
+
         if (role == UserRole.FarmAdministrator)
         {
-            var areaIds = request.FarmingAreaIds?.Distinct().ToList() ?? [];
-            if (request.FarmingAreaId.HasValue || areaIds.Count == 0 || areaIds.Any(id => id == Guid.Empty))
+            // Farm Administrators are created before farming areas exist.
+            // They create and own their areas after signing in.
+            if (request.FarmingAreaId.HasValue
+                || request.FarmingAreaIds is { Count: > 0 }
+                || request.ManagerUserId.HasValue)
+            {
                 throw AppException.BadRequest(
-                    "Phải chọn ít nhất một khu/trang trại cho FarmAdministrator.");
-
-            managedAreas = (await _uow.FarmingAreas.FindAsync(item => areaIds.Contains(item.Id), ct)).ToList();
-            if (managedAreas.Count != areaIds.Count)
-                throw AppException.BadRequest("Một hoặc nhiều khu/trang trại không tồn tại.");
-            var takenAreaIds = (await _uow.FarmingAreas.FindAsync(
-                item => areaIds.Contains(item.Id) && item.Administrators.Any(), ct))
-                .Select(item => item.Id)
-                .ToList();
-            if (takenAreaIds.Count > 0)
-                throw AppException.Conflict("Mỗi khu chỉ được gán một Farm Administrator.");
+                    "FarmAdministrator accounts must be created "
+                    + "without area or manager assignments.");
+            }
         }
         else if (role == UserRole.FarmManager)
         {
+            // Preserve compatibility with both single-area and
+            // multiple-area registration requests.
             var areaIds = (request.FarmingAreaIds ?? Array.Empty<Guid>())
                 .Concat(request.FarmingAreaId is Guid legacyAreaId
                     ? new[] { legacyAreaId }
                     : Array.Empty<Guid>())
-                .Where(id => id != Guid.Empty)
                 .Distinct()
-                .ToList();
-            if (areaIds.Count == 0)
+                .ToArray();
+
+            if (areaIds.Length == 0
+                || areaIds.Any(id => id == Guid.Empty))
+            {
                 throw AppException.BadRequest(
-                    "Phải chọn ít nhất một khu/trang trại cho FarmManager.");
+                    "At least one valid farming area is required "
+                    + "for a FarmManager.");
+            }
+
             if (request.ManagerUserId.HasValue)
-                throw AppException.BadRequest("FarmManager không được gán ManagerUserId.");
+            {
+                throw AppException.BadRequest(
+                    "FarmManager accounts cannot have a ManagerUserId.");
+            }
+
+            // Every requested area must belong to the caller.
+            await ownershipGuard.RequireOwnedAreasAsync(
+                callerId,
+                areaIds,
+                ct);
 
             managerAreas = (await _uow.FarmingAreas.FindAsync(
-                item => areaIds.Contains(item.Id), ct)).ToList();
-            if (managerAreas.Count != areaIds.Count)
-                throw AppException.BadRequest("Một hoặc nhiều khu/trang trại không tồn tại.");
-            if (callerRole == UserRole.FarmAdministrator)
+                item => areaIds.Contains(item.Id),
+                ct)).ToList();
+
+            if (managerAreas.Count != areaIds.Length)
             {
-                var allowedAreaIds = (await _uow.FarmingAreas.FindAsync(
-                        item => areaIds.Contains(item.Id)
-                            && item.Administrators.Any(admin => admin.Id == callerId),
-                        ct))
-                    .Select(item => item.Id)
-                    .ToHashSet();
-                if (areaIds.Any(id => !allowedAreaIds.Contains(id)))
-                    throw AppException.Forbidden(
-                        "Bạn chỉ được gán FarmManager vào các khu mình quản lý.");
+                throw AppException.BadRequest(
+                    "One or more farming areas do not exist.");
             }
+
+            // Ownership is determined by the authenticated Farm Administrator.
+            owningFarmAdministratorId = callerId;
+        }
+        else if (role == UserRole.FarmStaff)
+        {
+            // A FarmStaff account must have exactly one farming area.
+            if (!request.FarmingAreaId.HasValue
+                || request.FarmingAreaId.Value == Guid.Empty)
+            {
+                throw AppException.BadRequest(
+                    "FarmingAreaId is required for FarmStaff.");
+            }
+
+            if (request.FarmingAreaIds is { Count: > 0 })
+            {
+                throw AppException.BadRequest(
+                    "FarmStaff must be assigned to exactly one farming area.");
+            }
+
+            // A FarmStaff account must have one responsible Manager.
+            if (!request.ManagerUserId.HasValue
+                || request.ManagerUserId.Value == Guid.Empty)
+            {
+                throw AppException.BadRequest(
+                    "ManagerUserId is required for FarmStaff.");
+            }
+
+            var farmingAreaId = request.FarmingAreaId.Value;
+            var managerUserId = request.ManagerUserId.Value;
+
+            // The selected area must belong to the caller.
+            await ownershipGuard.RequireOwnedAreasAsync(
+                callerId,
+                new[] { farmingAreaId },
+                ct);
+
+            // The Manager must be active, belong to the same
+            // Farm Administrator, and manage the selected area.
+            await ownershipGuard.RequireOwnedManagerForAreaAsync(
+                callerId,
+                managerUserId,
+                farmingAreaId,
+                ct);
+
+            area = await _uow.FarmingAreas.GetByIdAsync(
+                farmingAreaId,
+                ct)
+                ?? throw AppException.NotFound("FarmingArea");
+
+            owningFarmAdministratorId = callerId;
         }
         else
         {
-            if (!request.FarmingAreaId.HasValue || request.FarmingAreaId == Guid.Empty)
-                throw AppException.BadRequest("FarmingAreaId là bắt buộc cho FarmStaff.");
-            if (request.FarmingAreaIds is { Count: > 0 })
-                throw AppException.BadRequest("FarmStaff chỉ được gắn với một khu/trang trại.");
-
-            area = await _uow.FarmingAreas.GetByIdAsync(request.FarmingAreaId.Value, ct)
-                ?? throw AppException.NotFound("FarmingArea");
-            // Farm Administrator chỉ được gán nhân viên vào khu mình đang quản lý.
-            if (callerRole == UserRole.FarmAdministrator)
-            {
-                var managesArea = await _uow.FarmingAreas.AnyAsync(
-                    item => item.Id == area.Id &&
-                            item.Administrators.Any(admin => admin.Id == callerId),
-                    ct);
-                if (!managesArea)
-                    throw AppException.Forbidden(
-                        "Bạn chỉ được tạo tài khoản trong khu/trang trại mình quản lý.");
-            }
-
-            if (role == UserRole.FarmStaff)
-            {
-                if (!request.ManagerUserId.HasValue || request.ManagerUserId == Guid.Empty)
-                    throw AppException.BadRequest("FarmStaff phải được gán dưới một FarmManager của khu đó.");
-                var managerHasArea = await _uow.FarmManagerAssignments.AnyAsync(
-                    item => item.ManagerUserId == request.ManagerUserId.Value
-                        && item.FarmingAreaId == area.Id, ct);
-                if (!managerHasArea)
-                    throw AppException.BadRequest("FarmManager không quản lý khu được chọn.");
-            }
+            throw AppException.Forbidden(
+                "The requested account role is not supported.");
         }
 
         var userCode = await NextUserCodeAsync(role, ct);
 
         var user = new AppUser
         {
-            Username = request.Username,
-            Email = request.Email,
+            Username = username,
+            Email = email,
             FullName = request.FullName,
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(
+                request.Password),
             Role = role,
             UserCode = userCode,
-            ManagedAreas = managedAreas
+            OwningFarmAdministratorId =
+                owningFarmAdministratorId
         };
 
         await _uow.Users.AddAsync(user, ct);
@@ -365,25 +506,63 @@ public class AuthService : IAuthService
         return userCode;
     }
 
-    public async Task<ApiResponse> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default)
+
+    public async Task<ApiResponse> ChangePasswordAsync(
+        Guid userId,
+        ChangePasswordRequest request,
+        CancellationToken ct = default)
     {
-        var user = await _uow.Users.GetByIdAsync(userId, ct)
+        var user = await _uow.Users.GetByIdAsync(
+            userId,
+            ct)
             ?? throw AppException.NotFound("User");
 
-        if (!BCrypt.Net.BCrypt.Verify(request.CurrentPassword, user.PasswordHash))
-            throw AppException.BadRequest("Current password is incorrect.");
+        if (!BCrypt.Net.BCrypt.Verify(
+                request.CurrentPassword,
+                user.PasswordHash))
+        {
+            throw AppException.BadRequest(
+                "Current password is incorrect.");
+        }
 
-        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
+        var nextRefreshTokenVersion =
+            checked(user.RefreshTokenVersion + 1);
+
+        var nextTokenVersion =
+            checked(user.TokenVersion + 1);
+
+        var passwordHash =
+            BCrypt.Net.BCrypt.HashPassword(
+                request.NewPassword);
+
+        user.PasswordHash = passwordHash;
+
         user.RefreshToken = null;
         user.RefreshTokenHash = null;
         user.RefreshTokenExpiry = null;
-        user.RefreshTokenVersion++;
-        user.TokenVersion++;
+
+        user.RefreshTokenVersion = nextRefreshTokenVersion;
+        user.TokenVersion = nextTokenVersion;
+
         user.UpdatedAt = DateTime.UtcNow;
+
         _uow.Users.Update(user);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok("Password changed successfully.");
+
+        try
+        {
+            await _uow.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict(
+                "The account credentials were concurrently modified. " +
+                "Reload the current account state before retrying.");
+        }
+
+        return ApiResponse.Ok(
+            "Password changed successfully.");
     }
+
 
     public async Task<ApiResponse<UserDto>> GetMeAsync(Guid userId, CancellationToken ct = default)
     {
@@ -392,33 +571,107 @@ public class AuthService : IAuthService
         return ApiResponse<UserDto>.Ok(await ToDtoAsync(user, ct));
     }
 
-    public async Task<ApiResponse<UserDto>> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default)
+    public Task<ApiResponse<UserDto>> UpdateProfileAsync(
+    Guid userId,
+    UpdateProfileRequest request,
+    CancellationToken ct = default)
+{
+    return _uow.ExecuteSerializableAsync(
+        transactionCt => UpdateProfileCoreAsync(
+            userId,
+            request,
+            transactionCt),
+        ct);
+}
+
+private async Task<ApiResponse<UserDto>> UpdateProfileCoreAsync(
+    Guid userId,
+    UpdateProfileRequest request,
+    CancellationToken ct)
+{
+    if (request is null)
     {
-        var user = await _uow.Users.GetByIdAsync(userId, ct)
-            ?? throw AppException.NotFound("User");
-
-        if (!string.IsNullOrWhiteSpace(request.Email)
-            && !string.Equals(request.Email, user.Email, StringComparison.OrdinalIgnoreCase))
-        {
-            if (await _uow.Users.AnyAsync(u => u.Email == request.Email && u.Id != userId, ct))
-                throw AppException.Conflict("Email already registered.");
-            user.Email = request.Email.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.FullName))
-            user.FullName = request.FullName.Trim();
-
-        if (request.Phone is not null)
-            user.Phone = string.IsNullOrWhiteSpace(request.Phone) ? null : request.Phone.Trim();
-
-        if (request.AvatarUrl is not null)
-            user.AvatarUrl = string.IsNullOrWhiteSpace(request.AvatarUrl) ? null : request.AvatarUrl.Trim();
-
-        user.UpdatedAt = DateTime.UtcNow;
-        _uow.Users.Update(user);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse<UserDto>.Ok(await ToDtoAsync(user, ct), "Profile updated.");
+        throw AppException.BadRequest(
+            "Request is required.");
     }
+
+    if (userId == Guid.Empty)
+    {
+        throw AppException.Unauthorized(
+            "Authentication is required.");
+    }
+
+    var user = await _uow.Users.GetByIdAsync(userId, ct);
+
+    if (user is null || !user.IsActive)
+    {
+        throw AppException.Unauthorized(
+            "The account is invalid or inactive.");
+    }
+
+    // Validate the proposed email before any profile mutation.
+    string? updatedEmail = null;
+
+    if (!string.IsNullOrWhiteSpace(request.Email))
+    {
+        var email =
+            AccountIdentityGuard.NormalizeEmail(
+                request.Email);
+
+        if (!string.Equals(
+                email,
+                user.Email,
+                StringComparison.Ordinal))
+        {
+            var identityGuard =
+                new AccountIdentityGuard(_uow);
+
+            await identityGuard.RequireAvailableIdentifierAsync(
+                email,
+                excludedUserId: user.Id,
+                ct: ct);
+
+            updatedEmail = email;
+        }
+    }
+
+    // All identifier validation has passed.
+    if (updatedEmail is not null)
+    {
+        user.Email = updatedEmail;
+    }
+
+    if (!string.IsNullOrWhiteSpace(request.FullName))
+    {
+        user.FullName = request.FullName.Trim();
+    }
+
+    if (request.Phone is not null)
+    {
+        user.Phone =
+            string.IsNullOrWhiteSpace(request.Phone)
+                ? null
+                : request.Phone.Trim();
+    }
+
+    if (request.AvatarUrl is not null)
+    {
+        user.AvatarUrl =
+            string.IsNullOrWhiteSpace(request.AvatarUrl)
+                ? null
+                : request.AvatarUrl.Trim();
+    }
+
+    user.UpdatedAt = DateTime.UtcNow;
+
+    _uow.Users.Update(user);
+
+    await _uow.SaveChangesAsync(ct);
+
+    return ApiResponse<UserDto>.Ok(
+        await ToDtoAsync(user, ct),
+        "Profile updated.");
+}
 
     public async Task<ApiResponse<NotificationPreferencesDto>> GetNotificationPreferencesAsync(
         Guid userId, CancellationToken ct = default)

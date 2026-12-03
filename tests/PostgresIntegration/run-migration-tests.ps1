@@ -176,7 +176,9 @@ ALTER TABLE be."Alerts" ALTER COLUMN "IncidentId" TYPE varchar(64);
 INSERT INTO be."Alerts" ("Id","IncidentId","Message","Severity","Status","OccurrenceCount","CreatedAt")
 VALUES ('60000000-0000-0000-0000-000000000004','legacy-incident','legacy alert','Warning','Active',1,now());
 '@ | Out-Null
-    Update-Database "legacy_migration"
+    # 2026-12-02 13:20 (+07): chỉ nâng đến migration sửa IncidentId, vì lùi từ bản mới nhất
+    # sẽ đi qua ReconcileCrabLotInspectionSchema (cố ý không cho hoàn tác).
+    Update-Database "legacy_migration" "20261113123000_RepairAlertIncidentIdText"
     $incidentType = Invoke-Psql "legacy_migration" 'SELECT data_type FROM information_schema.columns WHERE table_schema = ''be'' AND table_name = ''Alerts'' AND column_name = ''IncidentId'';'
     if ($incidentType -ne "text") { throw "Legacy IncidentId was not repaired: $incidentType" }
     $legacyIncident = Invoke-Psql "legacy_migration" 'SELECT "IncidentId" FROM be."Alerts" WHERE "Id" = ''60000000-0000-0000-0000-000000000004'';'
@@ -415,6 +417,231 @@ END $$;
     finally {
         $env:CRABSENSE_SCOPED_HISTORY_TEST_DB = $oldHistoryDb
     }
+
+
+    # ============================================
+    # WF-01 STEP 06: Stocking authorization
+    # ============================================
+    #
+    # Execute the existing critical stocking tests
+    # against a dedicated disposable database.
+    #
+    # Never use a shared application database.
+    # Require actual execution, not skipped tests.
+
+    if ($Port -ne 55440) {
+        throw "WF-06 CI verification requires isolated PostgreSQL port 55440."
+    }
+
+    Write-Host "===== WF06 POSTGRESQL CRITICAL TESTS ====="
+
+    $wf06Database = "crabsense_wf06_ci"
+
+    $wf06EnvironmentNames = @(
+        "CRABSENSE_WF06_TEST_DB",
+        "CRABSENSE_WF06_TEST_PROFILE",
+        "CRABSENSE_WF06_TEST_CLUSTER",
+        "ConnectionStrings__DefaultConnection"
+    )
+
+    $wf06PreviousEnvironment = @{}
+
+    foreach ($name in $wf06EnvironmentNames) {
+        $wf06PreviousEnvironment[$name] =
+            [Environment]::GetEnvironmentVariable(
+                $name,
+                "Process"
+            )
+    }
+
+    $wf06Results = Join-Path `
+        $data `
+        "wf06-test-results"
+
+    try {
+        # Verify the temporary server before creating
+        # the dedicated stocking test database.
+        $wf06ActualCluster = Invoke-Psql `
+            "postgres" `
+            "SHOW data_directory;"
+
+        $wf06ExpectedCluster =
+            [IO.Path]::GetFullPath($data)
+
+        $wf06ActualClusterPath =
+            [IO.Path]::GetFullPath(
+                $wf06ActualCluster
+            )
+
+        if (
+            $wf06ExpectedCluster -cne
+            $wf06ActualClusterPath
+        ) {
+            throw "WF-06 PostgreSQL cluster identity mismatch."
+        }
+
+        # Verify that the target is not an existing
+        # application or previously populated database.
+        $wf06ExistingDatabase = Invoke-Psql `
+            "postgres" `
+            "SELECT COUNT(*) FROM pg_database WHERE datname = 'crabsense_wf06_ci';"
+
+        if ($wf06ExistingDatabase -ne "0") {
+            throw "WF-06 isolated database already exists."
+        }
+
+        & $createdb `
+            -h 127.0.0.1 `
+            -p $Port `
+            -U postgres `
+            $wf06Database
+
+        Assert-Exit "Could not create WF-06 isolated database"
+
+        # Reuse the same migration execution mechanism
+        # used by the existing clean and legacy tests.
+        Update-Database $wf06Database
+
+        $wf06Identity = Invoke-Psql `
+            $wf06Database `
+            @'
+SELECT current_database() || '|' ||
+       current_user || '|' ||
+       host(inet_server_addr()) || '|' ||
+       inet_server_port()::text;
+'@
+
+        $wf06ExpectedIdentity =
+            "$wf06Database|postgres|127.0.0.1|$Port"
+
+        if (
+            $wf06Identity -ne
+            $wf06ExpectedIdentity
+        ) {
+            throw "WF-06 database identity mismatch."
+        }
+
+        Write-Host "WF06 database identity: $wf06Identity"
+
+        $wf06Connection =
+            "Host=127.0.0.1;" +
+            "Port=$Port;" +
+            "Database=$wf06Database;" +
+            "Username=postgres;" +
+            "SSL Mode=Disable;" +
+            "Pooling=false;" +
+            "Timeout=5;" +
+            "Command Timeout=30"
+
+        $env:CRABSENSE_WF06_TEST_DB =
+            $wf06Connection
+
+        $env:CRABSENSE_WF06_TEST_PROFILE =
+            "CI"
+
+        $env:CRABSENSE_WF06_TEST_CLUSTER =
+            $wf06ExpectedCluster
+
+        $env:ConnectionStrings__DefaultConnection =
+            $wf06Connection
+
+        $wf06Filter =
+            "FullyQualifiedName~Wf01StockingPostgresTests"
+
+        # Reuse the test assembly compiled by the
+        # preceding scoped sensor history test.
+        $wf06TestAssembly =
+            "tests/CrabSenseBE.UnitTests/bin/Release/net8.0/CrabSenseBE.UnitTests.dll"
+
+        if (!(Test-Path $wf06TestAssembly)) {
+            throw "Expected Release test assembly is missing."
+        }
+
+        & dotnet test `
+            tests/CrabSenseBE.UnitTests/CrabSenseBE.UnitTests.csproj `
+            -c Release `
+            --no-build `
+            --filter $wf06Filter `
+            --logger "trx;LogFileName=wf06-stocking.trx" `
+            --results-directory $wf06Results
+
+        Assert-Exit "WF-06 PostgreSQL critical tests failed"
+
+        $wf06TrxPath = Join-Path `
+            $wf06Results `
+            "wf06-stocking.trx"
+
+        if (!(Test-Path $wf06TrxPath)) {
+            throw "WF-06 TRX evidence is missing."
+        }
+
+        [xml] $wf06Report =
+            Get-Content `
+                -LiteralPath $wf06TrxPath `
+                -Raw
+
+        $wf06Counters =
+            $wf06Report.SelectSingleNode(
+                "//*[local-name()='ResultSummary']/*[local-name()='Counters']"
+            )
+
+        if ($null -eq $wf06Counters) {
+            throw "WF-06 TRX counters are missing."
+        }
+
+        if (
+            [int] $wf06Counters.GetAttribute("total") -ne 2 -or
+            [int] $wf06Counters.GetAttribute("executed") -ne 2 -or
+            [int] $wf06Counters.GetAttribute("passed") -ne 2 -or
+            [int] $wf06Counters.GetAttribute("failed") -ne 0 -or
+            [int] $wf06Counters.GetAttribute("notExecuted") -ne 0
+        ) {
+            throw "WF-06 requires exactly two executed and passed tests."
+        }
+
+        $wf06TestResults = @(
+            $wf06Report.SelectNodes(
+                "//*[local-name()='UnitTestResult']"
+            )
+        )
+
+        $wf06ExpectedTests = @(
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.StartStocking_PersistsCanonicalTimestampsAndPreventsPrematureClosure",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.AssignStocking_ConcurrentRequestsAndPersistenceFailureRemainAtomic"
+        )
+
+        if ($wf06TestResults.Count -ne 2) {
+            throw "Unexpected WF-06 test result count."
+        }
+
+        foreach ($expectedTest in $wf06ExpectedTests) {
+            $matchingResults = @(
+                $wf06TestResults |
+                Where-Object {
+                    $_.GetAttribute("testName") -ceq $expectedTest -and
+                    $_.GetAttribute("outcome") -ceq "Passed"
+                }
+            )
+
+            if ($matchingResults.Count -ne 1) {
+                throw "Missing successful WF-06 test: $expectedTest"
+            }
+
+            Write-Host "WF06 PASS: $expectedTest"
+        }
+
+        Write-Output "WF06_STOCKING_POSTGRES_TESTS_PASSED=2"
+    }
+    finally {
+        foreach ($name in $wf06EnvironmentNames) {
+            [Environment]::SetEnvironmentVariable(
+                $name,
+                $wf06PreviousEnvironment[$name],
+                "Process"
+            )
+        }
+    }
+
     # Recovery drill: a separate target cloned from the isolated migrated fixture.
     # The test validates current_database and the actual cluster data directory
     # before invoking the production backup service; never use a VPS connection.
