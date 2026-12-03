@@ -92,12 +92,12 @@ public sealed class CameraManagementTests
         await using var db = new AppDbContext(options);
         var camera = new Device { Id = Guid.NewGuid(), DeviceCode = "CAM-01", DeviceType = "camera" };
         var controller = new Device { Id = Guid.NewGuid(), DeviceCode = "ESP-01", DeviceType = "esp32" };
-        var technical = new MediaAsset { Id = Guid.NewGuid(), DeviceId = camera.Id, Category = "video", FileName = "cam.mp4" };
+        var technical = new MediaAsset { Id = Guid.NewGuid(), DeviceId = camera.Id, Category = "image", FileName = "cam.jpg" };
         db.Devices.AddRange(camera, controller);
         db.MediaAssets.AddRange(technical,
-            new MediaAsset { Id = Guid.NewGuid(), DeviceId = controller.Id, Category = "video", FileName = "other.mp4" },
-            new MediaAsset { Id = Guid.NewGuid(), DeviceId = camera.Id, RelatedEntityType = "crab", RelatedEntityId = Guid.NewGuid(), Category = "video", FileName = "farm.mp4" },
-            new MediaAsset { Id = Guid.NewGuid(), Category = "video", FileName = "unlinked.mp4" });
+            new MediaAsset { Id = Guid.NewGuid(), DeviceId = controller.Id, Category = "image", FileName = "other.jpg" },
+            new MediaAsset { Id = Guid.NewGuid(), DeviceId = camera.Id, RelatedEntityType = "crab", RelatedEntityId = Guid.NewGuid(), Category = "image", FileName = "farm.jpg" },
+            new MediaAsset { Id = Guid.NewGuid(), Category = "image", FileName = "unlinked.jpg" });
         await db.SaveChangesAsync();
         var service = new SystemPlatformService(db, Mock.Of<IDatabaseBackupService>(), new ConfigurationBuilder().Build());
         Assert.Equal(technical.Id, Assert.Single((await service.GetRecordingHistoryAsync(null)).Data!).Id);
