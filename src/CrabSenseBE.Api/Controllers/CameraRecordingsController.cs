@@ -51,10 +51,10 @@ public sealed class CameraRecordingsController(CameraRecordingLibrary library, I
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Delete(Guid id, [FromQuery] bool confirm, CancellationToken ct)
     {
-        if (!confirm) throw AppException.BadRequest("Cần confirm=true để xóa video.");
+        if (!confirm) throw AppException.BadRequest("Cần confirm=true để xóa ảnh.");
         if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out var actor))
             throw AppException.Unauthorized();
         await library.DeleteAsync(id, actor, HttpContext.Connection.RemoteIpAddress?.ToString(), ct);
-        return Ok(ApiResponse.Ok("Đã xóa video và metadata."));
+        return Ok(ApiResponse.Ok("Đã xóa ảnh và metadata."));
     }
 }

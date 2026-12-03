@@ -132,8 +132,8 @@ public sealed class CameraRecordingRuntimeController(AppDbContext db, IConfigura
             if(row.Status==r.Status&&row.MediaAssetId==r.MediaAssetId) return Result(row);
             throw AppException.Conflict("Execution already closed.");
         }
-        if(r.MediaAssetId.HasValue&&!await CameraRecordingLibrary.TechnicalVideos(db).AnyAsync(x=>x.Id==r.MediaAssetId&&x.DeviceId==deviceId,ct))
-            throw AppException.BadRequest("Video does not belong to this camera.");
+        if(r.MediaAssetId.HasValue&&!await CameraRecordingLibrary.TechnicalImages(db).AnyAsync(x=>x.Id==r.MediaAssetId&&x.DeviceId==deviceId,ct))
+            throw AppException.BadRequest("Image does not belong to this camera.");
         row.Status=r.Status;row.EndedAt??=DateTime.UtcNow;row.Error=r.Error;row.MediaAssetId=r.MediaAssetId;
         await Save(ct);return Result(row);
     }

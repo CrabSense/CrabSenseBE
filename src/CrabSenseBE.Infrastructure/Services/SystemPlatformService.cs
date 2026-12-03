@@ -421,7 +421,7 @@ public class SystemPlatformService : ISystemPlatformService
 
     public async Task<ApiResponse<IReadOnlyList<RecordingHistoryDto>>> GetRecordingHistoryAsync(Guid? deviceId, CancellationToken ct = default)
     {
-        var query = CameraRecordingLibrary.TechnicalVideos(_db);
+        var query = CameraRecordingLibrary.TechnicalImages(_db);
         if (deviceId.HasValue)
         {
             if (!await CameraRecordingLibrary.CameraDevices(_db).AnyAsync(x => x.Id == deviceId.Value, ct))

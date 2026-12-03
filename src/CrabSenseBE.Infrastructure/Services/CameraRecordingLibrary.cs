@@ -8,14 +8,15 @@ using Microsoft.Extensions.Logging;
 
 namespace CrabSenseBE.Infrastructure.Services;
 
-/// <summary>Technical camera videos only; never grants access to general farm media.</summary>
+/// <summary>Technical camera images only; never grants access to general farm media.
+/// 2026-12-02 15:10 (+07): đổi từ video sang ảnh; ảnh khung ray (có gắn hộp, ghi chú rail-run:) không thuộc thư viện này.</summary>
 public sealed class CameraRecordingLibrary(AppDbContext db, IMediaStorageService storage, ILogger<CameraRecordingLibrary> logger)
 {
     public static IQueryable<Device> CameraDevices(AppDbContext db) => db.Devices.AsNoTracking().Where(d =>
         (d.DeviceType != null && d.DeviceType.ToLower().Contains("cam")) || (d.StreamUrl != null && d.StreamUrl.Trim() != "")
         || (d.SnapshotUrl != null && d.SnapshotUrl.Trim() != ""));
 
-    public static IQueryable<MediaAsset> TechnicalVideos(AppDbContext db)
+    public static IQueryable<MediaAsset> TechnicalImages(AppDbContext db)
     {
         var cameras = CameraDevices(db);
         return db.MediaAssets.AsNoTracking().Where(x =>
@@ -23,8 +24,8 @@ public sealed class CameraRecordingLibrary(AppDbContext db, IMediaStorageService
         && x.BoxId == null && x.CrabId == null
         && ((x.RelatedEntityType == null && x.RelatedEntityId == null)
             || (x.RelatedEntityType != null && x.RelatedEntityType.ToLower() == "device" && x.RelatedEntityId == x.DeviceId))
-        && (x.Category.ToLower() == "video" || x.ContentType.StartsWith("video/"))
-        && (x.Notes == null || x.Notes.Trim().ToLower() != "crab-lot-image")
+        && (x.Category.ToLower() == "image" || x.ContentType.StartsWith("image/"))
+        && (x.Notes == null || (x.Notes.Trim().ToLower() != "crab-lot-image" && !x.Notes.StartsWith("rail-run:")))
         && !db.AiDetections.Any(a => a.MediaId == x.Id)
         && !db.Inspections.Any(a => a.RelatedMediaId == x.Id)
         && !db.ObservationEvents.Any(a => a.VideoMediaId == x.Id));
@@ -53,7 +54,7 @@ public sealed class CameraRecordingLibrary(AppDbContext db, IMediaStorageService
                 throw AppException.BadRequest("Dãy không thuộc khu đã chọn.");
         }
 
-        var query = from asset in TechnicalVideos(db)
+        var query = from asset in TechnicalImages(db)
                     join camera in cameras on asset.DeviceId equals (Guid?)camera.Id
                     select new { asset, camera };
         if (request.DeviceId.HasValue) query = query.Where(x => x.camera.Id == request.DeviceId);
@@ -105,27 +106,26 @@ public sealed class CameraRecordingLibrary(AppDbContext db, IMediaStorageService
         if (!asset.IsShared) await storage.EnsurePrivateAccessAsync(asset.StorageKey, ct);
         Stream stream;
         try { stream = await storage.DownloadAsync(asset.StorageKey, ct); }
-        catch (FileNotFoundException) { throw AppException.NotFound("Camera recording file"); }
-        catch (DirectoryNotFoundException) { throw AppException.NotFound("Camera recording file"); }
+        catch (FileNotFoundException) { throw AppException.NotFound("Camera image file"); }
+        catch (DirectoryNotFoundException) { throw AppException.NotFound("Camera image file"); }
         // A provider must supply seekable data for reliable HTTP range playback.
         if (!stream.CanSeek || (asset.SizeBytes > 0 && stream.Length != asset.SizeBytes))
         {
             await stream.DisposeAsync();
-            throw new AppException("Không thể xác minh nội dung file video trong kho media.", 502);
+            throw new AppException("Không thể xác minh nội dung file ảnh trong kho media.", 502);
         }
         stream.Position = 0;
         var contentType = (asset.ContentType ?? "").ToLowerInvariant() switch
         {
-            "video/mp4" => "video/mp4", "video/webm" => "video/webm",
-            "video/quicktime" => "video/quicktime", "video/x-msvideo" => "video/x-msvideo",
-            "video/x-matroska" => "video/x-matroska", _ => "application/octet-stream"
+            "image/jpeg" => "image/jpeg", "image/png" => "image/png",
+            "image/webp" => "image/webp", _ => "application/octet-stream"
         };
         return (stream, contentType, Path.GetFileName(asset.FileName));
     }
 
     public async Task DeleteAsync(Guid id, Guid actorId, string? ip, CancellationToken ct = default)
     {
-        var asset = await TechnicalVideos(db).AsTracking().FirstOrDefaultAsync(x => x.Id == id, ct)
+        var asset = await TechnicalImages(db).AsTracking().FirstOrDefaultAsync(x => x.Id == id, ct)
             ?? throw AppException.NotFound("Camera recording");
 
         ValidateProvider(asset);
@@ -180,7 +180,7 @@ public sealed class CameraRecordingLibrary(AppDbContext db, IMediaStorageService
     }
 
     private async Task<MediaAsset> RequireAsync(Guid id, CancellationToken ct)
-        => await TechnicalVideos(db).FirstOrDefaultAsync(x => x.Id == id, ct)
+        => await TechnicalImages(db).FirstOrDefaultAsync(x => x.Id == id, ct)
             ?? throw AppException.NotFound("Camera recording");
 
     private void ValidateProvider(MediaAsset asset)

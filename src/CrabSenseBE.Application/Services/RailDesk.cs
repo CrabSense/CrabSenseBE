@@ -295,6 +295,13 @@ public sealed class RailDesk
     }
 
     // 2026-11-30 23:39 (+07): cho trại dùng hoặc tạm khóa. Khóa thì việc đang chạy và yêu cầu đang chờ bị bỏ; lịch sử vẫn giữ.
+    // 2026-12-03 19:00 (+07): quản trị hệ thống xem camera của khung để chụp ảnh huấn luyện (không kiểm khu vì không thuộc trại nào).
+    public async Task EnsurePlatformAsync(Guid railId, CancellationToken ct = default)
+    {
+        await RequirePlatformAsync(ct);
+        await LoadRailAsync(railId, ct);
+    }
+
     public async Task SetRailEnabledAsync(Guid railId, bool enabled, CancellationToken ct = default)
     {
         var actor = await RequirePlatformAsync(ct);
@@ -969,11 +976,12 @@ public sealed class RailDesk
         var boxIds = rows.Where(x => x.BoxId != null).Select(x => x.BoxId!.Value).Distinct().ToList();
         var codes = (await _uow.Boxes.FindAsync(x => boxIds.Contains(x.Id), ct))
             .ToDictionary(x => x.Id, x => x.Code);
-        // 2026-11-30 23:39 (+07): quản trị viên trại xem kết quả lệnh để thiết lập, không xem ảnh hộp.
-        var pictures = (await _areas.CurrentUserAsync(ct))?.Role != UserRole.FarmAdministrator;
+        // 2026-12-03 18:05 (+07): quản trị viên trại nay xem được ảnh khung ray (MediaAssetAreaGuard), nên danh sách
+        // lượt chụp trả mã ảnh cho mọi người xem được khung. Trước đây ẩn mã ảnh nên giao diện báo "Chưa có ảnh"
+        // dù ảnh đã lên Drive. Quyền mở ảnh vẫn kiểm riêng ở /api/media/{id}/content.
         return rows.Select(x => new RailRunView(
                 x.Id, x.BoxId, x.Kind, x.Phase, x.Attempts, x.Gap, x.StartedAt, x.FinishedAt,
-                pictures ? x.MediaAssetId : null,
+                x.MediaAssetId,
                 x.BoxId is Guid id ? codes.GetValueOrDefault(id) : null, x.Reason))
             .ToList();
     }
@@ -1056,9 +1064,19 @@ public sealed class RailDesk
     private static bool Seen(Device device)
     {
         var now = DateTime.UtcNow;
-        if (device.LastSeenAt is DateTime seen && seen > now.AddSeconds(-HeartbeatSeconds))
+        // 2026-12-03 15:40 (+07): mạch đang hỏi việc thì coi là Online (Kết nối controller đòi Status Online);
+        // trạng thái Bảo trì giữ nguyên. Đổi trạng thái thì phải lưu dù mốc cũ còn mới.
+        var wasOffline = MarkOnline(device);
+        if (!wasOffline && device.LastSeenAt is DateTime seen && seen > now.AddSeconds(-HeartbeatSeconds))
             return false;
         device.LastSeenAt = now;
+        return true;
+    }
+
+    private static bool MarkOnline(Device device)
+    {
+        if (device.Status != DeviceStatus.Offline) return false;
+        device.Status = DeviceStatus.Online;
         return true;
     }
 
@@ -1088,6 +1106,8 @@ public sealed class RailDesk
     {
         var (device, rail) = await ControllerAsync(report.DeviceCode, ct);
         var evt = (report.Event ?? string.Empty).Trim().ToLowerInvariant();
+        // 2026-12-03 15:40 (+07): báo cáo từ mạch cũng đưa controller về Online.
+        MarkOnline(device);
         device.LastSeenAt = DateTime.UtcNow;
         if (evt == "position")
         {
@@ -1681,7 +1701,25 @@ public sealed class RailDesk
         }
         var visited = cluster == null ? null : Visited(runs, cluster, rail.LastHomedAt);
         var decision = rig.StartNext(now, cluster != null && !rig.SchedulePaused, visited);
+        // 2026-12-03 17:50 (+07): hết hộp để chụp và việc gần nhất là một lượt chụp theo lịch đã xong: đưa camera về (0, 0).
+        // Việc gần nhất chuyển thành "goto" nên không lặp lại; kéo tay hay chụp theo yêu cầu thì không bị kéo về.
+        if (!decision.Ok && decision.Code == "BR-90" && FinishedScheduledLast(runs))
+        {
+            var home = rig.StartReturnToOrigin();
+            if (home.Ok)
+            {
+                rail.TargetXmm = 0;
+                rail.TargetZmm = 0;
+                return (home, true);
+            }
+        }
         return (decision, dirty || decision.Ok);
+    }
+
+    private static bool FinishedScheduledLast(List<RailCaptureRun> runs)
+    {
+        var last = runs.OrderByDescending(x => x.StartedAt).FirstOrDefault();
+        return last is { Kind: "scheduled", FinishedAt: not null, Phase: "done" or "gap" };
     }
 
     private bool ExpireStale(
