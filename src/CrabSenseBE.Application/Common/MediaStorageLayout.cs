@@ -64,9 +64,9 @@ public static class MediaStorageLayout
     public static string RailCapture(string? area, string? row, string? box, string? railCode, Guid runId, DateTime capturedUtc) =>
         $"{Farming}/{Segment(area)}/{Segment(row)}/{Segment(box)}/{DatePath(capturedUtc)}/KhungRay/{Segment(railCode)}/{runId:N}";
 
-    /// <summary>Ảnh huấn luyện: 11_DuLieuHuanLuyen/BinhThuong hoặc /Lot.</summary>
+    /// <summary>Ảnh huấn luyện: 11_DuLieuHuanLuyen/BinhThuong, /Lot hoặc /KhongCua (2026-12-03 19:30 thêm KhongCua).</summary>
     public static string TrainingImages(string label) =>
-        $"{Training}/{(label == "molt" ? "Lot" : "BinhThuong")}";
+        $"{Training}/{label switch { "molt" => "Lot", "none" => "KhongCua", _ => "BinhThuong" }}";
 
     public static bool IsTrustedPrivateFolder(string? folder) =>
         folder is not null

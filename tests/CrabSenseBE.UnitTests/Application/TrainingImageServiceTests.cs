@@ -46,6 +46,7 @@ public class TrainingImageServiceTests
     [Theory]
     [InlineData("molt", "11_DuLieuHuanLuyen/Lot", "lot_")]
     [InlineData("NORMAL", "11_DuLieuHuanLuyen/BinhThuong", "binh_thuong_")]
+    [InlineData("none", "11_DuLieuHuanLuyen/KhongCua", "khong_cua_")] // 2026-12-03 19:30: nhãn mới
     public async Task A_picture_goes_to_the_folder_of_its_label(string label, string folder, string prefix)
     {
         var result = await Create().UploadAsync(label, "BOX 84", Jpeg());
@@ -87,11 +88,13 @@ public class TrainingImageServiceTests
         await service.UploadAsync("molt", null, Jpeg());
         await service.UploadAsync("molt", "a", Jpeg());
         await service.UploadAsync("normal", null, Jpeg());
+        await service.UploadAsync("none", null, Jpeg());
         _db.MediaAssets.Add(new MediaAsset { Notes = "rail-run:abc", FileName = "x.jpg", StorageKey = "k" });
         await _db.SaveChangesAsync();
 
-        (await service.SummaryAsync()).Should().Be(new TrainingSummaryDto(1, 2));
-        (await service.ListAsync(null)).Should().HaveCount(3);
+        (await service.SummaryAsync()).Should().Be(new TrainingSummaryDto(1, 2, 1));
+        (await service.ListAsync(null)).Should().HaveCount(4);
+        (await service.ListAsync("none")).Should().ContainSingle().Which.Label.Should().Be("none");
         (await service.ListAsync("molt")).Should().HaveCount(2).And.OnlyContain(x => x.Label == "molt");
         (await service.ListAsync("normal", 0, 1)).Should().ContainSingle();
         await FluentActions.Awaiting(() => service.ListAsync("zzz")).Should().ThrowAsync<AppException>();
@@ -112,10 +115,13 @@ public class TrainingImageServiceTests
         var row = await _db.MediaAssets.SingleAsync();
         row.StorageKey.Should().Be("drive-2");
         row.Notes.Should().Be("training:molt:BOX-1");
-        (await service.SummaryAsync()).Should().Be(new TrainingSummaryDto(0, 1));
+        (await service.SummaryAsync()).Should().Be(new TrainingSummaryDto(0, 1, 0));
 
+        var none = await service.RelabelAsync(made.Id, "none");
+        none.FileName.Should().StartWith("khong_cua_").And.EndWith("_BOX-1.jpg");
+        _stored.Last().Folder.Should().Be("11_DuLieuHuanLuyen/KhongCua");
         (await service.RelabelAsync(made.Id, "molt")).Label.Should().Be("molt");
-        _stored.Should().HaveCount(2);
+        _stored.Should().HaveCount(4);
     }
 
     [Fact]
