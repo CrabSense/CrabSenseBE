@@ -813,8 +813,9 @@ Assert.Contains(
             409,
             exception.StatusCode);
 
-        Assert.Contains(
-            "Registration requires dedicated stocking authorization",
+                Assert.Contains(
+            "Canonical crab lot registration must use " +
+            "the dedicated stocking registration endpoint.",
             exception.Message);
     }
 
