@@ -129,6 +129,13 @@ public sealed class PermissionSuiteTests : IAsyncLifetime
         uow.Setup(u => u.FarmingRows).Returns(Repo(rows, row => row.Id).Object);
         uow.Setup(u => u.Boxes).Returns(Repo(boxes, box => box.Id).Object);
         uow.Setup(u => u.Crabs).Returns(Repo(Array.Empty<Crab>(), crab => crab.Id).Object);
+        uow.Setup(u => u.CrabLotAreas).Returns(Repo(Array.Empty<CrabLotArea>(), item => item.Id).Object);
+        uow.Setup(u => u.CrabStatusHistories).Returns(Repo(Array.Empty<CrabStatusHistory>(), item => item.Id).Object);
+        uow.Setup(u => u.CrabMortalityRecords).Returns(Repo(Array.Empty<CrabMortalityRecord>(), item => item.Id).Object);
+        uow.Setup(u => u.CrabHarvestHistories).Returns(Repo(Array.Empty<CrabHarvestHistory>(), item => item.Id).Object);
+        uow.Setup(u => u.MoltingRecords).Returns(Repo(Array.Empty<MoltingRecord>(), item => item.Id).Object);
+        uow.Setup(u => u.HarvestVouchers).Returns(Repo(Array.Empty<HarvestVoucher>(), item => item.Id).Object);
+        uow.Setup(u => u.FrozenLots).Returns(Repo(Array.Empty<FrozenLot>(), item => item.Id).Object);
         uow.Setup(u => u.CrabBoxAllocations).Returns(Repo(Array.Empty<CrabBoxAllocation>(), a => a.Id).Object);
         uow.Setup(u => u.Alerts).Returns(Repo(Array.Empty<Alert>(), alert => alert.Id).Object);
         uow.Setup(u => u.AlertThresholds).Returns(thresholdRepo.Object);

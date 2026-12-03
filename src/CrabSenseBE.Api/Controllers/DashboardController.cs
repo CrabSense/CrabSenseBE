@@ -18,10 +18,20 @@ public class DashboardController : ControllerBase
 
     public DashboardController(IDashboardService dashboard) => _dashboard = dashboard;
 
-    /// <summary>[READ] Farm overview totals for Home hero — optional farmingAreaId scopes to one khu</summary>
+    /// <summary>[READ] Overview totals; optional area and lot scope KPI Summary, period bounds filter its events.</summary>
     [HttpGet("overview")]
-    public async Task<IActionResult> Overview([FromQuery] Guid? farmingAreaId = null, CancellationToken ct = default)
-        => Ok(await _dashboard.GetOverviewAsync(farmingAreaId, ct));
+    public async Task<IActionResult> Overview(
+        [FromQuery] Guid? farmingAreaId = null,
+        [FromQuery] DateTimeOffset? periodStartUtc = null,
+        [FromQuery] DateTimeOffset? periodEndUtc = null,
+        [FromQuery] Guid? crabLotId = null,
+        CancellationToken ct = default)
+        => Ok(await _dashboard.GetOverviewAsync(
+            farmingAreaId,
+            periodStartUtc,
+            periodEndUtc,
+            crabLotId,
+            ct));
 
     /// <summary>[READ] Farm health score metrics — optional farmingAreaId</summary>
     [HttpGet("metrics")]

@@ -26,6 +26,7 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
     private static readonly Guid SystemId = Guid.Parse("eeeeeee5-0000-0000-0000-0000000000f5");
     private static readonly Guid LotA = Guid.Parse("aaaaaaa5-0000-0000-0000-0000000000c1");
     private static readonly Guid LotB = Guid.Parse("bbbbbbb5-0000-0000-0000-0000000000c2");
+    private static readonly Guid LotC = Guid.Parse("ccccccc5-0000-0000-0000-0000000000c3");
 
     private PermissionApiFactory _api = null!;
 
@@ -74,19 +75,75 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
             {
                 Id = LotB, LotCode = "LOT-B", Name = "Lô B", ImportDate = new DateTime(2026, 9, 2, 0, 0, 0, DateTimeKind.Utc),
                 Quantity = 1, Status = "Completed", UpdatedAt = ended
+            },
+            new CrabLot
+            {
+                Id = LotC, LotCode = "LOT-C", Name = "Lô C", ImportDate = new DateTime(2026, 9, 3, 0, 0, 0, DateTimeKind.Utc),
+                Quantity = 2, Status = "Completed", StockedAt = ended, UpdatedAt = ended
             }
+        };
+        var lateCrabA = new Crab
+        {
+            Id = Guid.NewGuid(), CrabLotId = LotC, Code = "CRAB-C1",
+            StockedAt = ended, Status = CrabStatus.Harvested
+        };
+        var lateCrabB = new Crab
+        {
+            Id = Guid.NewGuid(), CrabLotId = LotC, Code = "CRAB-C2",
+            StockedAt = ended, Status = CrabStatus.Harvested
+        };
+        var lateCrabC = new Crab
+        {
+            Id = Guid.NewGuid(), CrabLotId = LotC, Code = "CRAB-C3",
+            StockedAt = ended, Status = CrabStatus.Harvested
+        };
+        var baselineCrab = new Crab
+        {
+            Id = Guid.NewGuid(), CrabLotId = LotA, Code = "CRAB-A0",
+            StockedAt = new DateTime(2026, 9, 2, 0, 0, 0, DateTimeKind.Utc),
+            Status = CrabStatus.Alive
         };
         var crabs = new[]
         {
             new Crab { Id = Guid.NewGuid(), CrabLotId = LotA, BoxId = BoxA, Code = "CRAB-A", StockedAt = ended, Status = CrabStatus.Alive },
-            new Crab { Id = Guid.NewGuid(), CrabLotId = LotB, BoxId = BoxB, Code = "CRAB-B", StockedAt = ended, Status = CrabStatus.Alive, MoltedAt = ended }
+            new Crab { Id = Guid.NewGuid(), CrabLotId = LotB, BoxId = BoxB, Code = "CRAB-B", StockedAt = ended, Status = CrabStatus.Alive, MoltedAt = ended },
+            baselineCrab,
+            lateCrabA,
+            lateCrabB,
+            lateCrabC
         };
+        var lateEventAt = new DateTime(2026, 11, 10, 0, 0, 0, DateTimeKind.Utc);
+        var crabStatusHistories = new[]
+        {
+            new CrabStatusHistory
+            {
+                CrabId = lateCrabA.Id, OldStatus = CrabStatus.Alive,
+                NewStatus = CrabStatus.Harvested, ChangedAt = lateEventAt
+            },
+            new CrabStatusHistory
+            {
+                CrabId = lateCrabB.Id, OldStatus = CrabStatus.Alive,
+                NewStatus = CrabStatus.Harvested, ChangedAt = lateEventAt
+            },
+            new CrabStatusHistory
+            {
+                CrabId = lateCrabC.Id, OldStatus = CrabStatus.Alive,
+                NewStatus = CrabStatus.Harvested, ChangedAt = lateEventAt
+            }
+        };
+        var harvestHistories = new[]
+        {
+            new CrabHarvestHistory { CrabId = lateCrabA.Id, HarvestedAt = lateEventAt, WeightGram = 220m },
+            new CrabHarvestHistory { CrabId = lateCrabB.Id, HarvestedAt = lateEventAt, WeightGram = 190m },
+            new CrabHarvestHistory { CrabId = lateCrabC.Id, HarvestedAt = lateEventAt, WeightGram = 190m }
+        };
+        var moltingRecords = Array.Empty<MoltingRecord>();
         var vouchers = new[]
         {
             new HarvestVoucher
             {
                 Id = Guid.NewGuid(), VoucherCode = "HV-A", Status = HarvestStatus.Completed,
-                FarmingAreaId = AreaA, HarvestDate = ended, TotalQuantity = 4, TotalWeightKg = 2, CreatedBy = AdminA
+                FarmingAreaId = AreaA, HarvestDate = ended, TotalQuantity = 4, TotalWeightKg = 0.6m, CreatedBy = AdminA
             },
             new HarvestVoucher
             {
@@ -96,8 +153,21 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         };
         var settings = new List<FarmSettings>();
 
-
         var uow = new Mock<IUnitOfWork>();
+        var lotRepo = new Mock<IRepository<CrabLot>>();
+        lotRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(lots);
+        lotRepo.Setup(repo => repo.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<CrabLot, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                System.Linq.Expressions.Expression<Func<CrabLot, bool>> predicate,
+                CancellationToken _) => lots.Where(predicate.Compile()).ToList());
+        lotRepo.Setup(repo => repo.GetByIdAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) =>
+                lots.FirstOrDefault(lot => lot.Id == id));
 
         uow.SetupAuthorizationGraph(
             users: users.Values,
@@ -123,19 +193,22 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
 
         uow.Setup(u => u.FarmingRows).Returns(ListRepo(rows, queryable: true));
         uow.Setup(u => u.Boxes).Returns(ListRepo(boxes, queryable: true));
-        uow.Setup(u => u.CrabLots).Returns(ListRepo(lots));
+        uow.Setup(u => u.CrabLots).Returns(lotRepo.Object);
         uow.Setup(u => u.CrabLotAreas).Returns(ListRepo(new[]
         {
             new CrabLotArea { CrabLotId = LotA, FarmingAreaId = AreaA },
-            new CrabLotArea { CrabLotId = LotB, FarmingAreaId = AreaB }
+            new CrabLotArea { CrabLotId = LotB, FarmingAreaId = AreaB },
+            new CrabLotArea { CrabLotId = LotC, FarmingAreaId = AreaA }
         }));
         uow.Setup(u => u.Crabs).Returns(ListRepo(crabs, queryable: true));
         uow.Setup(u => u.CrabBoxAllocations).Returns(ListRepo(Array.Empty<CrabBoxAllocation>()));
-        uow.Setup(u => u.CrabHarvestHistories).Returns(ListRepo(Array.Empty<CrabHarvestHistory>()));
+        uow.Setup(u => u.CrabStatusHistories).Returns(ListRepo(crabStatusHistories));
+        uow.Setup(u => u.CrabMortalityRecords).Returns(ListRepo(Array.Empty<CrabMortalityRecord>()));
+        uow.Setup(u => u.CrabHarvestHistories).Returns(ListRepo(harvestHistories));
         uow.Setup(u => u.HarvestVouchers).Returns(ListRepo(vouchers));
         uow.Setup(u => u.HarvestLines).Returns(ListRepo(Array.Empty<HarvestLine>()));
         uow.Setup(u => u.HarvestApprovedLines).Returns(ListRepo(Array.Empty<HarvestApprovedLine>()));
-        uow.Setup(u => u.MoltingRecords).Returns(ListRepo(Array.Empty<MoltingRecord>()));
+        uow.Setup(u => u.MoltingRecords).Returns(ListRepo(moltingRecords));
         uow.Setup(u => u.WaterSystems).Returns(ListRepo(Array.Empty<WaterSystem>()));
         uow.Setup(u => u.Sensors).Returns(ListRepo(Array.Empty<Sensor>()));
         uow.Setup(u => u.Devices).Returns(ListRepo(Array.Empty<Device>()));
@@ -183,10 +256,30 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         var managerSetting = await Send(AppRoles.FarmManager, ManagerA, HttpMethod.Put, "/api/settings", setting);
         var staffSetting = await Send(AppRoles.FarmStaff, StaffA, HttpMethod.Put, "/api/settings", setting);
         var overview = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, "/api/dashboard/overview", null);
+        var lotOverview = await Send(
+            AppRoles.FarmAdministrator,
+            AdminA,
+            HttpMethod.Get,
+            $"/api/dashboard/overview?crabLotId={LotA}",
+            null);
+        var foreignLotOverview = await Send(
+            AppRoles.FarmAdministrator,
+            AdminA,
+            HttpMethod.Get,
+            $"/api/dashboard/overview?crabLotId={LotB}",
+            null);
+        var periodOverview = await Send(
+            AppRoles.FarmAdministrator,
+            AdminA,
+            HttpMethod.Get,
+            "/api/dashboard/overview?periodStartUtc=2026-10-01T00:00:00Z&periodEndUtc=2026-12-01T00:00:00Z",
+            null);
 
         var harvestBody = await harvest.Content.ReadAsStringAsync();
         var lotBody = await lots.Content.ReadAsStringAsync();
         var overviewBody = await overview.Content.ReadAsStringAsync();
+        var lotOverviewBody = await lotOverview.Content.ReadAsStringAsync();
+        var periodOverviewBody = await periodOverview.Content.ReadAsStringAsync();
         var failures = new List<string>();
         Expect(failures, "FA xem báo cáo khu mình", 200, (int)harvest.StatusCode, harvestBody);
         Expect(failures, "FA xem báo cáo khu khác", 403, (int)otherArea.StatusCode, await otherArea.Content.ReadAsStringAsync());
@@ -197,6 +290,53 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         Expect(failures, "FM sửa cài đặt trại", 403, (int)managerSetting.StatusCode, await managerSetting.Content.ReadAsStringAsync());
         Expect(failures, "FS sửa cài đặt trại", 403, (int)staffSetting.StatusCode, await staffSetting.Content.ReadAsStringAsync());
         Expect(failures, "FA xem dashboard", 200, (int)overview.StatusCode, overviewBody);
+        Expect(failures, "FA lọc KPI theo lô trong khu", 200, (int)lotOverview.StatusCode, lotOverviewBody);
+        Expect(failures, "FA không lọc KPI theo lô khu khác", 404,
+            (int)foreignLotOverview.StatusCode,
+            await foreignLotOverview.Content.ReadAsStringAsync());
+        Expect(failures, "FA lọc KPI theo kỳ", 200,
+            (int)periodOverview.StatusCode,
+            periodOverviewBody);
+
+        if (overview.StatusCode == System.Net.HttpStatusCode.OK
+            && lotOverview.StatusCode == System.Net.HttpStatusCode.OK)
+        {
+            using var areaKpiJson = System.Text.Json.JsonDocument.Parse(overviewBody);
+            using var lotKpiJson = System.Text.Json.JsonDocument.Parse(lotOverviewBody);
+            var areaSurvival = areaKpiJson.RootElement.GetProperty("data")
+                .GetProperty("kpiSummary").GetProperty("survivalRate").GetDecimal();
+            var lotSurvival = lotKpiJson.RootElement.GetProperty("data")
+                .GetProperty("kpiSummary").GetProperty("survivalRate").GetDecimal();
+            if (areaSurvival != 100m || lotSurvival != 100m)
+                failures.Add($"KPI phải tách riêng theo lô. Khu: {areaSurvival}%, lô: {lotSurvival}%.");
+        }
+        if (periodOverview.StatusCode == System.Net.HttpStatusCode.OK)
+        {
+            using var periodKpiJson = System.Text.Json.JsonDocument.Parse(periodOverviewBody);
+            var summary = periodKpiJson.RootElement.GetProperty("data")
+                .GetProperty("kpiSummary");
+            var rates = new[]
+            {
+                summary.GetProperty("survivalRate").GetDecimal(),
+                summary.GetProperty("moltingRate").GetDecimal(),
+                summary.GetProperty("harvestRate").GetDecimal(),
+                summary.GetProperty("mortalityRate").GetDecimal()
+            };
+            if (rates.Any(rate => rate > 100m)
+                || rates[0] != 100m
+                || rates[1] != 0m
+                || rates[2] != 60m
+                || rates[3] != 0m)
+            {
+                failures.Add(
+                    $"KPI kỳ phải tính cua sống đầu kỳ và cua mới thả trong kỳ; nhận được các tỷ lệ: {string.Join(", ", rates)}.");
+            }
+            if (summary.GetProperty("totalHarvestWeightKg").GetDecimal() != 0.6m)
+            {
+                failures.Add(
+                    "Khối lượng thu hoạch phải khớp ba cua mới thả rồi thu hoạch trong kỳ (0,6 kg).");
+            }
+        }
 
         if (!harvestBody.Contains("\"totalQuantity\":4", StringComparison.Ordinal)
             || harvestBody.Contains("\"totalQuantity\":9", StringComparison.Ordinal)
