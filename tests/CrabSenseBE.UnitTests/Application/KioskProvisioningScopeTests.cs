@@ -265,4 +265,41 @@ public sealed class KioskProvisioningScopeTests
             .Returns(staffAssignments.Object);
         return (uow, current);
     }
+
+    // 2026-12-03 14:05 (+07): trạng thái kết nối phải theo heartbeat, không cố định "Online"/"Approved".
+    [Theory]
+    [InlineData("Online", 10, "Online")]
+    [InlineData("Online", 120, "Warning")]
+    [InlineData("Online", 3600 * 24 * 40, "Offline")]
+    [InlineData("Revoked", 10, "Revoked")]
+    [InlineData("Created", 10, "Created")]
+    public void Kiosk_status_follows_heartbeat(string stored, int ageSeconds, string expected)
+    {
+        var now = DateTime.UtcNow;
+        var kiosk = new FarmKiosk { Status = stored, LastSeenAt = now.AddSeconds(-ageSeconds) };
+
+        KioskProvisioningService.KioskLinkStatus(kiosk, now).Should().Be(expected);
+    }
+
+    [Fact]
+    public void Kiosk_never_seen_is_offline()
+        => KioskProvisioningService.KioskLinkStatus(new FarmKiosk { Status = "Online" }, DateTime.UtcNow)
+            .Should().Be("Offline");
+
+    [Theory]
+    [InlineData("Approved", 10, "Online")]
+    [InlineData("Approved", 60, "Warning")]
+    [InlineData("Approved", 7200, "Offline")]
+    [InlineData("Pending", 10, "Pending")]
+    [InlineData("Rejected", 10, "Rejected")]
+    public void Controller_link_follows_heartbeat_once_approved(string edge, int ageSeconds, string expected)
+    {
+        var now = DateTime.UtcNow;
+        var device = new Device
+        {
+            Status = DeviceStatus.Online, EdgeState = edge, LastSeenAt = now.AddSeconds(-ageSeconds)
+        };
+
+        KioskProvisioningService.LinkStatus(device, now).Should().Be(expected);
+    }
 }
