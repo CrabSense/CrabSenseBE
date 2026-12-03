@@ -634,6 +634,26 @@ public class AppDbContext : DbContext
             .HasMaxLength(500);
         modelBuilder.Entity<QrCode>()
             .HasIndex(q => new { q.ApprovalStatus, q.IsActive });
+        // Traceability QR identifiers must remain unique across
+        // crab, box, frozen-lot and harvest-voucher identities.
+        modelBuilder.Entity<QrCode>()
+            .HasIndex(q => q.Code)
+            .IsUnique()
+            .HasDatabaseName("UX_QrCodes_Code");
+        // Crab traceability records may optionally reference
+        // an individual crab.
+        //
+        // Do not cascade-delete historical QR identities or
+        // silently clear their crab references.
+        // Reuse the existing optional Crab navigation and
+        // prevent automatic removal of historical QR references.
+        modelBuilder.Entity<QrCode>()
+            .HasOne(q => q.Crab)
+            .WithMany()
+            .HasForeignKey(q => q.CrabId)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.ClientNoAction)
+            .HasConstraintName("FK_QrCodes_Crabs_CrabId");
         modelBuilder.Entity<CrabEventCorrection>(entity =>
         {
             entity.Property(x => x.EventType).HasMaxLength(32);
@@ -816,6 +836,14 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Crab>()
             .Property(c => c.QrCode)
             .HasMaxLength(48);
+
+        // Protect individual crab QR identities while preserving
+        // historical crabs that have not been assigned a QR code.
+        modelBuilder.Entity<Crab>()
+            .HasIndex(c => c.QrCode)
+            .IsUnique()
+            .HasDatabaseName("UX_Crabs_QrCode")
+            .HasFilter("\"QrCode\" IS NOT NULL");
         modelBuilder.Entity<Crab>()
             .Property(c => c.Condition)
             .HasConversion<string>();
@@ -1544,6 +1572,35 @@ public class AppDbContext : DbContext
                 .HasConstraintName(
                     "FK_CrabLotStockingAssignments_AppUsers_AssignedStaffUserId");
         });
+
+        // Preserve unrestricted indexes for historical allocation
+// queries and foreign key lookups.
+modelBuilder.Entity<CrabBoxAllocation>()
+    .HasIndex(allocation => allocation.BoxId)
+    .HasDatabaseName("IX_CrabBoxAllocations_BoxId");
+
+modelBuilder.Entity<CrabBoxAllocation>()
+    .HasIndex(allocation => allocation.CrabId)
+    .HasDatabaseName("IX_CrabBoxAllocations_CrabId");
+
+// A physical box may contain many historical allocations,
+// but at most one allocation may remain open.
+modelBuilder.Entity<CrabBoxAllocation>()
+    .HasIndex(
+        allocation => allocation.BoxId,
+        "UX_CrabBoxAllocations_OpenBox")
+    .IsUnique()
+    .HasFilter("\"EndTime\" IS NULL");
+
+// An individual crab may move between boxes throughout
+// its lifetime, but only one allocation may remain open.
+modelBuilder.Entity<CrabBoxAllocation>()
+    .HasIndex(
+        allocation => allocation.CrabId,
+        "UX_CrabBoxAllocations_OpenCrab")
+    .IsUnique()
+    .HasFilter("\"EndTime\" IS NULL");
+
 
 
         modelBuilder.Entity<CrabStatusHistory>()

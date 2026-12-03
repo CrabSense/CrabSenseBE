@@ -7,12 +7,12 @@ using CrabSenseBE.Domain.Rules;
 namespace CrabSenseBE.Application.Common;
 
 /// <summary>
-/// Represents a crab lot that has satisfied the common
-/// pre-start stocking eligibility requirements.
+/// Represents a crab lot with validated canonical
+/// stocking eligibility and accepted inspection context.
 ///
-/// Current actor authorization, stocking assignment state,
-/// expected assignment version, and available box capacity
-/// must be validated separately.
+/// Actor authorization, assignment lifecycle, expected
+/// concurrency versions, registration target, and
+/// physical capacity must be validated separately.
 /// </summary>
 internal sealed record EligibleCrabLotStockingContext(
     CrabLot Lot,
@@ -108,6 +108,103 @@ internal sealed class CrabLotStockingEligibilityGuard
             lot,
             acceptedInspection);
     }
+
+    /// <summary>
+/// Resolves canonical stocking eligibility after stocking
+/// has started.
+///
+/// Previously registered crabs are permitted. Registration
+/// target enforcement is performed separately for each
+/// registration operation.
+///
+/// This method does not establish actor authorization,
+/// validate assignment lifecycle, or modify persisted state.
+/// </summary>
+public async Task<EligibleCrabLotStockingContext>
+    RequireActiveEligibilityAsync(
+        CrabLot lot,
+        CancellationToken ct = default)
+{
+    ArgumentNullException.ThrowIfNull(lot);
+
+    ct.ThrowIfCancellationRequested();
+
+    if (lot.Id == Guid.Empty)
+    {
+        throw AppException.Conflict(
+            "The crab lot identifier is invalid.");
+    }
+
+    if (lot.ClosedAt.HasValue)
+    {
+        throw AppException.Conflict(
+            "A closed crab lot cannot participate " +
+            "in stocking registration.");
+    }
+
+    if (!string.Equals(
+            lot.Status,
+            CrabLotStatuses.Allocating,
+            StringComparison.Ordinal))
+    {
+        throw AppException.Conflict(
+            "Registration requires a crab lot " +
+            "in the Allocating state.");
+    }
+
+    if (lot.StockedAt is not DateTime stockedAt ||
+        stockedAt == default ||
+        stockedAt.Kind != DateTimeKind.Utc)
+    {
+        throw AppException.Conflict(
+            "Registration requires valid started " +
+            "stocking information.");
+    }
+
+    if (lot.Quantity <= 0 ||
+        lot.DeadOnArrival < 0 ||
+        lot.DeadOnArrival > lot.Quantity)
+    {
+        throw AppException.Conflict(
+            "The crab lot contains invalid " +
+            "declared inbound quantities.");
+    }
+
+    var acceptedInspection =
+        await _inspectionResolver.ResolveAsync(
+            lot,
+            ct);
+
+    if (acceptedInspection.CrabLotId != lot.Id ||
+        acceptedInspection.InspectionAssignmentId ==
+            Guid.Empty ||
+        acceptedInspection.InspectionReportId ==
+            Guid.Empty ||
+        acceptedInspection.ResponsibleManagerId ==
+            Guid.Empty ||
+        acceptedInspection.TargetQuantity <= 0)
+    {
+        throw AppException.Conflict(
+            "The accepted inspection does not provide " +
+            "a valid stocking registration context.");
+    }
+
+    if (acceptedInspection.Report.ReviewedAt
+            is not DateTime reviewedAt ||
+        stockedAt < reviewedAt)
+    {
+        throw AppException.Conflict(
+            "Stocking cannot start before the canonical " +
+            "inspection report has been accepted.");
+    }
+
+    ct.ThrowIfCancellationRequested();
+
+    return new EligibleCrabLotStockingContext(
+        lot,
+        acceptedInspection);
+}
+
 
     /// <summary>
     /// Validates common pre-start lot lifecycle conditions.

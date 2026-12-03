@@ -2104,8 +2104,381 @@ public async Task
 }
 
 
+
+
+[Fact]
+public async Task
+    CT07_01_Registration_EnforcesAssignedStaffAndLegacyProtection()
+{
+    var fixture = new Fixture();
+
+    await fixture.AssignToStaffAAsync();
+
+    fixture.UseActor(fixture.StaffA);
+
+    // Registration before StartStocking must be rejected.
+    var beforeStart = await Assert.ThrowsAsync<AppException>(
+        () => fixture.Service.RegisterCrabsAsync(
+            fixture.Lot.Id,
+            fixture.CreateRegistrationRequest()));
+
+    beforeStart.StatusCode.Should().Be(409);
+
+    var start = await fixture.Service.StartStockingAsync(
+        fixture.Lot.Id,
+        fixture.CreateStartRequest());
+
+    start.Success.Should().BeTrue();
+
+    var saveCount = fixture.SaveCount;
+    var lotVersion = fixture.Lot.ConcurrencyVersion;
+
+    var assignmentVersion = fixture.StockingAssignments
+        .Single().ConcurrencyVersion;
+
+    // Reject managers and unassigned Staff.
+    foreach (var actor in new[]
+    {
+        fixture.Administrator,
+        fixture.ResponsibleManager,
+        fixture.OtherManager,
+        fixture.StaffB,
+        fixture.StaffC
+    })
+    {
+        fixture.UseActor(actor);
+
+        var denied = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.RegisterCrabsAsync(
+                fixture.Lot.Id,
+                fixture.CreateRegistrationRequest()));
+
+        denied.StatusCode.Should().Be(403);
+    }
+
+    fixture.UseActor(fixture.StaffA);
+
+    // Reject registration through the legacy pathway.
+    var legacy = await Assert.ThrowsAsync<AppException>(
+        () => CrabLotRegistrationGuard.EnsureCanRegisterAsync(
+            fixture.UnitOfWork.Object,
+            fixture.Lot.Id,
+            1,
+            CancellationToken.None));
+
+    legacy.StatusCode.Should().Be(409);
+
+    var remaining =
+        await CrabLotRegistrationGuard.RemainingCapacityAsync(
+            fixture.UnitOfWork.Object,
+            fixture.Lot,
+            CancellationToken.None);
+
+    remaining.Should().Be(0);
+
+    // Reject stale client state.
+    var staleRequest = fixture.CreateRegistrationRequest();
+
+    staleRequest.ExpectedLotVersion = lotVersion - 1;
+
+    var stale = await Assert.ThrowsAsync<AppException>(
+        () => fixture.Service.RegisterCrabsAsync(
+            fixture.Lot.Id,
+            staleRequest));
+
+    stale.StatusCode.Should().Be(409);
+
+    fixture.Crabs.Should().BeEmpty();
+    fixture.QrCodes.Should().BeEmpty();
+    fixture.Allocations.Should().BeEmpty();
+
+    fixture.SaveCount.Should().Be(saveCount);
+
+    fixture.Lot.ConcurrencyVersion
+        .Should().Be(lotVersion);
+
+    fixture.StockingAssignments.Single()
+        .ConcurrencyVersion.Should().Be(assignmentVersion);
+}
+
+[Fact]
+public async Task
+    CT07_02_Registration_PersistsIdentitiesAllocationsAndProgress()
+{
+    var fixture = new Fixture();
+
+    await fixture.StartRegistrationAsync();
+
+    var stockedAt = fixture.Lot.StockedAt;
+    var lotVersion = fixture.Lot.ConcurrencyVersion;
+
+    var assignmentVersion = fixture.StockingAssignments
+        .Single().ConcurrencyVersion;
+
+    var saveCount = fixture.SaveCount;
+
+    var manualBox = fixture.GetAreaBoxes(
+        fixture.AreaA.Id).First();
+
+    // Register one crab manually.
+    var single = await fixture.Service.RegisterCrabsAsync(
+        fixture.Lot.Id,
+        fixture.CreateRegistrationRequest(
+            1,
+            "Manual",
+            manualBox.Id));
+
+    single.Success.Should().BeTrue();
+
+    single.Data!.RegisteredQuantity.Should().Be(1);
+    single.Data.RemainingQuantity.Should().Be(5);
+
+    single.Data.Crabs.Single().BoxId
+        .Should().Be(manualBox.Id);
+
+    // Register the remaining five crabs automatically.
+    var batch = await fixture.Service.RegisterCrabsAsync(
+        fixture.Lot.Id,
+        fixture.CreateRegistrationRequest(5));
+
+    batch.Success.Should().BeTrue();
+
+    var result = batch.Data!;
+
+    result.TargetQuantity.Should().Be(6);
+    result.RegisteredQuantity.Should().Be(6);
+    result.RemainingQuantity.Should().Be(0);
+    result.RegisteredInOperation.Should().Be(5);
+
+    fixture.Crabs.Should().HaveCount(6);
+    fixture.QrCodes.Should().HaveCount(6);
+    fixture.Allocations.Should().HaveCount(6);
+
+    fixture.BoxHistories.Should().HaveCount(6);
+    fixture.CrabHistories.Should().HaveCount(6);
+    fixture.WeightHistories.Should().HaveCount(6);
+
+    fixture.Crabs.Select(crab => crab.Code)
+        .Should().OnlyHaveUniqueItems();
+
+    fixture.Crabs.Select(crab => crab.QrCode)
+        .Should().OnlyHaveUniqueItems();
+
+    fixture.Allocations.Select(allocation => allocation.BoxId)
+        .Should().OnlyHaveUniqueItems();
+
+    foreach (var crab in fixture.Crabs)
+    {
+        crab.CrabLotId.Should().Be(fixture.Lot.Id);
+
+        crab.Status.Should().Be(CrabStatus.Alive);
+
+        crab.InitialWeightGram.Should().Be(120m);
+        crab.CarapaceWidthMm.Should().Be(85m);
+        crab.CarapaceLengthMm.Should().Be(65m);
+
+        var qr = fixture.QrCodes.Single(
+            item => item.CrabId == crab.Id);
+
+        qr.Code.Should().Be($"QR-{crab.Code}");
+        qr.Code.Should().Be(crab.QrCode);
+        qr.BoxId.Should().Be(crab.BoxId);
+        qr.IsActive.Should().BeTrue();
+
+        var allocation = fixture.Allocations.Single(
+            item => item.CrabId == crab.Id);
+
+        allocation.BoxId.Should().Be(crab.BoxId!.Value);
+        allocation.EndTime.Should().BeNull();
+
+        var box = fixture.Boxes.Single(
+            item => item.Id == crab.BoxId);
+
+        box.IsOccupied.Should().BeTrue();
+        box.Status.Should().Be("active");
+    }
+
+    fixture.GetAreaBoxes(fixture.AreaB.Id)
+        .Should().OnlyContain(box => !box.IsOccupied);
+
+    // Registration must preserve workflow state.
+    fixture.Lot.StockedAt.Should().Be(stockedAt);
+    fixture.Lot.ClosedAt.Should().BeNull();
+
+    fixture.Lot.Status.Should().Be(
+        CrabLotStatuses.Allocating);
+
+    fixture.StockingAssignments.Single().Status.Should().Be(
+        CrabLotStockingAssignmentStatus.InProgress);
+
+    // Advance versions once per successful request.
+    fixture.Lot.ConcurrencyVersion
+        .Should().Be(lotVersion + 2u);
+
+    fixture.StockingAssignments.Single().ConcurrencyVersion
+        .Should().Be(assignmentVersion + 2L);
+
+    fixture.SaveCount.Should().Be(saveCount + 2);
+
+    // Reject registration beyond the accepted actual target.
+    var exceeded = await Assert.ThrowsAsync<AppException>(
+        () => fixture.Service.RegisterCrabsAsync(
+            fixture.Lot.Id,
+            fixture.CreateRegistrationRequest()));
+
+    exceeded.StatusCode.Should().Be(409);
+
+    fixture.Crabs.Should().HaveCount(6);
+    fixture.SaveCount.Should().Be(saveCount + 2);
+}
+
+
+[Fact]
+public async Task
+    CT07_03_Registration_RejectsInvalidBoxesWithoutMutation()
+{
+    var fixture = new Fixture();
+
+    await fixture.StartRegistrationAsync();
+
+    var areaBoxes = fixture.GetAreaBoxes(
+        fixture.AreaA.Id);
+
+    var wrongAreaBox = fixture.GetAreaBoxes(
+        fixture.AreaB.Id).First();
+
+    var saveCount = fixture.SaveCount;
+    var lotVersion = fixture.Lot.ConcurrencyVersion;
+
+    var assignmentVersion = fixture.StockingAssignments
+        .Single().ConcurrencyVersion;
+
+    async Task RejectAsync(
+        RegisterCrabLotCrabsRequest request,
+        int expectedStatus)
+    {
+        var exception = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.RegisterCrabsAsync(
+                fixture.Lot.Id,
+                request));
+
+        exception.StatusCode.Should().Be(expectedStatus);
+
+        fixture.Crabs.Should().BeEmpty();
+        fixture.QrCodes.Should().BeEmpty();
+        fixture.Allocations.Should().BeEmpty();
+
+        fixture.BoxHistories.Should().BeEmpty();
+        fixture.CrabHistories.Should().BeEmpty();
+        fixture.WeightHistories.Should().BeEmpty();
+
+        fixture.SaveCount.Should().Be(saveCount);
+
+        fixture.Lot.ConcurrencyVersion
+            .Should().Be(lotVersion);
+
+        fixture.StockingAssignments.Single()
+            .ConcurrencyVersion.Should().Be(assignmentVersion);
+    }
+
+    // Missing manual box.
+    await RejectAsync(
+        fixture.CreateRegistrationRequest(1, "Manual"),
+        400);
+
+    // Duplicate box identifiers.
+    await RejectAsync(
+        fixture.CreateRegistrationRequest(
+            2, "Manual",
+            areaBoxes[0].Id,
+            areaBoxes[0].Id),
+        400);
+
+    // One invalid box rejects the complete batch.
+    await RejectAsync(
+        fixture.CreateRegistrationRequest(
+            2, "Manual",
+            areaBoxes[0].Id,
+            wrongAreaBox.Id),
+        409);
+
+    // Occupied box.
+    areaBoxes[0].IsOccupied = true;
+
+    await RejectAsync(
+        fixture.CreateRegistrationRequest(
+            1, "Manual", areaBoxes[0].Id),
+        409);
+
+    // Automatic allocation cannot fall back to AreaB.
+    await RejectAsync(
+        fixture.CreateRegistrationRequest(6),
+        409);
+
+    areaBoxes[0].IsOccupied = false;
+
+    // Invalid initial measurements.
+    var invalidMeasurement =
+        fixture.CreateRegistrationRequest();
+
+    invalidMeasurement.Items[0].WeightGram = 0;
+
+    await RejectAsync(invalidMeasurement, 400);
+
+    // Wrong execution row.
+    var wrongRow = fixture.CreateRegistrationRequest();
+
+    wrongRow.FarmingRowId = wrongAreaBox.FarmingRowId;
+
+    await RejectAsync(wrongRow, 403);
+}
+
+
     private sealed class Fixture
     {
+
+        public async Task StartRegistrationAsync()
+        {
+            await AssignToStaffAAsync();
+
+            UseActor(StaffA);
+
+            var response = await Service.StartStockingAsync(
+                Lot.Id,
+                CreateStartRequest());
+
+            response.Success.Should().BeTrue();
+        }
+
+        public RegisterCrabLotCrabsRequest CreateRegistrationRequest(
+            int quantity = 1,
+            string mode = "Automatic",
+            params Guid[] boxIds)
+        {
+            return new RegisterCrabLotCrabsRequest
+            {
+                ExpectedLotVersion = Lot.ConcurrencyVersion,
+
+                ExpectedAssignmentVersion =
+                    StockingAssignments.Single().ConcurrencyVersion,
+
+                AllocationMode = mode,
+
+                Items = Enumerable.Range(0, quantity)
+                    .Select(index => new CrabLotRegistrationItem
+                    {
+                        BoxId = index < boxIds.Length
+                            ? boxIds[index]
+                            : null,
+
+                        WeightGram = 120m,
+                        CarapaceWidthMm = 85m,
+                        CarapaceLengthMm = 65m,
+                        Gender = "Male"
+                    })
+                    .ToList()
+            };
+        }
         private readonly Mock<ICurrentUserService>
             _currentUser = new();
 
@@ -2161,6 +2534,14 @@ public async Task
 
         public List<FarmStaffAssignment>
             StaffMemberships { get; } = new();
+
+        public List<QrCode> QrCodes { get; } = new();
+
+        public List<BoxStatusHistory> BoxHistories { get; } = new();
+
+        public List<CrabStatusHistory> CrabHistories { get; } = new();
+
+        public List<CrabWeightHistory> WeightHistories { get; } = new();
 
         public int SaveCount { get; private set; }
 
@@ -2427,6 +2808,21 @@ public async Task
                 .Returns(true);
 
             UseActor(ResponsibleManager);
+
+            UnitOfWork.Setup(x => x.QrCodes)
+                .Returns(CreateRepository(QrCodes).Object);
+
+            UnitOfWork.Setup(x => x.BoxStatusHistories)
+                .Returns(CreateRepository(BoxHistories).Object);
+
+            UnitOfWork.Setup(x => x.CrabStatusHistories)
+                .Returns(CreateRepository(CrabHistories).Object);
+
+            UnitOfWork.Setup(x => x.CrabWeightHistories)
+                .Returns(CreateRepository(WeightHistories).Object);
+
+            UnitOfWork.SetupSerializableExecution<
+                ApiResponse<CrabLotRegistrationResultDto>>();
 
             Service = new CrabLotStockingService(
                 UnitOfWork.Object,

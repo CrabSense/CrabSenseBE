@@ -4,9 +4,11 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Interfaces;
+using CrabSenseBE.Domain.Common;
 using FluentAssertions;
 using Moq;
 using CrabSenseBE.Domain.Enums;
+
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -14,8 +16,28 @@ namespace CrabSenseBE.UnitTests.Application;
 public class FarmHistoryServiceTests
 {
     private readonly Mock<IUnitOfWork> _uow = new();
-    private FarmHistoryService Create() => new(
-        _uow.Object, Mock.Of<IPublicImageStorage>(), currentUser: null);
+    private FarmHistoryService Create()
+{
+    _uow.Setup(unit =>
+            unit.ExecuteSerializableAsync<
+                ApiResponse<CrabBoxAllocationDto>>(
+                It.IsAny<Func<
+                    CancellationToken,
+                    Task<ApiResponse<CrabBoxAllocationDto>>>>(),
+                It.IsAny<CancellationToken>()))
+        .Returns((
+            Func<
+                CancellationToken,
+                Task<ApiResponse<CrabBoxAllocationDto>>> operation,
+            CancellationToken ct) =>
+                operation(ct));
+
+    return new FarmHistoryService(
+        _uow.Object,
+        Mock.Of<IPublicImageStorage>(),
+        currentUser: null);
+}
+
 
     [Theory]
     [InlineData(false)]

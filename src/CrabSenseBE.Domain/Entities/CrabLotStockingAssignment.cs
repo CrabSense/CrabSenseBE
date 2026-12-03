@@ -338,6 +338,90 @@ public class CrabLotStockingAssignment : BaseEntity
     }
 
     /// <summary>
+/// Records an effective registration operation against an
+/// active stocking assignment.
+///
+/// Registration does not change the assignment lifecycle,
+/// accepted inspection, execution area, responsible Manager,
+/// assigned Staff, or registration target.
+///
+/// The caller must validate current persisted authorization,
+/// expected concurrency versions, canonical registration
+/// progress, and physical box eligibility.
+///
+/// The caller must persist this mutation together with crab
+/// registration, QR identities, allocations, histories,
+/// lot concurrency advancement, and audit information
+/// inside one atomic transaction.
+/// </summary>
+public void RecordRegistration(
+    CrabLot lot,
+    Guid staffUserId,
+    int registeredQuantityBeforeOperation,
+    int requestedQuantity,
+    DateTime registeredAt)
+{
+    ArgumentNullException.ThrowIfNull(lot);
+
+    EnsureMatchingLot(lot);
+
+    EnsureActiveRegistrationState(lot);
+
+    ValidateRequiredIdentifier(
+        staffUserId,
+        nameof(staffUserId));
+
+    if (staffUserId != AssignedStaffUserId)
+    {
+        throw new InvalidOperationException(
+            "Only the assigned Staff may register crabs.");
+    }
+
+    ValidateMutationTimestamp(
+        registeredAt,
+        nameof(registeredAt));
+
+    if (registeredAt < StartedAt!.Value)
+    {
+        throw new InvalidOperationException(
+            "Registration cannot precede the actual " +
+            "start of stocking.");
+    }
+
+    if (registeredQuantityBeforeOperation < 0 ||
+        registeredQuantityBeforeOperation > TargetQuantity)
+    {
+        throw new InvalidOperationException(
+            "The stocking assignment contains invalid " +
+            "registration progress.");
+    }
+
+    if (requestedQuantity <= 0)
+    {
+        throw new ArgumentOutOfRangeException(
+            nameof(requestedQuantity),
+            "Registration quantity must be positive.");
+    }
+
+    var remainingQuantity =
+        TargetQuantity - registeredQuantityBeforeOperation;
+
+    if (requestedQuantity > remainingQuantity)
+    {
+        throw new InvalidOperationException(
+            "Registration exceeds the canonical " +
+            "stocking target.");
+    }
+
+    var nextVersion = GetNextConcurrencyVersion();
+
+    UpdatedAt = registeredAt;
+
+    ConcurrencyVersion = nextVersion;
+}
+
+
+    /// <summary>
     /// Validates the accepted inspection information used
     /// to establish a new stocking assignment.
     ///
@@ -506,6 +590,81 @@ public class CrabLotStockingAssignment : BaseEntity
                 "invalid lifecycle timestamps.");
         }
     }
+
+    /// <summary>
+/// Requires an internally consistent active stocking
+/// assignment and its corresponding open, stocked lot.
+///
+/// Previously registered individuals are permitted.
+/// Persisted registration progress is validated separately.
+/// </summary>
+private void EnsureActiveRegistrationState(CrabLot lot)
+{
+    if (Status !=
+        CrabLotStockingAssignmentStatus.InProgress)
+    {
+        throw new InvalidOperationException(
+            "Registration requires an active " +
+            "stocking assignment.");
+    }
+
+    if (Id == Guid.Empty ||
+        CrabLotId == Guid.Empty ||
+        InspectionReportId == Guid.Empty ||
+        FarmingAreaId == Guid.Empty ||
+        AssignedByUserId == Guid.Empty ||
+        AssignedStaffUserId == Guid.Empty ||
+        AssignedByUserId == AssignedStaffUserId ||
+        TargetQuantity <= 0 ||
+        ConcurrencyVersion < 0L)
+    {
+        throw new InvalidOperationException(
+            "The stocking assignment contains " +
+            "invalid persisted information.");
+    }
+
+    if (lot.ClosedAt.HasValue ||
+        !string.Equals(
+            lot.Status,
+            CrabLotStatuses.Allocating,
+            StringComparison.Ordinal))
+    {
+        throw new InvalidOperationException(
+            "Registration requires an open crab lot " +
+            "in the Allocating state.");
+    }
+
+    if (!IsValidUtcTimestamp(CreatedAt) ||
+        !IsValidUtcTimestamp(AssignedAt) ||
+        AssignedAt < CreatedAt)
+    {
+        throw new InvalidOperationException(
+            "The stocking assignment contains " +
+            "invalid assignment timestamps.");
+    }
+
+    if (StartedAt is not DateTime startedAt ||
+        lot.StockedAt is not DateTime stockedAt ||
+        !IsValidUtcTimestamp(startedAt) ||
+        !IsValidUtcTimestamp(stockedAt) ||
+        startedAt != stockedAt ||
+        startedAt < AssignedAt)
+    {
+        throw new InvalidOperationException(
+            "The stocking assignment contains " +
+            "inconsistent stocking timestamps.");
+    }
+
+    if (UpdatedAt is not DateTime updatedAt ||
+        !IsValidUtcTimestamp(updatedAt) ||
+        updatedAt < startedAt)
+    {
+        throw new InvalidOperationException(
+            "The stocking assignment contains " +
+            "invalid modification metadata.");
+    }
+}
+
 
     private void EnsureMatchingLot(CrabLot lot)
     {

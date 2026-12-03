@@ -61,4 +61,145 @@ public static class CrabCodeAllocator
 
         throw AppException.Conflict("Could not allocate a unique crab code. Retry.");
     }
+
+    /// <summary>
+/// Allocates distinct candidate crab codes for a complete
+/// canonical stocking registration request.
+///
+/// Existing crab codes, legacy tags, crab QR values, and
+/// traceability QR codes are considered when allocating
+/// candidates.
+///
+/// This method does not reserve identifiers or persist
+/// changes. The caller must execute allocation inside the
+/// existing serializable transaction and rely on database
+/// uniqueness constraints for final concurrency protection.
+/// </summary>
+internal static async Task<IReadOnlyList<string>>
+    AllocateRegistrationBatchAsync(
+        IUnitOfWork uow,
+        int quantity,
+        CancellationToken ct = default)
+{
+    ArgumentNullException.ThrowIfNull(uow);
+
+    if (quantity < 1 ||
+        quantity > CrabLotStockingRegistrationGuard.MaxBatchSize)
+    {
+        throw AppException.BadRequest(
+            "Invalid registration batch quantity.");
+    }
+
+    ct.ThrowIfCancellationRequested();
+
+    var existingCrabs =
+        await uow.Crabs.GetAllAsync(ct);
+
+    var existingQrCodes =
+        await uow.QrCodes.GetAllAsync(ct);
+
+    var occupiedNumbers = new HashSet<int>();
+
+    foreach (var crab in existingCrabs)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        AddOccupiedRegistrationNumber(
+            occupiedNumbers,
+            crab.Code);
+
+        AddOccupiedRegistrationNumber(
+            occupiedNumbers,
+            crab.Tag);
+
+        AddOccupiedRegistrationNumber(
+            occupiedNumbers,
+            crab.QrCode);
+    }
+
+    foreach (var qr in existingQrCodes)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        AddOccupiedRegistrationNumber(
+            occupiedNumbers,
+            qr.Code);
+    }
+
+    var result = new List<string>(quantity);
+
+    // Use a wider counter to avoid integer overflow
+    // while searching the supported identifier range.
+    for (long candidate = 1;
+         candidate <= int.MaxValue &&
+         result.Count < quantity;
+         candidate++)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var number = (int)candidate;
+
+        if (!occupiedNumbers.Add(number))
+        {
+            continue;
+        }
+
+        result.Add(
+            Prefix +
+            number.ToString(
+                "D4",
+                System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    if (result.Count != quantity)
+    {
+        throw AppException.Conflict(
+            "Could not allocate enough unique crab codes.");
+    }
+
+    return result.AsReadOnly();
+}
+
+/// <summary>
+/// Reserves a numeric crab identity represented by an
+/// existing CRAB- identifier or its QR-CRAB- equivalent.
+/// </summary>
+private static void AddOccupiedRegistrationNumber(
+    HashSet<int> occupiedNumbers,
+    string? raw)
+{
+    if (string.IsNullOrWhiteSpace(raw))
+    {
+        return;
+    }
+
+    var value = raw.Trim();
+
+    const string qrPrefix = "QR-";
+
+    if (value.StartsWith(
+            qrPrefix,
+            StringComparison.OrdinalIgnoreCase))
+    {
+        value = value[qrPrefix.Length..];
+    }
+
+    if (!value.StartsWith(
+            Prefix,
+            StringComparison.OrdinalIgnoreCase))
+    {
+        return;
+    }
+
+    if (int.TryParse(
+            value[Prefix.Length..],
+            System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out var number) &&
+        number > 0)
+    {
+        occupiedNumbers.Add(number);
+    }
+}
+
 }

@@ -61,16 +61,22 @@ public static class CrabLotRegistrationGuard
         //
         // STEP 06 will replace this temporary protection with
         // accepted-report and stocking-assignment validation.
-        var hasInspectionAssignment =
+        // Canonical workflow lots must use the dedicated
+        // stocking registration endpoint.
+        var hasCanonicalWorkflow =
             await uow.CrabLotInspectionAssignments.AnyAsync(
+                assignment => assignment.CrabLotId == lot.Id,
+                ct)
+            ||
+            await uow.CrabLotStockingAssignments.AnyAsync(
                 assignment => assignment.CrabLotId == lot.Id,
                 ct);
 
-        if (hasInspectionAssignment)
+        if (hasCanonicalWorkflow)
         {
             throw AppException.Conflict(
-                "The crab lot participates in the inspection workflow. " +
-                "Registration requires dedicated stocking authorization.");
+                "Canonical crab lot registration must use " +
+                "the dedicated stocking registration endpoint.");
         }
 
         // Preserve legacy registration compatibility for lots
@@ -87,6 +93,8 @@ public static class CrabLotRegistrationGuard
                 $"Lô này chỉ còn {Math.Max(0, remaining)} " +
                 "cá thể chưa được tạo.");
         }
+
+
 
         return lot;
     }

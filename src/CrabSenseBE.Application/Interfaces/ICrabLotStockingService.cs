@@ -111,4 +111,13 @@ public interface ICrabLotStockingService
         GetStockingTasksAsync(
             CancellationToken ct = default);
 
+    /// <summary>
+/// Atomically registers individual crabs within an active
+/// stocking assignment using manual or automatic allocation.
+/// </summary>
+Task<ApiResponse<CrabLotRegistrationResultDto>>
+    RegisterCrabsAsync(
+        Guid crabLotId,
+        RegisterCrabLotCrabsRequest request,
+        CancellationToken ct = default);
 }

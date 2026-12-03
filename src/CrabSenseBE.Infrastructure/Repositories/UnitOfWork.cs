@@ -523,6 +523,15 @@ public async Task<TResult> ExecuteSerializableAsync<TResult>(
                 ex);
         }
 
+        if (IsCrabRegistrationConflict(ex))
+{
+    throw new DbUpdateConcurrencyException(
+        "The crab registration conflicted with an existing " +
+        "crab identity, QR code, or box allocation. " +
+        "Reload the current registration state before retrying.",
+        ex);
+}
+
         if (IsSerializableConflict(ex))
 
         {
@@ -710,6 +719,46 @@ private static bool IsCrabLotStockingAssignmentConflict(
                 postgresException.ConstraintName,
                 "UX_CrabLotStockingAssignments_CrabLotId",
                 StringComparison.Ordinal))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/// <summary>
+/// Identifies database uniqueness conflicts involving
+/// crab registration identities and open box allocations.
+/// </summary>
+private static bool IsCrabRegistrationConflict(
+    Exception exception)
+{
+    for (
+        Exception? current = exception;
+        current is not null;
+        current = current.InnerException)
+    {
+        if (current is not PostgresException postgresException ||
+            postgresException.SqlState != "23505")
+        {
+            continue;
+        }
+
+        if (!string.Equals(
+                postgresException.SchemaName,
+                "be",
+                StringComparison.Ordinal))
+        {
+            continue;
+        }
+
+        if (postgresException.ConstraintName is
+            "IX_Crabs_Code" or
+            "UX_Crabs_QrCode" or
+            "UX_QrCodes_Code" or
+            "UX_CrabBoxAllocations_OpenBox" or
+            "UX_CrabBoxAllocations_OpenCrab")
         {
             return true;
         }

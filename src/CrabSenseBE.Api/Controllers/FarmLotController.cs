@@ -529,6 +529,46 @@ public async Task<IActionResult> GetInspectionTasks(
         return Ok(response);
     }
 
+    /// <summary>
+/// [WF-01] Registers individual crabs within an active
+/// stocking assignment.
+/// </summary>
+/// <remarks>
+/// Only the currently assigned and authorized Farm Staff
+/// member may perform registration.
+///
+/// Supports manual and automatic allocation for batches
+/// of 1 to 80 crabs.
+///
+/// Registration is atomic and does not complete
+/// the stocking assignment.
+/// </remarks>
+[HttpPost("{id:guid}/stocking/register")]
+[Authorize(Roles = AppRoles.FarmStaff)]
+[Consumes("application/json")]
+[ProducesResponseType(
+    typeof(ApiResponse<CrabLotRegistrationResultDto>),
+    StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status400BadRequest)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status403Forbidden)]
+[ProducesResponseType(StatusCodes.Status404NotFound)]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+[ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+public async Task<IActionResult> RegisterStockingCrabs(
+    [FromRoute] Guid id,
+    [FromBody] RegisterCrabLotCrabsRequest request,
+    [FromServices] ICrabLotStockingService stockingService,
+    CancellationToken ct)
+{
+    var response = await stockingService.RegisterCrabsAsync(
+        id,
+        request,
+        ct);
+
+    return Ok(response);
+}
+
 
     /// <summary>
     /// [WF-01] Returns authorized details of a

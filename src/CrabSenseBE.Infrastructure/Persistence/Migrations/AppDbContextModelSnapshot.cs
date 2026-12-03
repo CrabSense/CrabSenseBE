@@ -1478,6 +1478,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("CrabLotId");
 
+                    b.HasIndex("QrCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Crabs_QrCode")
+                        .HasFilter("\"QrCode\" IS NOT NULL");
+
                     b.ToTable("Crabs", "be");
                 });
 
@@ -1560,9 +1565,19 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("BoxId");
+                    b.HasIndex("BoxId")
+                        .HasDatabaseName("IX_CrabBoxAllocations_BoxId");
 
-                    b.HasIndex("CrabId");
+                    b.HasIndex("CrabId")
+                        .HasDatabaseName("IX_CrabBoxAllocations_CrabId");
+
+                    b.HasIndex(new[] { "BoxId" }, "UX_CrabBoxAllocations_OpenBox")
+                        .IsUnique()
+                        .HasFilter("\"EndTime\" IS NULL");
+
+                    b.HasIndex(new[] { "CrabId" }, "UX_CrabBoxAllocations_OpenCrab")
+                        .IsUnique()
+                        .HasFilter("\"EndTime\" IS NULL");
 
                     b.ToTable("CrabBoxAllocations", "be");
                 });
@@ -4941,6 +4956,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("BoxId");
 
+                    b.HasIndex("Code")
+                        .IsUnique()
+                        .HasDatabaseName("UX_QrCodes_Code");
+
                     b.HasIndex("CrabId");
 
                     b.HasIndex("FrozenLotId");
@@ -8098,7 +8117,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasOne("CrabSenseBE.Domain.Entities.Crab", "Crab")
                         .WithMany()
-                        .HasForeignKey("CrabId");
+                        .HasForeignKey("CrabId")
+                        .OnDelete(DeleteBehavior.ClientNoAction)
+                        .HasConstraintName("FK_QrCodes_Crabs_CrabId");
 
                     b.HasOne("CrabSenseBE.Domain.Entities.FrozenLot", "FrozenLot")
                         .WithMany()

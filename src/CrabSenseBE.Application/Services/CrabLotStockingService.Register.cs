@@ -1,0 +1,399 @@
+using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Farm;
+using CrabSenseBE.Domain.Entities;
+using CrabSenseBE.Domain.Enums;
+
+namespace CrabSenseBE.Application.Services;
+
+public sealed partial class CrabLotStockingService
+{
+    /// <summary>
+    /// Registers one or more crabs atomically within the
+    /// currently authorized stocking assignment.
+    /// </summary>
+    public Task<ApiResponse<CrabLotRegistrationResultDto>>
+        RegisterCrabsAsync(
+            Guid crabLotId,
+            RegisterCrabLotCrabsRequest request,
+            CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        return ExecuteStockingMutationAsync(
+            transactionCt => RegisterCrabsCoreAsync(
+                crabLotId,
+                request,
+                transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse<CrabLotRegistrationResultDto>>
+        RegisterCrabsCoreAsync(
+            Guid crabLotId,
+            RegisterCrabLotCrabsRequest request,
+            CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        // Validate the complete request before any mutation.
+        var mode = ValidateRegistrationRequest(request);
+
+        var items = request.Items.ToArray();
+
+        // Resolve current authorization and registration progress.
+        var context = await _registrationGuard
+            .RequireRegistrationAsync(
+                crabLotId,
+                items.Length,
+                request.ExpectedLotVersion!.Value,
+                request.ExpectedAssignmentVersion!.Value,
+                ct);
+
+        var lot = context.Stocking.Lot;
+        var assignment = context.Stocking.Assignment;
+        var staff = context.Stocking.Staff;
+
+        // Resolve all required boxes before creating any crab.
+        var boxes = await _boxAllocator.AllocateAsync(
+            context,
+            mode,
+            items.Select(item => item.BoxId).ToArray(),
+            request.FarmingRowId,
+            ct);
+
+        // Allocate distinct candidate identities for the entire batch.
+        var codes = await CrabCodeAllocator
+            .AllocateRegistrationBatchAsync(
+                _uow,
+                items.Length,
+                ct);
+
+        if (boxes.Count != items.Length ||
+            codes.Count != items.Length)
+        {
+            throw AppException.Conflict(
+                "The registration allocation result is inconsistent.");
+        }
+
+        var now = DateTime.UtcNow;
+
+        var registeredCrabs = new List<RegisteredCrabDto>(
+            items.Length);
+
+        // Persist all registration records in the same transaction.
+        for (var index = 0; index < items.Length; index++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var result = await PersistRegisteredCrabAsync(
+                lot.Id,
+                staff,
+                items[index],
+                boxes[index],
+                codes[index],
+                mode,
+                now,
+                ct);
+
+            registeredCrabs.Add(result);
+        }
+
+        // Advance both workflow versions exactly once per request.
+        MarkRegistrationProgress(
+            context,
+            staff.Id,
+            now);
+
+        await WriteStockingAuditAsync(
+            staff.Id,
+            "REGISTER_STOCKING_CRABS",
+            lot,
+            assignment,
+            $"AllocationMode={mode}; " +
+            $"RegisteredInOperation={items.Length}; " +
+            $"RegisteredBefore={context.RegisteredQuantity}; " +
+            $"RegisteredAfter={context.RegisteredQuantityAfterOperation}; " +
+            $"Remaining={context.RemainingQuantityAfterOperation};",
+            ct);
+
+        // Save every tracked mutation together.
+        await _uow.SaveChangesAsync(ct);
+
+        return ApiResponse<CrabLotRegistrationResultDto>.Ok(
+            new CrabLotRegistrationResultDto
+            {
+                CrabLotId = lot.Id,
+                AssignmentId = assignment.Id,
+                FarmingAreaId = assignment.FarmingAreaId,
+
+                TargetQuantity = context.TargetQuantity,
+
+                RegisteredQuantity =
+                    context.RegisteredQuantityAfterOperation,
+
+                RemainingQuantity =
+                    context.RemainingQuantityAfterOperation,
+
+                RegisteredInOperation = items.Length,
+
+                LotStatus = lot.Status,
+
+                AssignmentStatus =
+                    assignment.Status.ToString(),
+
+                StockedAt = lot.StockedAt,
+
+                LotConcurrencyVersion =
+                    lot.ConcurrencyVersion,
+
+                AssignmentConcurrencyVersion =
+                    assignment.ConcurrencyVersion,
+
+                Crabs = registeredCrabs.AsReadOnly()
+            },
+            "Crab registration completed successfully.");
+    }
+
+    /// <summary>
+    /// Validates registration input independently of API model validation.
+    /// </summary>
+    private static CrabLotBoxAllocationMode
+        ValidateRegistrationRequest(
+            RegisterCrabLotCrabsRequest request)
+    {
+        if (!request.ExpectedLotVersion.HasValue ||
+            !request.ExpectedAssignmentVersion.HasValue)
+        {
+            throw AppException.BadRequest(
+                "Both expected concurrency versions are required.");
+        }
+
+        if (request.ExpectedAssignmentVersion.Value < 0)
+        {
+            throw AppException.BadRequest(
+                "The expected assignment version cannot be negative.");
+        }
+
+        if (request.Items is null ||
+            request.Items.Count < 1 ||
+            request.Items.Count >
+                CrabLotStockingRegistrationGuard.MaxBatchSize)
+        {
+            throw AppException.BadRequest(
+                $"Registration requires between 1 and " +
+                $"{CrabLotStockingRegistrationGuard.MaxBatchSize} crabs.");
+        }
+
+        var mode = request.AllocationMode?
+            .Trim()
+            .ToLowerInvariant() switch
+        {
+            "manual" => CrabLotBoxAllocationMode.Manual,
+            "automatic" => CrabLotBoxAllocationMode.Automatic,
+
+            _ => throw AppException.BadRequest(
+                "AllocationMode must be Manual or Automatic.")
+        };
+
+        foreach (var item in request.Items)
+        {
+            if (item is null)
+            {
+                throw AppException.BadRequest(
+                    "Registration items cannot be null.");
+            }
+
+            CrabRegistrationRules.ValidateMeasurements(
+                item.WeightGram,
+                item.CarapaceWidthMm,
+                item.CarapaceLengthMm);
+
+            if (item.CrabType?.Trim().Length > 100 ||
+                item.InitialCondition?.Trim().Length > 100 ||
+                item.Notes?.Trim().Length > 1000)
+            {
+                throw AppException.BadRequest(
+                    "Registration item text exceeds the permitted length.");
+            }
+        }
+
+        return mode;
+    }
+
+    /// <summary>
+    /// Creates one crab and its related persistence records.
+    /// Does not save changes or open a transaction independently.
+    /// </summary>
+    private async Task<RegisteredCrabDto>
+        PersistRegisteredCrabAsync(
+            Guid crabLotId,
+            AppUser staff,
+            CrabLotRegistrationItem item,
+            Box box,
+            string code,
+            CrabLotBoxAllocationMode mode,
+            DateTime now,
+            CancellationToken ct)
+    {
+        // The allocator has already validated persisted occupancy.
+        // Also reject inconsistent tracked box state.
+        if (!CrabRegistrationRules.IsEmptyBox(box))
+        {
+            throw AppException.Conflict(
+                "The selected registration box is no longer empty.");
+        }
+
+        var crab = new Crab
+        {
+            Id = Guid.NewGuid(),
+
+            CrabLotId = crabLotId,
+            BoxId = box.Id,
+
+            Code = code,
+            QrCode = CrabRegistrationIdentity.CreateQrCode(code),
+            Tag = code,
+
+            CrabType = NormalizeRegistrationText(item.CrabType),
+
+            Gender = CrabConditions.ParseGender(item.Gender),
+
+            WeightGram = item.WeightGram,
+            InitialWeightGram = item.WeightGram,
+
+            CarapaceWidthMm = item.CarapaceWidthMm,
+            CarapaceLengthMm = item.CarapaceLengthMm,
+
+            InitialCondition =
+                NormalizeRegistrationText(item.InitialCondition),
+
+            Notes = NormalizeRegistrationText(item.Notes),
+
+            Status = CrabStatus.Alive,
+            Condition = CrabCondition.Normal,
+            MoltingStage = "hard-shell",
+
+            StockedAt = now,
+            CreatedAt = now
+        };
+
+        await _uow.Crabs.AddAsync(crab, ct);
+
+        // Create the canonical traceability QR record.
+        var qr = CrabRegistrationIdentity
+            .CreateTraceabilityRecord(
+                crab,
+                box.Id);
+
+        qr.CreatedAt = now;
+
+        await _uow.QrCodes.AddAsync(qr, ct);
+
+        // Create the initial open box allocation.
+        await _uow.CrabBoxAllocations.AddAsync(
+            new CrabBoxAllocation
+            {
+                CrabId = crab.Id,
+                BoxId = box.Id,
+
+                StartTime = now,
+                CreatedAt = now,
+
+                Notes = mode ==
+                    CrabLotBoxAllocationMode.Automatic
+                        ? "Auto-assigned empty box"
+                        : "Initial placement"
+            },
+            ct);
+
+        // Update the physical box and record its status history.
+        var oldStatus = box.Status;
+        var oldOccupied = box.IsOccupied;
+
+        box.Status = "active";
+        box.IsOccupied = true;
+        box.UpdatedAt = now;
+
+        _uow.Boxes.Update(box);
+
+        await _uow.BoxStatusHistories.AddAsync(
+            new BoxStatusHistory
+            {
+                BoxId = box.Id,
+
+                OldStatus = oldStatus,
+                NewStatus = box.Status,
+
+                OldIsOccupied = oldOccupied,
+                NewIsOccupied = true,
+
+                ChangedAt = now,
+                ChangedByUserId = staff.Id,
+
+                Reason = "STOCKING_REGISTRATION"
+            },
+            ct);
+
+        // Create the initial crab lifecycle history.
+        await _uow.CrabStatusHistories.AddAsync(
+            new CrabStatusHistory
+            {
+                CrabId = crab.Id,
+
+                NewStatus = crab.Status,
+                NewCondition = crab.Condition,
+
+                ChangedAt = now,
+                ChangedByUserId = staff.Id,
+
+                Source = mode ==
+                    CrabLotBoxAllocationMode.Automatic
+                        ? "AUTO_ASSIGN"
+                        : "MANUAL_ASSIGN",
+
+                Reason = "CRAB_CREATED"
+            },
+            ct);
+
+        // Record the initial physical measurements.
+        await _uow.CrabWeightHistories.AddAsync(
+            new CrabWeightHistory
+            {
+                CrabId = crab.Id,
+
+                WeightGram = item.WeightGram!.Value,
+
+                CarapaceWidthMm = item.CarapaceWidthMm,
+                CarapaceLengthMm = item.CarapaceLengthMm,
+
+                MeasuredAt = now,
+
+                Source = "INITIAL",
+                Notes = "Initial stocking measurements",
+
+                RecordedByName =
+                    string.IsNullOrWhiteSpace(staff.FullName)
+                        ? staff.Username
+                        : staff.FullName
+            },
+            ct);
+
+        return new RegisteredCrabDto
+        {
+            CrabId = crab.Id,
+            CrabCode = crab.Code,
+            QrCode = crab.QrCode!,
+            BoxId = box.Id,
+            BoxCode = box.Code,
+            RegisteredAt = now
+        };
+    }
+
+    private static string? NormalizeRegistrationText(
+        string? value)
+    {
+        return string.IsNullOrWhiteSpace(value)
+            ? null
+            : value.Trim();
+    }
+}

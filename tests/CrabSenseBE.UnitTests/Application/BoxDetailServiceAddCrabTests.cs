@@ -173,6 +173,18 @@ public class BoxDetailServiceAddCrabTests
         _uow.Setup(
                 unit => unit.CrabLotInspectionAssignments)
             .Returns(inspectionAssignments.Object);
+        var stockingAssignments =
+            new Mock<IRepository<CrabLotStockingAssignment>>();
+
+        stockingAssignments.Setup(repository =>
+                repository.AnyAsync(
+                    It.IsAny<System.Linq.Expressions.Expression<
+                        Func<CrabLotStockingAssignment, bool>>>(),
+                    It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        _uow.Setup(unit => unit.CrabLotStockingAssignments)
+            .Returns(stockingAssignments.Object);
         _uow.Setup(u => u.Boxes).Returns(boxes.Object);
         _uow.Setup(u => u.Crabs).Returns(crabs.Object);
         _uow.Setup(u => u.CrabLots).Returns(lots.Object);

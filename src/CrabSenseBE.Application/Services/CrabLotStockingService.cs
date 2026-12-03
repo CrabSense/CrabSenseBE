@@ -32,8 +32,14 @@ public sealed partial class CrabLotStockingService
     private readonly CrabLotStockingAuthorizationGuard
         _authorizationGuard;
 
+    private readonly CrabLotStockingRegistrationGuard
+    _registrationGuard;
+
     private readonly CrabLotStockingCapacityGuard
         _capacityGuard;
+
+    private readonly CrabLotRegistrationBoxAllocator
+    _boxAllocator;
 
     private readonly CrabLotStockingReadAuthorizationGuard
     _readAuthorizationGuard;
@@ -52,9 +58,19 @@ public sealed partial class CrabLotStockingService
                 uow,
                 currentUser);
 
+        _registrationGuard =
+    new CrabLotStockingRegistrationGuard(
+        uow,
+        _authorizationGuard);
+
         _capacityGuard =
             new CrabLotStockingCapacityGuard(uow);
-            
+
+        _boxAllocator =
+    new CrabLotRegistrationBoxAllocator(
+        uow,
+        _capacityGuard);
+
         _readAuthorizationGuard =
         new CrabLotStockingReadAuthorizationGuard(
             uow,
@@ -72,33 +88,29 @@ public sealed partial class CrabLotStockingService
     /// Concurrency conflicts are exposed only after the
     /// UnitOfWork has completed rollback and cleanup.
     /// </summary>
-    private async Task<ApiResponse<CrabLotStockingOperationDto>>
-        ExecuteStockingMutationAsync(
-            Func<
-                CancellationToken,
-                Task<ApiResponse<CrabLotStockingOperationDto>>
-            > operation,
-            CancellationToken ct)
+    private async Task<ApiResponse<TResult>>
+    ExecuteStockingMutationAsync<TResult>(
+        Func<CancellationToken, Task<ApiResponse<TResult>>> operation,
+        CancellationToken ct)
+{
+    ArgumentNullException.ThrowIfNull(operation);
+
+    ct.ThrowIfCancellationRequested();
+
+    try
     {
-        ArgumentNullException.ThrowIfNull(operation);
-
-        ct.ThrowIfCancellationRequested();
-
-        try
-        {
-            return await _uow.ExecuteSerializableAsync(
-                operation,
-                ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            throw AppException.Conflict(
-                "The stocking operation conflicted with " +
-                "another operation. Reload the current crab " +
-                "lot and stocking assignment state before " +
-                "submitting again.");
-        }
+        return await _uow.ExecuteSerializableAsync(
+            operation,
+            ct);
     }
+    catch (DbUpdateConcurrencyException)
+    {
+        throw AppException.Conflict(
+            "The stocking operation conflicted with another " +
+            "operation. Reload the current crab lot and " +
+            "stocking assignment state before submitting again.");
+    }
+}
 
     /// <summary>
     /// Requires the persisted lot concurrency version
