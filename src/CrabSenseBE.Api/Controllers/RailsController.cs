@@ -510,6 +510,17 @@ public sealed class RailsController : ControllerBase
         await form.File.CopyToAsync(buffer, ct);
         buffer.Position = 0;
         var contentType = form.File.ContentType;
+        // 2026-12-03 18:20 (+07): camera lắp bị lật nên xoay ảnh JPEG trước khi lưu (Rail:ImageRotateDegrees, mặc định 180;
+        // đặt 0 để tắt, 90 hoặc 270 nếu camera lắp nghiêng).
+        if (string.Equals(contentType, "image/jpeg", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(_configuration["Rail:ImageRotateDegrees"] ?? "180", out var turn)
+            && RailImageOrientation.Normalize(turn) != 0)
+        {
+            var rotated = RailImageOrientation.RotateJpeg(buffer.ToArray(), turn);
+            buffer.SetLength(0);
+            await buffer.WriteAsync(rotated, ct);
+            buffer.Position = 0;
+        }
         var extension = contentType switch
         {
             "image/png" => ".png",
