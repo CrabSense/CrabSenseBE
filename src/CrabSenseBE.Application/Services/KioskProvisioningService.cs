@@ -436,18 +436,33 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         new(device.Id, device.DeviceCode, device.MacAddress, device.IpAddress,
             device.EdgeState, LinkStatus(device), device.KioskId, kioskCode, device.LastSeenAt);
 
-    private static string LinkStatus(Device device)
+    // 2026-12-03 14:05 (+07): "Kết nối" của controller tính theo heartbeat. Trước đây đã duyệt (Approved) thì luôn hiện Approved, không bao giờ Offline.
+    private static string LinkStatus(Device device) => LinkStatus(device, DateTime.UtcNow);
+
+    internal static string LinkStatus(Device device, DateTime now)
     {
         if (device.Status == DeviceStatus.Maintenance) return "Maintenance";
-        if (device.EdgeState is "Pending" or "Rejected" or "Revoked" or "Approved")
+        // Chưa được phép (chờ duyệt, bị từ chối, đã thu hồi): chưa có chuyện kết nối.
+        if (device.EdgeState is "Pending" or "Rejected" or "Revoked")
             return device.EdgeState;
         if (device.Status != DeviceStatus.Online || device.LastSeenAt is not DateTime seen)
             return "Offline";
-        var age = DateTime.UtcNow - seen;
+        var age = now - seen;
         if (age > TimeSpan.FromSeconds(90))
             return "Offline";
         if (age > TimeSpan.FromSeconds(30))
             return "Warning";
+        return "Online";
+    }
+
+    // 2026-12-03 14:05 (+07): trạng thái Kiosk tính theo heartbeat, không dùng chữ "Online" đã lưu (không bao giờ tự về Offline).
+    internal static string KioskLinkStatus(FarmKiosk kiosk, DateTime now)
+    {
+        if (kiosk.Status is "Revoked" or "Created") return kiosk.Status;
+        if (kiosk.LastSeenAt is not DateTime seen) return "Offline";
+        var age = now - seen;
+        if (age > TimeSpan.FromMinutes(5)) return "Offline";
+        if (age > TimeSpan.FromSeconds(90)) return "Warning";
         return "Online";
     }
 
@@ -508,6 +523,6 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         new(kiosk.Id, kiosk.Code, siteCode, kiosk.Status, code.Code, code.ExpiresAt);
 
     private static KioskListItemDto MapItem(FarmKiosk kiosk, KioskProvisioningCode? code) =>
-        new(kiosk.Id, kiosk.Code, kiosk.Name, kiosk.Status, kiosk.LanIp, kiosk.LastSeenAt,
+        new(kiosk.Id, kiosk.Code, kiosk.Name, KioskLinkStatus(kiosk, DateTime.UtcNow), kiosk.LanIp, kiosk.LastSeenAt,
             code?.Code, code?.ExpiresAt);
 }
