@@ -77,6 +77,7 @@ public static class DependencyInjection
         services.AddScoped<ICrabConditionService, CrabConditionService>();
         services.AddScoped<IAiOpsService, AiOpsService>();
         services.AddScoped<ITrainingDataService, TrainingDataService>();
+        services.AddScoped<TrainingImageService>(); // 2026-12-03 18:45 (+07): ảnh huấn luyện cua lột
         services.AddScoped<IOperationLogService, OperationLogService>();
         services.AddScoped<IScheduledTaskService, ScheduledTaskService>();
         services.AddScoped<ISalesService, SalesService>();
