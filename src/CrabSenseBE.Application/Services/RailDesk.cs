@@ -1056,9 +1056,19 @@ public sealed class RailDesk
     private static bool Seen(Device device)
     {
         var now = DateTime.UtcNow;
-        if (device.LastSeenAt is DateTime seen && seen > now.AddSeconds(-HeartbeatSeconds))
+        // 2026-12-03 15:40 (+07): mạch đang hỏi việc thì coi là Online (Kết nối controller đòi Status Online);
+        // trạng thái Bảo trì giữ nguyên. Đổi trạng thái thì phải lưu dù mốc cũ còn mới.
+        var wasOffline = MarkOnline(device);
+        if (!wasOffline && device.LastSeenAt is DateTime seen && seen > now.AddSeconds(-HeartbeatSeconds))
             return false;
         device.LastSeenAt = now;
+        return true;
+    }
+
+    private static bool MarkOnline(Device device)
+    {
+        if (device.Status != DeviceStatus.Offline) return false;
+        device.Status = DeviceStatus.Online;
         return true;
     }
 
@@ -1088,6 +1098,8 @@ public sealed class RailDesk
     {
         var (device, rail) = await ControllerAsync(report.DeviceCode, ct);
         var evt = (report.Event ?? string.Empty).Trim().ToLowerInvariant();
+        // 2026-12-03 15:40 (+07): báo cáo từ mạch cũng đưa controller về Online.
+        MarkOnline(device);
         device.LastSeenAt = DateTime.UtcNow;
         if (evt == "position")
         {
