@@ -264,6 +264,48 @@ public class RailDeskTests
         (await db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
     }
 
+    // 2026-12-03 17:50 (+07): xong vòng chụp theo lịch thì camera về (0, 0), một lần, không chụp lại vòng.
+    [Fact]
+    public async Task Finished_schedule_round_returns_the_camera_to_the_origin_once()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-A09", Name = "Nha 9" };
+        var row = new FarmingRow { FarmingAreaId = area.Id, Code = "DAY-A09", Name = "Day 9" };
+        var box = new Box { FarmingRowId = row.Id, Code = "B-09" };
+        var device = new Device { DeviceCode = "RailCam-09", FarmingAreaId = area.Id, DeviceType = "esp32" };
+        var admin = Person(UserRole.SystemAdministrator, "qtht9");
+        var farmAdmin = Person(UserRole.FarmAdministrator, "qtvt9");
+        area.Administrators.Add(farmAdmin);
+        db.AddRange(area, row, box, device, admin, farmAdmin);
+        await db.SaveChangesAsync();
+
+        var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-09");
+        await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
+        await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
+        await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
+        await PutHome(db, railId);
+        await Desk(db, farmAdmin.Id).ResumeAsync(railId);
+        var local = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, FarmZone());
+        await Desk(db, farmAdmin.Id).AddScheduleAsync(railId, local.Hour * 60 + local.Minute, "1111111");
+
+        (await Desk(db, farmAdmin.Id).StartNextAsync(railId)).CurrentKind.Should().Be("scheduled");
+        await Desk(db, farmAdmin.Id).MarkStoppedAsync(railId);
+        await Desk(db, farmAdmin.Id).AcceptImageAsync(railId, box.Id, null);
+
+        var back = await Desk(db, farmAdmin.Id).StartNextAsync(railId);
+        back.CurrentKind.Should().Be("goto");
+        var rail = await db.CameraRails.SingleAsync();
+        rail.TargetXmm.Should().Be(0);
+        rail.TargetZmm.Should().Be(0);
+
+        await Desk(db, farmAdmin.Id).ReportAsync(new RailReport(device.DeviceCode, "moved", X: 0, Z: 0));
+        var idle = await Desk(db, farmAdmin.Id).StartNextAsync(railId);
+        idle.CurrentKind.Should().BeNull();
+        (await db.RailCaptureRuns.CountAsync(x => x.Kind == "scheduled")).Should().Be(1);
+        (await db.RailCaptureRuns.CountAsync(x => x.Kind == "goto")).Should().Be(1);
+    }
+
     // 2026-11-29 20:15 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
     private static async Task PutHome(AppDbContext db, Guid railId)
     {

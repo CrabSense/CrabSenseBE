@@ -123,12 +123,12 @@ public partial class RailReadApiTests
         manager.StreamUrl.Should().BeNull();
         manager.SnapshotUrl.Should().Be("https://drive.example/view?usp=x");
         manager.Status.Should().Be("preview");
-        foreach (var user in new[] { a.StaffId, a.FarmAdminId })
-        {
-            var other = (await Camera(user).GetCameraForBoxAsync(a.Boxes[0])).Data!;
-            other.SnapshotUrl.Should().BeNull();
-            other.Status.Should().Be("offline");
-        }
+        // 2026-12-03 17:45 (+07): quản trị viên trại (chủ khu) xem được ảnh khung ray; nhân viên chưa được giao thì không.
+        var farmAdmin = (await Camera(a.FarmAdminId).GetCameraForBoxAsync(a.Boxes[0])).Data!;
+        farmAdmin.SnapshotUrl.Should().Be("https://drive.example/view?usp=x");
+        var other = (await Camera(a.StaffId).GetCameraForBoxAsync(a.Boxes[0])).Data!;
+        other.SnapshotUrl.Should().BeNull();
+        other.Status.Should().Be("offline");
 
         await Inspections(db, a.ManagerId).CreateAsync(Job(a));
         (await Camera(a.StaffId).GetCameraForBoxAsync(a.Boxes[0])).Data!

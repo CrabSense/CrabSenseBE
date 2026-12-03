@@ -596,6 +596,16 @@ public sealed class RailRig
         return new RailDecision(true, "BR-79");
     }
 
+    // 2026-12-03 17:50 (+07): xong vòng chụp theo lịch thì đưa camera về điểm (0, 0). Dùng việc "goto", không dùng "home":
+    // về gốc đặt lại mốc LastHomedAt nên vòng lịch bị đếm lại từ đầu và chụp lại cả vòng.
+    public RailDecision StartReturnToOrigin()
+    {
+        if (Current != null || !IsHomed || InError || MotorsReleased || SchedulePaused)
+            return new RailDecision(false, "BR-78");
+        Current = new RailWork { Kind = "goto" };
+        return new RailDecision(true, "BR-79");
+    }
+
     public void DropUnfinishedJob()
     {
         MarkAsk(Current?.BoxId, "unknown");
