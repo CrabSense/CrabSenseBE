@@ -32,8 +32,18 @@ public class FarmHistoryService : IFarmHistoryService
 
     // ─── Allocation ─────────────────────────────────────────────────────────
 
-    public async Task<ApiResponse<CrabBoxAllocationDto>> AllocateCrabAsync(
-        AllocateCrabRequest req, CancellationToken ct = default)
+    public Task<ApiResponse<CrabBoxAllocationDto>> AllocateCrabAsync(
+        AllocateCrabRequest req,
+        CancellationToken ct = default)
+    {
+        return _uow.ExecuteSerializableAsync(
+            transactionCt => AllocateCrabCoreAsync(req, transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse<CrabBoxAllocationDto>> AllocateCrabCoreAsync(
+        AllocateCrabRequest req,
+        CancellationToken ct)
     {
         var boxId = req.DestinationBoxId is Guid dest && dest != Guid.Empty
             ? dest
@@ -105,13 +115,44 @@ public class FarmHistoryService : IFarmHistoryService
 
         await CrabRegistrationRules.EnsureAvailableAsync(_uow, box, ct);
 
-        var open = await _uow.CrabBoxAllocations.FindAsync(
-            a => a.CrabId == req.CrabId && a.EndTime == null, ct);
-        foreach (var a in open)
+        // Use one timestamp for both the previous allocation closure
+        // and the destination allocation start.
+        var allocationChangedAt = DateTime.UtcNow;
+
+        var open = (await _uow.CrabBoxAllocations.FindAsync(
+            a => a.CrabId == req.CrabId && a.EndTime == null,
+            ct)).ToList();
+
+        // Multiple open allocations indicate historical integrity
+        // corruption and must not be silently repaired by a transfer.
+        if (open.Count > 1)
         {
-            a.EndTime = DateTime.UtcNow;
-            _uow.CrabBoxAllocations.Update(a);
+            throw AppException.Conflict(
+                "The crab has multiple open box allocations. "
+                + "Allocation integrity must be reconciled before transfer.");
         }
+
+        foreach (var allocation in open)
+        {
+            if (allocation.StartTime > allocationChangedAt)
+            {
+                throw AppException.Conflict(
+                    "The existing allocation has an invalid start timestamp.");
+            }
+
+            allocation.EndTime = allocationChangedAt;
+
+            _uow.CrabBoxAllocations.Update(allocation);
+        }
+
+        // Persist the previous allocation closure before inserting
+        // a replacement allocation. Both persistence phases remain
+        // inside the same serializable transaction.
+        if (open.Count > 0)
+        {
+            await _uow.SaveChangesAsync(ct);
+        }
+
 
         if (previousBoxId != Guid.Empty && previousBoxId != boxId)
         {
@@ -131,7 +172,7 @@ public class FarmHistoryService : IFarmHistoryService
         {
             CrabId = req.CrabId,
             BoxId = boxId,
-            StartTime = DateTime.UtcNow,
+            StartTime = allocationChangedAt,
             Notes = req.Notes
         };
         await _uow.CrabBoxAllocations.AddAsync(alloc, ct);
@@ -180,24 +221,67 @@ public class FarmHistoryService : IFarmHistoryService
         return ApiResponse<CrabBoxAllocationDto>.Ok(MapAlloc(alloc), "Allocated.");
     }
 
-    public async Task<ApiResponse<CrabBoxAllocationDto>> TransferCrabAsync(
-        MobileTransferCrabRequest req, CancellationToken ct = default)
-    {
-        var dest = req.TargetBoxId is Guid t && t != Guid.Empty ? t : req.DestinationBoxId;
-        if (string.Equals((req.ReasonCode ?? "").Trim(), "OTHER", StringComparison.OrdinalIgnoreCase)
-            && string.IsNullOrWhiteSpace(req.ReasonText) && string.IsNullOrWhiteSpace(req.Notes) && string.IsNullOrWhiteSpace(req.Note))
-            throw AppException.BadRequest("Nhập lý do chuyển hộp.");
+    public Task<ApiResponse<CrabBoxAllocationDto>>
+    TransferCrabAsync(
+        MobileTransferCrabRequest req,
+        CancellationToken ct = default)
+{
+    return AllocateCrabAsync(
+        BuildTransferAllocationRequest(req),
+        ct);
+}
 
-        var notes = ComposeTransferNotes(req);
-        return await AllocateCrabAsync(new AllocateCrabRequest(
-            req.CrabId,
-            dest,
-            FarmingAreaId: req.TargetFarmAreaId,
-            FarmingRowId: req.TargetRowId,
-            Notes: notes,
-            SourceBoxId: req.SourceBoxId,
-            DestinationBoxId: dest), ct);
+/// <inheritdoc />
+public Task<ApiResponse<CrabBoxAllocationDto>>
+    TransferCrabInExistingTransactionAsync(
+        MobileTransferCrabRequest req,
+        CancellationToken ct = default)
+{
+    ct.ThrowIfCancellationRequested();
+
+    _uow.EnsureActiveDatabaseTransaction();
+
+    return AllocateCrabCoreAsync(
+        BuildTransferAllocationRequest(req),
+        ct);
+}
+
+/// <summary>
+/// Builds the same allocation request for both online
+/// and offline crab transfers.
+/// </summary>
+private AllocateCrabRequest BuildTransferAllocationRequest(
+    MobileTransferCrabRequest req)
+{
+    var dest =
+        req.TargetBoxId is Guid target &&
+        target != Guid.Empty
+            ? target
+            : req.DestinationBoxId;
+
+    if (string.Equals(
+            (req.ReasonCode ?? "").Trim(),
+            "OTHER",
+            StringComparison.OrdinalIgnoreCase)
+        && string.IsNullOrWhiteSpace(req.ReasonText)
+        && string.IsNullOrWhiteSpace(req.Notes)
+        && string.IsNullOrWhiteSpace(req.Note))
+    {
+        throw AppException.BadRequest(
+            "Nhập lý do chuyển hộp.");
     }
+
+    var notes = ComposeTransferNotes(req);
+
+    return new AllocateCrabRequest(
+        req.CrabId,
+        dest,
+        FarmingAreaId: req.TargetFarmAreaId,
+        FarmingRowId: req.TargetRowId,
+        Notes: notes,
+        SourceBoxId: req.SourceBoxId,
+        DestinationBoxId: dest);
+}
 
     public async Task<ApiResponse<IEnumerable<CrabBoxAllocationDto>>> GetAllocationsByCrabAsync(
         Guid crabId, DateTime? from = null, DateTime? to = null, CancellationToken ct = default)

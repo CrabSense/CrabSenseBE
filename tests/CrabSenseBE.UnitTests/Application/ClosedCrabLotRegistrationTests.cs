@@ -201,6 +201,19 @@ public async Task CreateCrab_ProtectedWorkflowStates_AreRejectedWithoutMutation(
         uow.Setup(
                 unit => unit.CrabLotInspectionAssignments)
             .Returns(inspectionAssignments.Object);
+
+            var stockingAssignments =
+    new Mock<IRepository<CrabLotStockingAssignment>>();
+
+stockingAssignments.Setup(repository =>
+        repository.AnyAsync(
+            It.IsAny<System.Linq.Expressions.Expression<
+                Func<CrabLotStockingAssignment, bool>>>(),
+            It.IsAny<CancellationToken>()))
+    .ReturnsAsync(false);
+
+uow.Setup(unit => unit.CrabLotStockingAssignments)
+    .Returns(stockingAssignments.Object);
         uow.Setup(unit => unit.CrabLots).Returns(lots.Object);
         uow.Setup(unit => unit.FarmingAreas).Returns(areas.Object);
         uow.Setup(unit => unit.FarmingRows).Returns(rows.Object);

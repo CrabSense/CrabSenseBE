@@ -226,7 +226,7 @@ internal sealed class CrabLotStockingCapacityGuard
     /// Both the canonical FarmStatus and compatibility
     /// IsActive flag must indicate an active area.
     /// </summary>
-    private async Task RequireOperationalExecutionAreaAsync(
+    internal async Task RequireOperationalExecutionAreaAsync(
         Guid crabLotId,
         Guid farmingAreaId,
         CancellationToken ct)
@@ -283,106 +283,94 @@ internal sealed class CrabLotStockingCapacityGuard
     /// No per-box database queries are performed.
     /// </summary>
     private async Task<int> CountAvailableBoxesAsync(
-        Guid farmingAreaId,
-        CancellationToken ct)
+    Guid farmingAreaId,
+    CancellationToken ct)
+{
+    var boxes = await GetAvailableBoxesAsync(
+        farmingAreaId,
+        null,
+        ct);
+
+    return boxes.Count;
+}
+
+/// <summary>
+/// Resolves eligible boxes within one execution area.
+/// Does not reserve or mutate physical boxes.
+/// </summary>
+internal async Task<IReadOnlyList<Box>> GetAvailableBoxesAsync(
+    Guid farmingAreaId,
+    Guid? farmingRowId,
+    CancellationToken ct)
+{
+    ct.ThrowIfCancellationRequested();
+
+    var rows = _uow.FarmingRows.Query();
+    var boxes = _uow.Boxes.Query();
+    var allocations = _uow.CrabBoxAllocations.Query();
+    var crabs = _uow.Crabs.Query();
+
+    if (rows is null ||
+        boxes is null ||
+        allocations is null ||
+        crabs is null)
     {
-        ct.ThrowIfCancellationRequested();
-
-        var rows = _uow.FarmingRows.Query();
-
-        var boxes = _uow.Boxes.Query();
-
-        var allocations = _uow.CrabBoxAllocations.Query();
-
-        var crabs = _uow.Crabs.Query();
-
-        if (rows is null ||
-            boxes is null ||
-            allocations is null ||
-            crabs is null)
-        {
-            throw AppException.Conflict(
-                "Stocking capacity cannot be verified.");
-        }
-
-        // Only physical boxes belonging to active rows
-        // in the selected execution area are candidates.
-        var operationalRowIds =
-            rows
-                .Where(row =>
-                    row.Id != Guid.Empty &&
-                    row.FarmingAreaId == farmingAreaId &&
-                    row.IsActive &&
-                    row.Status == FarmStatus.Active)
-                .Select(row => row.Id);
-
-        // An open allocation blocks the box regardless
-        // of its current IsOccupied flag.
-        var allocatedBoxIds =
-            allocations
-                .Where(allocation =>
-                    allocation.EndTime == null)
-                .Select(allocation =>
-                    allocation.BoxId);
-
-        // Preserve the canonical registration occupancy
-        // semantics used throughout the existing application.
-        var liveCrabBoxIds =
-            crabs
-                .Where(crab =>
-                    crab.BoxId.HasValue &&
-                    (
-                        crab.Status == CrabStatus.Alive ||
-                        crab.Status == CrabStatus.Molting ||
-                        crab.Status == CrabStatus.Quarantined
-                    ))
-                .Select(crab =>
-                    crab.BoxId!.Value);
-
-        // Compose a single set-based candidate query.
-        // No box reservation or entity mutation occurs.
-        var candidateQuery =
-            boxes
-                .Where(box =>
-                    box.Id != Guid.Empty &&
-                    !box.IsOccupied &&
-                    box.Status != null &&
-                    operationalRowIds.Contains(
-                        box.FarmingRowId) &&
-                    !allocatedBoxIds.Contains(box.Id) &&
-                    !liveCrabBoxIds.Contains(box.Id))
-                .Select(box => new
-                {
-                    box.Id,
-                    box.Status,
-                    box.IsOccupied
-                });
-
-        // Support both EF Core queries and existing
-        // in-memory repository implementations.
-        var candidates =
-            candidateQuery.Provider is IAsyncQueryProvider
-                ? await candidateQuery.ToListAsync(ct)
-                : candidateQuery.ToList();
-
-        ct.ThrowIfCancellationRequested();
-
-        var availableBoxCount =
-            candidates
-                .Where(candidate =>
-                    CrabRegistrationRules.IsEmptyBox(
-                        new Box
-                        {
-                            Id = candidate.Id,
-                            Status = candidate.Status,
-                            IsOccupied = candidate.IsOccupied
-                        }))
-                .Select(candidate => candidate.Id)
-                .Distinct()
-                .Count();
-
-        ct.ThrowIfCancellationRequested();
-
-        return availableBoxCount;
+        throw AppException.Conflict(
+            "Available boxes cannot be verified.");
     }
+
+    var operationalRows = rows.Where(row =>
+        row.Id != Guid.Empty &&
+        row.FarmingAreaId == farmingAreaId &&
+        row.IsActive &&
+        row.Status == FarmStatus.Active);
+
+    if (farmingRowId.HasValue)
+    {
+        var rowId = farmingRowId.Value;
+
+        operationalRows = operationalRows.Where(
+            row => row.Id == rowId);
+    }
+
+    var operationalRowIds = operationalRows
+        .Select(row => row.Id);
+
+    var allocatedBoxIds = allocations
+        .Where(allocation => allocation.EndTime == null)
+        .Select(allocation => allocation.BoxId);
+
+    var liveCrabBoxIds = crabs
+        .Where(crab =>
+            crab.BoxId.HasValue &&
+            (
+                crab.Status == CrabStatus.Alive ||
+                crab.Status == CrabStatus.Molting ||
+                crab.Status == CrabStatus.Quarantined
+            ))
+        .Select(crab => crab.BoxId!.Value);
+
+    var candidateQuery = boxes.Where(box =>
+        box.Id != Guid.Empty &&
+        !box.IsOccupied &&
+        box.Status != null &&
+        operationalRowIds.Contains(box.FarmingRowId) &&
+        !allocatedBoxIds.Contains(box.Id) &&
+        !liveCrabBoxIds.Contains(box.Id));
+
+    var candidates =
+        candidateQuery.Provider is IAsyncQueryProvider
+            ? await candidateQuery.ToListAsync(ct)
+            : candidateQuery.ToList();
+
+    ct.ThrowIfCancellationRequested();
+
+    return candidates
+        .Where(CrabRegistrationRules.IsEmptyBox)
+        .DistinctBy(box => box.Id)
+        .OrderBy(box => box.FarmingRowId)
+        .ThenBy(box => box.Code, StringComparer.Ordinal)
+        .ThenBy(box => box.Id)
+        .ToList();
+}
 }

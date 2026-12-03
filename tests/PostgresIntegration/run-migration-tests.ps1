@@ -642,6 +642,229 @@ SELECT current_database() || '|' ||
         }
     }
 
+    # ============================================
+    # WF-01 STEP 07: Crab registration and box allocation
+    # ============================================
+    #
+    # Execute the existing critical registration tests
+    # against a dedicated disposable database.
+    #
+    # Never use a shared application database.
+    # Require actual execution, not skipped tests.
+
+    if ($Port -ne 55440) {
+        throw "WF-07 CI verification requires isolated PostgreSQL port 55440."
+    }
+
+    Write-Host "===== WF07 POSTGRESQL CRITICAL TESTS ====="
+
+    $wf07Database = "crabsense_wf07_ci"
+
+    $wf07EnvironmentNames = @(
+        "CRABSENSE_WF07_TEST_DB",
+        "CRABSENSE_WF07_TEST_PROFILE",
+        "CRABSENSE_WF07_TEST_CLUSTER",
+        "ConnectionStrings__DefaultConnection"
+    )
+
+    $wf07PreviousEnvironment = @{}
+
+    foreach ($name in $wf07EnvironmentNames) {
+        $wf07PreviousEnvironment[$name] =
+            [Environment]::GetEnvironmentVariable(
+                $name,
+                "Process"
+            )
+    }
+
+    $wf07Results = Join-Path `
+        $data `
+        "wf07-test-results"
+
+    try {
+        # Verify the temporary server before creating
+        # the dedicated registration test database.
+        $wf07ActualCluster = Invoke-Psql `
+            "postgres" `
+            "SHOW data_directory;"
+
+        $wf07ExpectedCluster =
+            [IO.Path]::GetFullPath($data)
+
+        $wf07ActualClusterPath =
+            [IO.Path]::GetFullPath(
+                $wf07ActualCluster
+            )
+
+        if (
+            $wf07ExpectedCluster -cne
+            $wf07ActualClusterPath
+        ) {
+            throw "WF-07 PostgreSQL cluster identity mismatch."
+        }
+
+        # Verify that the target is not an existing
+        # application or previously populated database.
+        $wf07ExistingDatabase = Invoke-Psql `
+            "postgres" `
+            "SELECT COUNT(*) FROM pg_database WHERE datname = 'crabsense_wf07_ci';"
+
+        if ($wf07ExistingDatabase -ne "0") {
+            throw "WF-07 isolated database already exists."
+        }
+
+        & $createdb `
+            -h 127.0.0.1 `
+            -p $Port `
+            -U postgres `
+            $wf07Database
+
+        Assert-Exit "Could not create WF-07 isolated database"
+
+        # Reuse the same migration execution mechanism
+        # used by the existing clean and legacy tests.
+        Update-Database $wf07Database
+
+        $wf07Identity = Invoke-Psql `
+            $wf07Database `
+            @'
+SELECT current_database() || '|' ||
+       current_user || '|' ||
+       host(inet_server_addr()) || '|' ||
+       inet_server_port()::text;
+'@
+
+        $wf07ExpectedIdentity =
+            "$wf07Database|postgres|127.0.0.1|$Port"
+
+        if (
+            $wf07Identity -ne
+            $wf07ExpectedIdentity
+        ) {
+            throw "WF-07 database identity mismatch."
+        }
+
+        Write-Host "WF07 database identity: $wf07Identity"
+
+        $wf07Connection =
+            "Host=127.0.0.1;" +
+            "Port=$Port;" +
+            "Database=$wf07Database;" +
+            "Username=postgres;" +
+            "SSL Mode=Disable;" +
+            "Pooling=false;" +
+            "Timeout=5;" +
+            "Command Timeout=30"
+
+        $env:CRABSENSE_WF07_TEST_DB =
+            $wf07Connection
+
+        $env:CRABSENSE_WF07_TEST_PROFILE =
+            "CI"
+
+        $env:CRABSENSE_WF07_TEST_CLUSTER =
+            $wf07ExpectedCluster
+
+        $env:ConnectionStrings__DefaultConnection =
+            $wf07Connection
+
+        $wf07Filter =
+            "FullyQualifiedName~Wf01RegistrationPostgresTests"
+
+        # Reuse the test assembly compiled by the
+        # preceding scoped sensor history test.
+        $wf07TestAssembly =
+            "tests/CrabSenseBE.UnitTests/bin/Release/net8.0/CrabSenseBE.UnitTests.dll"
+
+        if (!(Test-Path $wf07TestAssembly)) {
+            throw "Expected Release test assembly is missing."
+        }
+
+        & dotnet test `
+            tests/CrabSenseBE.UnitTests/CrabSenseBE.UnitTests.csproj `
+            -c Release `
+            --no-build `
+            --filter $wf07Filter `
+            --logger "trx;LogFileName=wf07-registration.trx" `
+            --results-directory $wf07Results
+
+        Assert-Exit "WF-07 PostgreSQL critical tests failed"
+
+        $wf07TrxPath = Join-Path `
+            $wf07Results `
+            "wf07-registration.trx"
+
+        if (!(Test-Path $wf07TrxPath)) {
+            throw "WF-07 TRX evidence is missing."
+        }
+
+        [xml] $wf07Report =
+            Get-Content `
+                -LiteralPath $wf07TrxPath `
+                -Raw
+
+        $wf07Counters =
+            $wf07Report.SelectSingleNode(
+                "//*[local-name()='ResultSummary']/*[local-name()='Counters']"
+            )
+
+        if ($null -eq $wf07Counters) {
+            throw "WF-07 TRX counters are missing."
+        }
+
+        if (
+            [int] $wf07Counters.GetAttribute("total") -ne 2 -or
+            [int] $wf07Counters.GetAttribute("executed") -ne 2 -or
+            [int] $wf07Counters.GetAttribute("passed") -ne 2 -or
+            [int] $wf07Counters.GetAttribute("failed") -ne 0 -or
+            [int] $wf07Counters.GetAttribute("notExecuted") -ne 0
+        ) {
+            throw "WF-07 requires exactly two executed and passed tests."
+        }
+
+        $wf07TestResults = @(
+            $wf07Report.SelectNodes(
+                "//*[local-name()='UnitTestResult']"
+            )
+        )
+
+        $wf07ExpectedTests = @(
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01RegistrationPostgresTests.CT07_04_Registration_ConcurrentRequestsRespectTargetAndBox",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01RegistrationPostgresTests.CT07_05_Registration_PostgresFailureRollsBackEntireBatch"
+        )
+
+        if ($wf07TestResults.Count -ne 2) {
+            throw "Unexpected WF-07 test result count."
+        }
+
+        foreach ($expectedTest in $wf07ExpectedTests) {
+            $matchingResults = @(
+                $wf07TestResults |
+                Where-Object {
+                    $_.GetAttribute("testName") -ceq $expectedTest -and
+                    $_.GetAttribute("outcome") -ceq "Passed"
+                }
+            )
+
+            if ($matchingResults.Count -ne 1) {
+                throw "Missing successful WF-07 test: $expectedTest"
+            }
+
+            Write-Host "WF07 PASS: $expectedTest"
+        }
+
+        Write-Output "WF07_REGISTRATION_POSTGRES_TESTS_PASSED=2"
+    }
+    finally {
+        foreach ($name in $wf07EnvironmentNames) {
+            [Environment]::SetEnvironmentVariable(
+                $name,
+                $wf07PreviousEnvironment[$name],
+                "Process"
+            )
+        }
+    }
+
     # Recovery drill: a separate target cloned from the isolated migrated fixture.
     # The test validates current_database and the actual cluster data directory
     # before invoking the production backup service; never use a VPS connection.

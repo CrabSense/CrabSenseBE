@@ -1,64 +1,199 @@
-using CrabSenseBE.Domain.Entities;
+
+using System.Globalization;
 using CrabSenseBE.Domain.Interfaces;
 
 namespace CrabSenseBE.Application.Common;
 
 /// <summary>
-/// Cấp mã cua hệ thống CRAB-0001… dùng chung cho mọi luồng thả cua.
-/// <para>
-/// <c>Crabs.Code</c> có unique index và không được NULL, mà default của entity là chuỗi rỗng.
-/// Luồng mobile (<c>POST /api/boxes/{id}/crabs</c>) từng bỏ qua bước cấp mã, nên con cua đầu tiên
-/// lưu với Code = "" còn mọi lần thả sau đó vi phạm IX_Crabs_Code -> 500.
-/// </para>
+/// Allocates crab identity candidates across legacy and
+/// canonical registration workflows.
+/// Database constraints provide final concurrency protection.
 /// </summary>
 public static class CrabCodeAllocator
 {
     private const string Prefix = "CRAB-";
+    private const string QrPrefix = "QR-";
 
-    /// <summary>Số kế tiếp chưa dùng, tính theo cả Code lẫn Tag để không đụng mã cũ.</summary>
+    /// <summary>
+    /// Returns the next available numeric crab identity.
+    /// </summary>
     public static async Task<int> NextNumberAsync(
-        IRepository<Crab> crabs, CancellationToken ct = default)
+        IUnitOfWork uow,
+        CancellationToken ct = default)
     {
-        var all = await crabs.GetAllAsync(ct);
-        var used = new HashSet<int>();
-        var max = 0;
-        foreach (var c in all)
-        {
-            foreach (var raw in new[] { c.Code, c.Tag })
-            {
-                if (string.IsNullOrWhiteSpace(raw)) continue;
-                if (!raw.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)) continue;
-                // Tag của mobile là CRAB-<epoch millis>: tràn int nên bị bỏ qua, không nhiễm vào dãy.
-                if (!int.TryParse(raw[Prefix.Length..], out var n)) continue;
-                used.Add(n);
-                if (n > max) max = n;
-            }
-        }
+        var codes = await AllocateCandidatesAsync(uow, 1, ct);
 
-        for (var i = 1; i <= max + 1; i++)
-        {
-            if (!used.Contains(i)) return i;
-        }
-
-        return max + 1;
+        return int.Parse(
+            codes[0][Prefix.Length..],
+            CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Mã dự kiến kế tiếp — chỉ để hiển thị trước, không giữ chỗ.</summary>
+    /// <summary>
+    /// Returns a preview without reserving an identity.
+    /// </summary>
     public static async Task<string> PeekNextAsync(
-        IRepository<Crab> crabs, CancellationToken ct = default)
-        => $"{Prefix}{await NextNumberAsync(crabs, ct):D4}";
-
-    /// <summary>Mã chắc chắn chưa tồn tại trong bảng Crabs.</summary>
-    public static async Task<string> AllocateAsync(
-        IRepository<Crab> crabs, CancellationToken ct = default)
+        IUnitOfWork uow,
+        CancellationToken ct = default)
     {
-        for (var attempt = 0; attempt < 8; attempt++)
+        var codes = await AllocateCandidatesAsync(uow, 1, ct);
+
+        return codes[0];
+    }
+
+    /// <summary>
+    /// Allocates a single identity candidate.
+    /// </summary>
+    public static Task<string> AllocateAsync(
+        IUnitOfWork uow,
+        CancellationToken ct = default)
+        => PeekNextAsync(uow, ct);
+
+    /// <summary>
+    /// Allocates distinct candidates for a legacy bulk request.
+    /// </summary>
+    internal static Task<IReadOnlyList<string>>
+        AllocateLegacyBatchAsync(
+            IUnitOfWork uow,
+            int quantity,
+            CancellationToken ct = default)
+        => AllocateCandidatesAsync(uow, quantity, ct);
+
+    /// <summary>
+    /// Allocates distinct candidates for canonical registration.
+    /// </summary>
+    internal static Task<IReadOnlyList<string>>
+        AllocateRegistrationBatchAsync(
+            IUnitOfWork uow,
+            int quantity,
+            CancellationToken ct = default)
+    {
+        if (quantity < 1 ||
+            quantity > CrabLotStockingRegistrationGuard.MaxBatchSize)
         {
-            var code = await PeekNextAsync(crabs, ct);
-            if (!await crabs.AnyAsync(c => c.Code == code, ct))
-                return code;
+            throw AppException.BadRequest(
+                "Invalid registration batch quantity.");
         }
 
-        throw AppException.Conflict("Could not allocate a unique crab code. Retry.");
+        return AllocateCandidatesAsync(uow, quantity, ct);
+    }
+
+    /// <summary>
+    /// Considers crab codes, tags, crab QR values,
+    /// and existing traceability QR codes.
+    ///
+    /// Candidates are not reservations.
+    /// Callers must persist changes atomically and handle
+    /// database uniqueness conflicts.
+    /// </summary>
+    private static async Task<IReadOnlyList<string>>
+        AllocateCandidatesAsync(
+            IUnitOfWork uow,
+            int quantity,
+            CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(uow);
+
+        if (quantity < 1)
+        {
+            throw AppException.BadRequest(
+                "Invalid crab allocation quantity.");
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        var existingCrabs =
+            await uow.Crabs.GetAllAsync(ct);
+
+        var existingQrCodes =
+            await uow.QrCodes.GetAllAsync(ct);
+
+        var occupiedNumbers = new HashSet<int>();
+
+        foreach (var crab in existingCrabs)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            AddOccupiedNumber(occupiedNumbers, crab.Code);
+            AddOccupiedNumber(occupiedNumbers, crab.Tag);
+            AddOccupiedNumber(occupiedNumbers, crab.QrCode);
+        }
+
+        foreach (var qr in existingQrCodes)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            AddOccupiedNumber(occupiedNumbers, qr.Code);
+        }
+
+        var result = new List<string>(quantity);
+
+        for (long candidate = 1;
+             candidate <= int.MaxValue &&
+             result.Count < quantity;
+             candidate++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var number = (int)candidate;
+
+            if (!occupiedNumbers.Add(number))
+            {
+                continue;
+            }
+
+            result.Add(
+                Prefix +
+                number.ToString(
+                    "D4",
+                    CultureInfo.InvariantCulture));
+        }
+
+        if (result.Count != quantity)
+        {
+            throw AppException.Conflict(
+                "Could not allocate enough unique crab codes.");
+        }
+
+        return result.AsReadOnly();
+    }
+
+    /// <summary>
+    /// Recognizes both CRAB- and QR-CRAB- identifiers.
+    /// Non-numeric legacy tags are ignored.
+    /// </summary>
+    private static void AddOccupiedNumber(
+        HashSet<int> occupiedNumbers,
+        string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return;
+        }
+
+        var value = raw.Trim();
+
+        if (value.StartsWith(
+                QrPrefix,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[QrPrefix.Length..];
+        }
+
+        if (!value.StartsWith(
+                Prefix,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (int.TryParse(
+                value[Prefix.Length..],
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var number) &&
+            number > 0)
+        {
+            occupiedNumbers.Add(number);
+        }
     }
 }

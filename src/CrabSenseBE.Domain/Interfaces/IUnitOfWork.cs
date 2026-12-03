@@ -108,6 +108,11 @@ public interface IUnitOfWork : IDisposable
     Task<int> SaveChangesAsync(CancellationToken ct = default);
     void AbandonChanges();
 
+    /// <summary>
+/// Requires an active database transaction owned by the caller.
+/// This method does not create, commit, or roll back a transaction.
+/// </summary>
+void EnsureActiveDatabaseTransaction();
 
 /// <summary>
 /// Executes a complete operation inside a serializable transaction.
@@ -133,6 +138,7 @@ public interface IUnitOfWork : IDisposable
 /// Failed operations must be rolled back. Automatic retries
 /// are not performed by this method.
 /// </summary>
+
 Task<TResult> ExecuteSerializableAsync<TResult>(
     Func<CancellationToken, Task<TResult>> operation,
     CancellationToken ct = default);

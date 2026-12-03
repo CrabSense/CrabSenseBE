@@ -58,8 +58,15 @@ public sealed partial class CrabLotStockingService
                     crabLotId,
                     ct);
 
-        var response =
-            MapStockingDetails(context);
+        var progress =
+    await LoadRegistrationProgressAsync(
+        context,
+        ct);
+
+var response =
+    MapStockingDetails(
+        context,
+        progress);
 
         ct.ThrowIfCancellationRequested();
 
@@ -239,8 +246,15 @@ public sealed partial class CrabLotStockingService
 
             // 5. Produce a lightweight DTO only after
             // all read authorization has succeeded.
+            var progress =
+                await LoadRegistrationProgressAsync(
+                    context,
+                    ct);
+
             tasks.Add(
-                MapStockingTask(context));
+                MapStockingTask(
+                    context,
+                    progress));
         }
 
         ct.ThrowIfCancellationRequested();
@@ -292,6 +306,32 @@ public sealed partial class CrabLotStockingService
     }
 
     /// <summary>
+/// Loads registration progress for an already authorized
+/// canonical stocking assignment.
+///
+/// All registered crabs are counted regardless of lifecycle
+/// status or current physical box assignment.
+/// </summary>
+private async Task<CrabLotRegistrationProgress>
+    LoadRegistrationProgressAsync(
+        AuthorizedCrabLotStockingReadContext context,
+        CancellationToken ct)
+{
+    ArgumentNullException.ThrowIfNull(context);
+
+    EnsureAuthorizedReadMapping(context);
+
+    var registeredQuantity =
+        await _uow.Crabs.CountAsync(
+            crab => crab.CrabLotId == context.Lot.Id,
+            ct);
+
+    return CrabLotRegistrationProgress.CreateCanonical(
+        context.Assignment.TargetQuantity,
+        registeredQuantity);
+}
+
+    /// <summary>
     /// Maps an authorized stocking context to its
     /// detailed public response contract.
     ///
@@ -300,8 +340,9 @@ public sealed partial class CrabLotStockingService
     /// are exposed to the caller.
     /// </summary>
     private static CrabLotStockingDetailDto
-        MapStockingDetails(
-            AuthorizedCrabLotStockingReadContext context)
+    MapStockingDetails(
+        AuthorizedCrabLotStockingReadContext context,
+        CrabLotRegistrationProgress progress)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -332,6 +373,12 @@ public sealed partial class CrabLotStockingService
             Assignment =
                 MapAssignment(context.Assignment),
 
+            RegisteredQuantity =
+    progress.RegisteredQuantity,
+
+RemainingQuantity =
+    progress.RemainingQuantity,
+
             IsResponsibleManager =
                 context.IsResponsibleManager,
 
@@ -348,8 +395,9 @@ public sealed partial class CrabLotStockingService
     /// required by subsequent mutation requests.
     /// </summary>
     private static CrabLotStockingTaskDto
-        MapStockingTask(
-            AuthorizedCrabLotStockingReadContext context)
+    MapStockingTask(
+        AuthorizedCrabLotStockingReadContext context,
+        CrabLotRegistrationProgress progress)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -386,7 +434,13 @@ public sealed partial class CrabLotStockingService
                 assignment.AssignedStaffUserId,
 
             TargetQuantity =
-                assignment.TargetQuantity,
+    progress.TargetQuantity,
+
+RegisteredQuantity =
+    progress.RegisteredQuantity,
+
+RemainingQuantity =
+    progress.RemainingQuantity,
 
             AssignmentStatus =
                 assignment.Status.ToString(),
@@ -461,4 +515,6 @@ public sealed partial class CrabLotStockingService
                 "inconsistent canonical information.");
         }
     }
+
+
 }

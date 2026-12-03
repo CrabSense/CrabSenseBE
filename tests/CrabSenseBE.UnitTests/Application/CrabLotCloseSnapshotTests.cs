@@ -262,6 +262,8 @@ public sealed class CrabLotCloseSnapshotTests
         crabs ??= new List<Crab>();
         moltingRecords ??= Array.Empty<MoltingRecord>();
         var uow = new Mock<IUnitOfWork>();
+        uow.SetupSerializableExecution<
+    ApiResponse<CrabLotDto>>();
 
 // Existing closure snapshot scenarios operate on
 // legacy lots without canonical inspection assignments.
@@ -306,6 +308,14 @@ uow.Setup(unit => unit.CrabLotStockingAssignments)
                 crabs.Where(predicate.Compile()).ToList());
         crabRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => crabs.ToList());
+        crabRepo
+    .Setup(repo => repo.CountAsync(
+        It.IsAny<Expression<Func<Crab, bool>>>(),
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync((
+        Expression<Func<Crab, bool>> predicate,
+        CancellationToken _) =>
+            crabs.Count(predicate.Compile()));
         uow.Setup(unit => unit.CrabLots).Returns(lots.Object);
         uow.Setup(unit => unit.CrabLotAreas).Returns(Repo<CrabLotArea>().Object);
         uow.Setup(unit => unit.Crabs).Returns(crabRepo.Object);

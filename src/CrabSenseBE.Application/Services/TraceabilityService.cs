@@ -65,7 +65,11 @@ public class TraceabilityService : ITraceabilityService
         var code = $"FL-{lot.LotCode}-{shortId}";
 
         if (await _uow.QrCodes.AnyAsync(q => q.Code == code, ct))
-            code = $"FL-{shortId}-{Random.Shared.Next(100, 999)}";
+{
+    code = await AllocateFallbackQrCodeAsync(
+        $"FL-{shortId}",
+        ct);
+}
 
         var qr = new QrCode
         {
@@ -163,7 +167,11 @@ public class TraceabilityService : ITraceabilityService
         var code = $"HV-{voucher.VoucherCode}-{shortId}";
 
         if (await _uow.QrCodes.AnyAsync(q => q.Code == code, ct))
-            code = $"HV-{shortId}-{Random.Shared.Next(100, 999)}";
+{
+    code = await AllocateFallbackQrCodeAsync(
+        $"HV-{shortId}",
+        ct);
+}
 
         var qr = new QrCode
         {
@@ -187,6 +195,33 @@ public class TraceabilityService : ITraceabilityService
 
         return ApiResponse<QrCodeDto>.Ok(MapQrCodeDto(qr), "QR created.");
     }
+
+    /// <summary>
+/// Generates an available fallback QR identity.
+/// Database uniqueness remains the final concurrency guard.
+/// </summary>
+private async Task<string> AllocateFallbackQrCodeAsync(
+    string prefix,
+    CancellationToken ct)
+{
+    for (var attempt = 0; attempt < 16; attempt++)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var candidate =
+            $"{prefix}-{Random.Shared.Next(100, 1000)}";
+
+        if (!await _uow.QrCodes.AnyAsync(
+                q => q.Code == candidate,
+                ct))
+        {
+            return candidate;
+        }
+    }
+
+    throw AppException.Conflict(
+        "Could not allocate a unique QR code. Retry.");
+}
 
     public async Task<ApiResponse<QrCodeDto>> GetHarvestVoucherQrAsync(
         Guid voucherId,

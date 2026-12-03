@@ -188,6 +188,18 @@ public sealed class CrabLotStockingDetailDto
 
     public uint LotConcurrencyVersion { get; set; }
 
+    /// <summary>
+/// Total number of crabs registered against the stocking target.
+/// Includes crabs that have subsequently left their initial boxes.
+/// </summary>
+public int RegisteredQuantity { get; set; }
+
+/// <summary>
+/// Number of crabs remaining against the canonical registration target.
+/// This value does not represent physical box availability.
+/// </summary>
+public int RemainingQuantity { get; set; }
+
     public CrabLotStockingAssignmentDto Assignment
     {
         get;
@@ -226,6 +238,10 @@ public sealed class CrabLotStockingTaskDto
 
     public int TargetQuantity { get; set; }
 
+    public int RegisteredQuantity { get; set; }
+
+public int RemainingQuantity { get; set; }
+
     public string AssignmentStatus { get; set; } =
         string.Empty;
 
@@ -246,4 +262,6 @@ public sealed class CrabLotStockingTaskDto
     public bool IsResponsibleManager { get; set; }
 
     public bool IsAssignedStaff { get; set; }
+
+
 }

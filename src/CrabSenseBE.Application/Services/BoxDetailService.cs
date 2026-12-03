@@ -466,7 +466,7 @@ public class BoxDetailService : IBoxDetailService
 
         // Code có unique index và không được rỗng: thiếu bước này thì lần thả thứ hai trở đi
         // vi phạm IX_Crabs_Code (Code = "") và trả 500. Mirror desktop CreateCrabAsync.
-        var code = await CrabCodeAllocator.AllocateAsync(_uow.Crabs, ct);
+        var code = await CrabCodeAllocator.AllocateAsync(_uow, ct);
 
         var crab = new Crab
         {

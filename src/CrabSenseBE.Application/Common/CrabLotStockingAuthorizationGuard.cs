@@ -54,11 +54,14 @@ internal sealed record EligibleCrabLotStockingStaffContext(
 
 /// <summary>
 /// Represents an authenticated Staff member authorized
-/// to start a specific stocking assignment.
+/// for a specific stocking operation.
 ///
 /// This context grants stocking-task authorization only.
-/// It does not grant operational access to other farming
+/// It does not expand operational access to other farming
 /// areas associated with the crab lot.
+///
+/// The issuing authorization method determines whether
+/// pre-start or active stocking requirements are enforced.
 /// </summary>
 internal sealed record AuthorizedCrabLotStockingStaffContext(
     AppUser Staff,
@@ -499,11 +502,52 @@ internal sealed class CrabLotStockingAuthorizationGuard
     /// authorization. It does not start stocking or
     /// persist changes.
     /// </summary>
-    public async Task<AuthorizedCrabLotStockingStaffContext>
-        RequireAssignedStaffAsync(
+    public Task<AuthorizedCrabLotStockingStaffContext>
+    RequireAssignedStaffAsync(
+        Guid crabLotId,
+        CancellationToken ct = default)
+{
+    return RequireAssignedStaffCoreAsync(
+        crabLotId,
+        requireActiveStocking: false,
+        ct: ct);
+}
+
+/// <summary>
+/// Requires the currently assigned and authorized Staff
+/// member for an active stocking registration operation.
+///
+/// The caller must execute this validation inside the
+/// existing serializable transaction and authorization
+/// coordination boundary.
+///
+/// This method does not register crabs, reserve boxes,
+/// advance concurrency versions, or persist changes.
+/// </summary>
+    public Task<AuthorizedCrabLotStockingStaffContext>
+        RequireActiveAssignedStaffAsync(
             Guid crabLotId,
             CancellationToken ct = default)
     {
+        return RequireAssignedStaffCoreAsync(
+            crabLotId,
+            requireActiveStocking: true,
+            ct: ct);
+    }
+
+    /// <summary>
+    /// Shares persisted Staff and ownership validation
+    /// between pre-start and active stocking operations.
+    ///
+    /// Lifecycle requirements remain explicitly separated.
+    /// </summary>
+    private async Task<AuthorizedCrabLotStockingStaffContext>
+        RequireAssignedStaffCoreAsync(
+            Guid crabLotId,
+            bool requireActiveStocking,
+            CancellationToken ct)
+    {
+
         ct.ThrowIfCancellationRequested();
 
         if (crabLotId == Guid.Empty)
@@ -526,11 +570,12 @@ internal sealed class CrabLotStockingAuthorizationGuard
         }
 
         if (staff.Role != UserRole.FarmStaff)
-        {
-            throw AppException.Forbidden(
-                "Only the assigned Farm Staff " +
-                "may start stocking.");
-        }
+{
+    throw AppException.Forbidden(
+        requireActiveStocking
+            ? "Only the assigned Farm Staff may register crabs."
+            : "Only the assigned Farm Staff may start stocking.");
+}
 
         if (staff.OwningFarmAdministratorId
                 is not Guid ownerId ||
@@ -625,10 +670,15 @@ internal sealed class CrabLotStockingAuthorizationGuard
         // Resolve canonical accepted inspection only
         // after current task authorization is established.
         var eligibility =
-            await _eligibilityGuard
-                .RequirePreStartEligibilityAsync(
-                    lot,
-                    ct);
+    requireActiveStocking
+        ? await _eligibilityGuard
+            .RequireActiveEligibilityAsync(
+                lot,
+                ct)
+        : await _eligibilityGuard
+            .RequirePreStartEligibilityAsync(
+                lot,
+                ct);
 
         ValidateCanonicalAssignment(
             assignment,
@@ -647,14 +697,26 @@ internal sealed class CrabLotStockingAuthorizationGuard
 
         // A pre-start authorization context must not be
         // returned for an assignment that already started.
-        if (assignment.Status !=
-                CrabLotStockingAssignmentStatus.Assigned ||
-            assignment.StartedAt.HasValue)
+        if (requireActiveStocking)
         {
-            throw AppException.Conflict(
-                "This operation requires a stocking " +
-                "assignment that has not started.");
+            EnsureActiveAssignmentState(
+                lot,
+                assignment,
+                eligibility);
         }
+        else
+        {
+            // Preserve the existing STEP 06 authorization boundary.
+            if (assignment.Status !=
+                    CrabLotStockingAssignmentStatus.Assigned ||
+                assignment.StartedAt.HasValue)
+            {
+                throw AppException.Conflict(
+                    "This operation requires a stocking " +
+                    "assignment that has not started.");
+            }
+        }
+
 
         ct.ThrowIfCancellationRequested();
 
@@ -667,5 +729,75 @@ internal sealed class CrabLotStockingAuthorizationGuard
             membership,
             lotAreaIds);
     }
+
+    /// <summary>
+/// Validates the persisted lifecycle information required
+/// for active crab registration.
+///
+/// This validation does not advance concurrency versions
+/// or modify the assignment or crab lot.
+/// </summary>
+private static void EnsureActiveAssignmentState(
+    CrabLot lot,
+    CrabLotStockingAssignment assignment,
+    EligibleCrabLotStockingContext eligibility)
+{
+    ArgumentNullException.ThrowIfNull(lot);
+    ArgumentNullException.ThrowIfNull(assignment);
+    ArgumentNullException.ThrowIfNull(eligibility);
+
+    if (assignment.Status !=
+        CrabLotStockingAssignmentStatus.InProgress)
+    {
+        throw AppException.Conflict(
+            "Registration requires an InProgress " +
+            "stocking assignment.");
+    }
+
+    if (assignment.CreatedAt == default ||
+        assignment.AssignedAt == default ||
+        assignment.CreatedAt.Kind != DateTimeKind.Utc ||
+        assignment.AssignedAt.Kind != DateTimeKind.Utc ||
+        assignment.AssignedAt < assignment.CreatedAt)
+    {
+        throw AppException.Conflict(
+            "The stocking assignment contains invalid " +
+            "assignment timestamps.");
+    }
+
+    if (assignment.StartedAt is not DateTime startedAt ||
+        lot.StockedAt is not DateTime stockedAt ||
+        startedAt == default ||
+        stockedAt == default ||
+        startedAt.Kind != DateTimeKind.Utc ||
+        stockedAt.Kind != DateTimeKind.Utc ||
+        startedAt != stockedAt ||
+        startedAt < assignment.AssignedAt)
+    {
+        throw AppException.Conflict(
+            "The stocking assignment and crab lot contain " +
+            "inconsistent start timestamps.");
+    }
+
+    if (eligibility.AcceptedInspection.Report.ReviewedAt
+            is not DateTime reviewedAt ||
+        assignment.AssignedAt < reviewedAt)
+    {
+        throw AppException.Conflict(
+            "The stocking assignment precedes the " +
+            "canonical inspection acceptance.");
+    }
+
+    if (assignment.UpdatedAt is not DateTime updatedAt ||
+        updatedAt == default ||
+        updatedAt.Kind != DateTimeKind.Utc ||
+        updatedAt < startedAt)
+    {
+        throw AppException.Conflict(
+            "The active stocking assignment contains " +
+            "invalid modification metadata.");
+    }
+}
+
 
 }
