@@ -1,5 +1,6 @@
 using CrabSenseBE.Application;
 using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Farm;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Common;
@@ -399,7 +400,11 @@ public async Task Manager_scope_contains_every_assigned_area()
     public async Task Unassigned_staff_cannot_list_lots_from_other_areas()
     {
         var (uow, current) = UnassignedStaff();
-        var lotId = Guid.NewGuid();
+
+uow.SetupSerializableExecution<
+    ApiResponse<IEnumerable<CrabLotDto>>>();
+
+var lotId = Guid.NewGuid();
         var lots = RepositoryWithAll(new CrabLot { Id = lotId, LotCode = "LOT-OTHER", Name = "Other" });
         var links = RepositoryWithAll(new CrabLotArea
         {
@@ -433,6 +438,9 @@ public async Task Manager_scope_contains_every_assigned_area()
         current.SetupGet(service => service.IsAuthenticated).Returns(true);
         current.SetupGet(service => service.UserId).Returns(userId);
         var uow = new Mock<IUnitOfWork>();
+
+        uow.SetupSerializableExecution<
+    ApiResponse<CrabLotDto>>();
 
 var administrator =
     CreateAdministrator(Guid.NewGuid());
