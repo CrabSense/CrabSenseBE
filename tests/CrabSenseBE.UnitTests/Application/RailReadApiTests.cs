@@ -370,7 +370,8 @@ public partial class RailReadApiTests
                 .CanAccessAsync(asset, CancellationToken.None);
 
         (await Sees(a.ManagerId, picture)).Should().BeTrue();
-        (await Sees(a.FarmAdminId, picture)).Should().BeFalse();
+        // 2026-12-03 17:45 (+07): quản trị viên trại (chủ khu) xem được ảnh khung ray trong khu của mình.
+        (await Sees(a.FarmAdminId, picture)).Should().BeTrue();
         (await Sees(a.FarmAdminId, ordinary)).Should().BeTrue();
         (await Sees(a.AdminId, picture)).Should().BeFalse();
         (await Sees(a.StaffId, picture)).Should().BeFalse();

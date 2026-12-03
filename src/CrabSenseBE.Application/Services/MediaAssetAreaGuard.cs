@@ -38,17 +38,18 @@ internal sealed class MediaAssetAreaGuard
     }
 
     // 2026-12-01 10:03 (+07): ảnh chụp từ khung ray: quản lý trại xem trong khu của mình; nhân viên chỉ xem hộp đang được
-    // giao kiểm tra (việc chưa xong, chưa hủy; quá hạn vẫn còn là đang giao); quản trị viên trại không xem.
+    // giao kiểm tra (việc chưa xong, chưa hủy; quá hạn vẫn còn là đang giao); quản trị viên trại xem trong khu của mình (đổi ngày 2026-12-03).
     private async Task EnsureRailPictureAsync(MediaAsset asset, CancellationToken ct)
     {
         var actor = await _scope.CurrentUserAsync(ct);
-        if (actor is null || actor.Role == UserRole.FarmManager) return;
+        // 2026-12-03 17:45 (+07): quản trị viên trại (chủ khu, đã qua kiểm tra khu ở EnsureAsync) cũng xem được ảnh khung ray.
+        if (actor is null || actor.Role is UserRole.FarmManager or UserRole.FarmAdministrator) return;
         if (actor.Role == UserRole.FarmStaff && asset.BoxId is Guid boxId
             && await _uow.BoxInspectionAssignments.AnyAsync(
                 x => x.BoxId == boxId && x.AssignedToUserId == actor.Id
                     && x.Status == BoxInspectionStatus.Assigned, ct))
             return;
-        throw AppException.Forbidden("Ảnh khung ray chỉ quản lý trại và nhân viên được giao kiểm tra hộp đó xem được.");
+        throw AppException.Forbidden("Ảnh khung ray chỉ quản trị viên trại, quản lý trại và nhân viên được giao kiểm tra hộp đó xem được.");
     }
 
     public async Task<bool> CanAccessAsync(MediaAsset asset, CancellationToken ct)

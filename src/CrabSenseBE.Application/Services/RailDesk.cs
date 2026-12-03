@@ -1693,7 +1693,25 @@ public sealed class RailDesk
         }
         var visited = cluster == null ? null : Visited(runs, cluster, rail.LastHomedAt);
         var decision = rig.StartNext(now, cluster != null && !rig.SchedulePaused, visited);
+        // 2026-12-03 17:50 (+07): hết hộp để chụp và việc gần nhất là một lượt chụp theo lịch đã xong: đưa camera về (0, 0).
+        // Việc gần nhất chuyển thành "goto" nên không lặp lại; kéo tay hay chụp theo yêu cầu thì không bị kéo về.
+        if (!decision.Ok && decision.Code == "BR-90" && FinishedScheduledLast(runs))
+        {
+            var home = rig.StartReturnToOrigin();
+            if (home.Ok)
+            {
+                rail.TargetXmm = 0;
+                rail.TargetZmm = 0;
+                return (home, true);
+            }
+        }
         return (decision, dirty || decision.Ok);
+    }
+
+    private static bool FinishedScheduledLast(List<RailCaptureRun> runs)
+    {
+        var last = runs.OrderByDescending(x => x.StartedAt).FirstOrDefault();
+        return last is { Kind: "scheduled", FinishedAt: not null, Phase: "done" or "gap" };
     }
 
     private bool ExpireStale(
