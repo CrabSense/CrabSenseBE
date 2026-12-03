@@ -7,10 +7,11 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Application.Services;
 
+// 2026-12-03 19:30 (+07): thêm nhãn thứ 3 "none" (không thấy cua); chỉ còn 3 lớp: none / normal / molt.
 // 2026-12-03 18:45 (+07): lưu ảnh huấn luyện (bình thường / lột) lên Drive, thư mục 11_DuLieuHuanLuyen.
 // Ảnh không gắn hộp hay cua nên không ai mở được qua /api/media; xem trực tiếp trong Drive.
 public sealed record TrainingImageDto(Guid Id, string Label, string FileName, long SizeBytes, DateTime CreatedAt = default, string? Note = null);
-public sealed record TrainingSummaryDto(int Normal, int Molt);
+public sealed record TrainingSummaryDto(int Normal, int Molt, int None = 0);
 
 public sealed class TrainingImageService(
     IUnitOfWork uow, IMediaStorageService storage, ICurrentUserService currentUser)
@@ -22,6 +23,7 @@ public sealed class TrainingImageService(
     {
         "normal" => "normal",
         "molt" => "molt",
+        "none" => "none",
         _ => null
     };
 
@@ -39,7 +41,7 @@ public sealed class TrainingImageService(
         string? labelText, string? note, Stream data, CancellationToken ct = default)
     {
         var label = NormalizeLabel(labelText)
-            ?? throw AppException.BadRequest("Nhãn phải là normal hoặc molt.");
+            ?? throw AppException.BadRequest("Nhãn phải là normal, molt hoặc none.");
         using var buffer = new MemoryStream();
         await data.CopyToAsync(buffer, ct);
         var bytes = buffer.ToArray();
@@ -50,7 +52,7 @@ public sealed class TrainingImageService(
 
         var tail = CleanNote(note);
         var stamp = DateTime.UtcNow.AddHours(7).ToString("yyyyMMdd-HHmmss-fff");
-        var name = (label == "molt" ? "lot_" : "binh_thuong_") + stamp + "_" + Guid.NewGuid().ToString("N")[..4]
+        var name = FilePrefix(label) + stamp + "_" + Guid.NewGuid().ToString("N")[..4]
             + (tail.Length > 0 ? "_" + tail : "") + ".jpg";
         buffer.Position = 0;
         // Thư mục công khai, file nhỏ qua Apps Script: cùng đường với ảnh khung ray (VPS chưa có Shared Drive).
@@ -87,11 +89,28 @@ public sealed class TrainingImageService(
             x => x.Notes != null && x.Notes.StartsWith(NotesPrefix + "normal"), ct);
         var molt = await uow.MediaAssets.CountAsync(
             x => x.Notes != null && x.Notes.StartsWith(NotesPrefix + "molt"), ct);
-        return new TrainingSummaryDto(normal, molt);
+        var none = await uow.MediaAssets.CountAsync(
+            x => x.Notes != null && x.Notes.StartsWith(NotesPrefix + "none"), ct);
+        return new TrainingSummaryDto(normal, molt, none);
     }
 
     private static string LabelOf(MediaAsset asset) =>
-        asset.Notes!.StartsWith(NotesPrefix + "molt", StringComparison.Ordinal) ? "molt" : "normal";
+        asset.Notes!.StartsWith(NotesPrefix + "molt", StringComparison.Ordinal) ? "molt"
+        : asset.Notes.StartsWith(NotesPrefix + "none", StringComparison.Ordinal) ? "none" : "normal";
+
+    public static string FilePrefix(string label) => label switch
+    {
+        "molt" => "lot_",
+        "none" => "khong_cua_",
+        _ => "binh_thuong_"
+    };
+
+    private static string StripPrefix(string fileName)
+    {
+        foreach (var prefix in new[] { "lot_", "binh_thuong_", "khong_cua_" })
+            if (fileName.StartsWith(prefix, StringComparison.Ordinal)) return fileName[prefix.Length..];
+        return fileName;
+    }
 
     private static string? NoteOf(MediaAsset asset)
     {
@@ -115,7 +134,7 @@ public sealed class TrainingImageService(
         string? labelText, int skip = 0, int take = 60, CancellationToken ct = default)
     {
         var label = string.IsNullOrWhiteSpace(labelText) ? null
-            : NormalizeLabel(labelText) ?? throw AppException.BadRequest("Nhãn phải là normal hoặc molt.");
+            : NormalizeLabel(labelText) ?? throw AppException.BadRequest("Nhãn phải là normal, molt hoặc none.");
         var prefix = NotesPrefix + (label ?? "");
         var rows = await uow.MediaAssets.Query().AsNoTracking()
             .Where(x => x.Notes != null && x.Notes.StartsWith(prefix))
@@ -133,7 +152,7 @@ public sealed class TrainingImageService(
     public async Task<TrainingImageDto> RelabelAsync(Guid id, string? labelText, CancellationToken ct = default)
     {
         var label = NormalizeLabel(labelText)
-            ?? throw AppException.BadRequest("Nhãn phải là normal hoặc molt.");
+            ?? throw AppException.BadRequest("Nhãn phải là normal, molt hoặc none.");
         var asset = await FindAsync(id, ct);
         if (LabelOf(asset) == label)
             return Map(asset);
@@ -142,8 +161,7 @@ public sealed class TrainingImageService(
         await source.CopyToAsync(buffer, ct);
         buffer.Position = 0;
         var tail = NoteOf(asset);
-        var name = (label == "molt" ? "lot_" : "binh_thuong_")
-            + (asset.FileName.Contains('_') ? string.Join('_', asset.FileName.Split('_').Skip(asset.FileName.StartsWith("binh_thuong_") ? 2 : 1)) : asset.FileName);
+        var name = FilePrefix(label) + StripPrefix(asset.FileName);
         var stored = await storage.UploadAsync(
             buffer, name, "image/jpeg", MediaStorageLayout.TrainingImages(label), ct, publicRead: true);
         var oldKey = asset.StorageKey;
