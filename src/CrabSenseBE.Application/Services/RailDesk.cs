@@ -969,11 +969,12 @@ public sealed class RailDesk
         var boxIds = rows.Where(x => x.BoxId != null).Select(x => x.BoxId!.Value).Distinct().ToList();
         var codes = (await _uow.Boxes.FindAsync(x => boxIds.Contains(x.Id), ct))
             .ToDictionary(x => x.Id, x => x.Code);
-        // 2026-11-30 23:39 (+07): quản trị viên trại xem kết quả lệnh để thiết lập, không xem ảnh hộp.
-        var pictures = (await _areas.CurrentUserAsync(ct))?.Role != UserRole.FarmAdministrator;
+        // 2026-12-03 18:05 (+07): quản trị viên trại nay xem được ảnh khung ray (MediaAssetAreaGuard), nên danh sách
+        // lượt chụp trả mã ảnh cho mọi người xem được khung. Trước đây ẩn mã ảnh nên giao diện báo "Chưa có ảnh"
+        // dù ảnh đã lên Drive. Quyền mở ảnh vẫn kiểm riêng ở /api/media/{id}/content.
         return rows.Select(x => new RailRunView(
                 x.Id, x.BoxId, x.Kind, x.Phase, x.Attempts, x.Gap, x.StartedAt, x.FinishedAt,
-                pictures ? x.MediaAssetId : null,
+                x.MediaAssetId,
                 x.BoxId is Guid id ? codes.GetValueOrDefault(id) : null, x.Reason))
             .ToList();
     }
