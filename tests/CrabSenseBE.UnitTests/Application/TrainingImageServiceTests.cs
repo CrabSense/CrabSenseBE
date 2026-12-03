@@ -118,6 +118,20 @@ public class TrainingImageServiceTests
         _stored.Should().HaveCount(2);
     }
 
+    // 2026-12-03 19:25 (+07): Drive từ chối xóa (403) thì ảnh vẫn biến khỏi danh sách.
+    [Fact]
+    public async Task Delete_still_removes_the_record_when_drive_refuses()
+    {
+        var service = Create();
+        var made = await service.UploadAsync("molt", null, Jpeg());
+        _storage.Setup(x => x.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(AppException.Forbidden("Drive 403"));
+
+        await service.DeleteAsync(made.Id);
+
+        (await _db.MediaAssets.CountAsync()).Should().Be(0);
+    }
+
     [Fact]
     public async Task Delete_removes_only_training_pictures()
     {
