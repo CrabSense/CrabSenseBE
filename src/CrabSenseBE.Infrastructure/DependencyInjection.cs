@@ -32,6 +32,8 @@ public static class DependencyInjection
 
         // JWT
         services.AddScoped<IJwtService, JwtService>();
+        // 2026-12-04 13:54 (+07): cấu hình dịch vụ AI cua lột lưu từ FE.
+        services.AddScoped<IMoltingServiceSettingsStore, MoltingServiceSettingsStore>();
 
         // Storage (MinIO) — HDF5 edge
         services.AddSingleton<IStorageService, MinioStorageService>();

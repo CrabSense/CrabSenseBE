@@ -7,10 +7,14 @@ using CrabSenseBE.Application.Interfaces;
 
 namespace CrabSenseBE.Api.Services;
 
+// 2026-12-04 13:55 (+07): ưu tiên cấu hình lưu trong DB (trang FE); nếu chưa có thì dùng biến môi trường CrabMoltingDetection__*.
 public sealed class CrabMoltingDetectionClient(
     HttpClient httpClient,
-    IConfiguration configuration) : ICrabMoltingDetectionClient
+    IConfiguration configuration,
+    IMoltingServiceSettingsStore? settings = null) : ICrabMoltingDetectionClient
 {
+    private sealed record Resolved(string? BaseUrl, string? ApiKey, string Source);
+
     private sealed record BoxResponse(string ClassName, decimal Confidence, double[] Xyxy);
 
     // 2026-12-04 13:40 (+07): các trường hybrid là tùy chọn để vẫn đọc được bản classifier cũ.
@@ -31,9 +35,10 @@ public sealed class CrabMoltingDetectionClient(
         string contentType,
         CancellationToken ct = default)
     {
-        var serviceUri = GetServiceUri();
-        var apiKey = configuration["CrabMoltingDetection:ApiKey"];
-        if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length < 32)
+        var resolved = await ResolveAsync(ct);
+        var serviceUri = GetServiceUri(resolved.BaseUrl);
+        var apiKey = resolved.ApiKey;
+        if (!MoltingServiceEndpoint.IsValidApiKey(apiKey))
             throw new AppException("Dịch vụ nhận diện cua lột chưa được cấu hình.", 503);
 
         using var request = new HttpRequestMessage(
@@ -112,9 +117,10 @@ public sealed class CrabMoltingDetectionClient(
 
     public async Task<byte[]> GetAnnotationAsync(string annotatedImageUrl, CancellationToken ct = default)
     {
-        var serviceUri = GetServiceUri();
-        var apiKey = configuration["CrabMoltingDetection:ApiKey"];
-        if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length < 32)
+        var resolved = await ResolveAsync(ct);
+        var serviceUri = GetServiceUri(resolved.BaseUrl);
+        var apiKey = resolved.ApiKey;
+        if (!MoltingServiceEndpoint.IsValidApiKey(apiKey))
             throw new AppException("Dịch vụ nhận diện cua lột chưa được cấu hình.", 503);
         if (!Uri.TryCreate(serviceUri, annotatedImageUrl, out var imageUri) ||
             imageUri.Scheme != serviceUri.Scheme ||
@@ -174,17 +180,18 @@ public sealed class CrabMoltingDetectionClient(
     // 2026-12-04 13:50 (+07): kiểm tra cấu hình + /health/ready (không cần khóa); trả mô tả tiếng Việt chỉ ra chỗ nghẽn.
     public async Task<CrabMoltingServiceStatus> CheckAsync(CancellationToken ct = default)
     {
+        var resolved = await ResolveAsync(ct);
         Uri serviceUri;
-        try { serviceUri = GetServiceUri(); }
+        try { serviceUri = GetServiceUri(resolved.BaseUrl); }
         catch (AppException)
         {
             return new(false, false, false, null,
-                "Chưa cấu hình CrabMoltingDetection__BaseUrl trên máy chủ BE (cần https://, hoặc http://127.0.0.1 khi chạy local).");
+                "Chưa có địa chỉ dịch vụ AI hợp lệ: nhập ở trang Thiết lập AI cua lột (cần https://, hoặc http://127.0.0.1 khi chạy local).",
+                resolved.Source);
         }
         var endpoint = serviceUri.GetLeftPart(UriPartial.Authority);
-        var apiKey = configuration["CrabMoltingDetection:ApiKey"];
-        if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length < 32)
-            return new(false, false, false, endpoint, "Chưa cấu hình CrabMoltingDetection__ApiKey (tối thiểu 32 ký tự) trên máy chủ BE.");
+        if (!MoltingServiceEndpoint.IsValidApiKey(resolved.ApiKey))
+            return new(false, false, false, endpoint, "Chưa có khóa API hợp lệ (32–128 ký tự): nhập ở trang Thiết lập AI cua lột.", resolved.Source);
 
         try
         {
@@ -193,33 +200,39 @@ public sealed class CrabMoltingDetectionClient(
             timeout.CancelAfter(TimeSpan.FromSeconds(8));
             using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
-                return new(true, true, false, endpoint, $"Dịch vụ AI trả HTTP {(int)response.StatusCode} ở /health/ready.");
+                return new(true, true, false, endpoint, $"Dịch vụ AI trả HTTP {(int)response.StatusCode} ở /health/ready.", resolved.Source);
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
             var ready = json.RootElement.ValueKind == JsonValueKind.Object
                 && json.RootElement.TryGetProperty("ready", out var flag) && flag.ValueKind == JsonValueKind.True;
             return ready
-                ? new(true, true, true, endpoint, "Dịch vụ AI sẵn sàng.")
-                : new(true, true, false, endpoint, "Dịch vụ AI chạy nhưng chưa sẵn sàng: thiếu model, sai SHA-256 hoặc khóa API ngắn hơn 32 ký tự.");
+                ? new(true, true, true, endpoint, "Dịch vụ AI sẵn sàng.", resolved.Source)
+                : new(true, true, false, endpoint, "Dịch vụ AI chạy nhưng chưa sẵn sàng: thiếu model, sai SHA-256 hoặc khóa API ngắn hơn 32 ký tự.", resolved.Source);
         }
         catch (JsonException)
         {
-            return new(true, true, false, endpoint, "Địa chỉ trả về nội dung không phải dịch vụ AI cua lột.");
+            return new(true, true, false, endpoint, "Địa chỉ trả về nội dung không phải dịch vụ AI cua lột.", resolved.Source);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException && !ct.IsCancellationRequested)
         {
-            return new(true, false, false, endpoint, "BE không kết nối được tới dịch vụ AI. Kiểm tra dịch vụ đang chạy và địa chỉ (tunnel) truy cập được từ máy chủ BE.");
+            return new(true, false, false, endpoint, "BE không kết nối được tới dịch vụ AI. Kiểm tra dịch vụ đang chạy và địa chỉ (tunnel) truy cập được từ máy chủ BE.", resolved.Source);
         }
     }
 
-    private Uri GetServiceUri()
+    // 2026-12-04 13:55 (+07): đọc cấu hình đã lưu trong DB trước, rồi đến biến môi trường.
+    private async Task<Resolved> ResolveAsync(CancellationToken ct)
     {
-        var configuredUri = configuration["CrabMoltingDetection:BaseUrl"];
-        if (string.IsNullOrWhiteSpace(configuredUri) ||
-            !Uri.TryCreate(configuredUri, UriKind.Absolute, out var uri) ||
-            !string.IsNullOrEmpty(uri.UserInfo) ||
-            !string.IsNullOrEmpty(uri.Query) ||
-            !string.IsNullOrEmpty(uri.Fragment) ||
-            (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)))
+        var stored = settings is null ? null : await settings.GetAsync(ct);
+        if (stored is not null)
+            return new Resolved(stored.BaseUrl, stored.ApiKey, "database");
+        var baseUrl = configuration["CrabMoltingDetection:BaseUrl"];
+        var apiKey = configuration["CrabMoltingDetection:ApiKey"];
+        var source = string.IsNullOrWhiteSpace(baseUrl) && string.IsNullOrWhiteSpace(apiKey) ? "none" : "config";
+        return new Resolved(baseUrl, apiKey, source);
+    }
+
+    private static Uri GetServiceUri(string? configuredUri)
+    {
+        if (!MoltingServiceEndpoint.TryParseBaseUrl(configuredUri, out var uri))
             throw new AppException("Base URL của dịch vụ nhận diện cua lột chưa được cấu hình hợp lệ.", 503);
 
         return new Uri(uri.AbsoluteUri.TrimEnd('/') + "/", UriKind.Absolute);

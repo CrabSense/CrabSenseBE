@@ -15,7 +15,8 @@ public sealed record CrabMoltingDetectionResult(
     IReadOnlyList<CrabMoltingBox>? Detections = null);
 
 // 2026-12-04 13:50 (+07): kết quả kiểm tra kết nối dịch vụ AI cua lột cho trang thiết lập của quản trị hệ thống.
-public sealed record CrabMoltingServiceStatus(bool Configured, bool Reachable, bool Ready, string? Endpoint, string Message);
+// 2026-12-04 13:52 (+07): thêm Source ("database" | "config" | "none") để FE biết cấu hình đang lấy từ đâu.
+public sealed record CrabMoltingServiceStatus(bool Configured, bool Reachable, bool Ready, string? Endpoint, string Message, string Source = "none");
 
 public interface ICrabMoltingDetectionClient
 {
