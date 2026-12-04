@@ -685,3 +685,164 @@ and crab lot closure must be preserved.
 | Shared database deployment                | Not performed |
 | Remote CI execution                       | Pending       |
 | Feature commit and publication            | Pending       |
+
+## CI Compatibility Hotfix - PostgreSQL Constraint Catalog
+
+### Background
+
+The initial STEP 08 implementation passed local PostgreSQL 17.10 migration verification.
+
+The pull request database job subsequently failed during the clean migration scenario with:
+
+    P0001: WF08: Unexpected stocking summary constraint inventory.
+
+PostgreSQL 18 represents table-level NOT NULL constraints in pg_constraint, unlike PostgreSQL 17.
+
+This catalog difference is the leading explanation for the observed CI failure. The actual CI server version remains subject to confirmation.
+
+### Migration Correction
+
+Migration identity:
+
+    20261204073604_ReconcileCrabLotStockingSummarySchema
+
+The final constraint inventory query now excludes NOT NULL catalog records:
+
+    SELECT count(*)
+    FROM pg_constraint c
+    WHERE c.conrelid = summary_table
+    AND c.contype <> 'n'
+
+The expected non-NOT-NULL constraint count remains 15.
+
+The migration continues to validate:
+
+- One canonical primary key.
+- Seven canonical foreign keys.
+- Seven canonical check constraints.
+- Eight canonical indexes.
+- Exact column types and nullability.
+- Expected index definitions.
+- Transactional reconciliation integrity.
+
+Column nullability remains independently validated through pg_attribute.attnotnull.
+
+No business rules, entity definitions, API contracts, EF model snapshot, or migration designer changes were required.
+
+The existing migration identity is preserved.
+
+This correction assumes that the migration has not been deployed to a shared or production database.
+
+### Reviewed Deployment Fingerprint
+
+The corrected generated SQL was compared against the previously reviewed deployment SQL.
+
+Only five added lines were permitted:
+
+- Three explanatory comment lines.
+- One blank line.
+- One constraint type filtering predicate.
+
+All remaining SQL body content and the surrounding migration wrapper were verified as identical.
+
+Previous normalized SQL body SHA-256:
+
+    d3f54d762dbf9ba86af07d65e932444fb3cd4a149b6311ea27ae4e821cb53711
+
+Corrected normalized SQL body SHA-256:
+
+    e5a808db7f5cde2d207dee7a900befc9c211eb181fd4816b2e44d4ac2dffdd12
+
+Corrected deployment SQL artifact SHA-256:
+
+    8DC69BF60956216814F21BE16281849CC200593A27DB96E939C85F3357C0F6E9
+
+The deployment guard accepts only the corrected reviewed fingerprint for this migration identity.
+
+The previous fingerprint is no longer accepted.
+
+All existing guard logic and migration-specific exceptions were preserved.
+
+### Deployment Guard Verification
+
+| Verification | Result |
+| --- | --- |
+| Existing Python regression | 10/10 PASS |
+| Focused offline scenarios | 6/6 PASS |
+| Corrected reviewed SQL | Accepted |
+| Corrected SQL with CRLF | Accepted |
+| Previous migration SQL | Rejected |
+| Modified compatibility predicate | Rejected |
+| Additional destructive SQL | Rejected |
+| Incorrect migration identity | Rejected |
+
+Negative SQL scenarios were evaluated as strings by the deployment checker and were not executed against a database.
+
+### Isolated PostgreSQL Verification
+
+Dedicated database: crabsense_wf08_ci_fix.
+
+Environment:
+
+- PostgreSQL server: 17.10.
+- Host: 127.0.0.1.
+- Port: 55432.
+- User: crabsense_test.
+- Isolated cluster: CrabSense-WF06-PG.
+
+The database was created from template0 and migrated to the 124-migration baseline before applying the corrected WF08 migration.
+
+The previously verified fresh database was used as the canonical schema reference.
+
+| Verification | Result |
+| --- | --- |
+| Release build | PASS |
+| Baseline migration identities | 124/124 MATCH |
+| Final migration identities | 125/125 MATCH |
+| Corrected WF08 migration | PASS |
+| Canonical summary columns | 24/24 |
+| Primary keys | 1/1 |
+| Foreign keys | 7/7 |
+| Check constraints | 7/7 |
+| Non-NOT-NULL constraints | 15/15 |
+| Indexes | 8/8 |
+| Canonical schema definitions | 47/47 MATCH |
+| Registration provenance definitions | 6/6 MATCH |
+| Temporary reference object residue | 0 |
+| Existing database inventory | Preserved |
+| Reference migration history | Preserved |
+| Reference schema definitions | Preserved |
+
+The dedicated hotfix database is retained as verification evidence.
+
+No shared Supabase migration was executed.
+
+### CI Diagnostics
+
+The existing PostgreSQL migration test runner now reports:
+
+- POSTGRESQL_SERVER_VERSION.
+- POSTGRESQL_SERVER_VERSION_NUM.
+- POSTGRESQL_BIN_DIRECTORY.
+
+These diagnostics identify the actual PostgreSQL server selected by the CI environment.
+
+No mandatory CI verification was removed or bypassed.
+
+### Verification Limits
+
+The corrected migration passed targeted execution on PostgreSQL 17.10.
+
+PostgreSQL 18 execution remains unverified until the corresponding remote CI job or an isolated PostgreSQL 18 environment successfully executes the migration.
+
+The local schema comparison covers the canonical stocking summary table and six registration provenance columns rather than the complete database catalog.
+
+Existing database inventory and reference schema protection do not constitute full historical business data comparison.
+
+The five existing WF08 critical PostgreSQL integration tests were not reexecuted locally for this catalog-only hotfix. Their execution remains mandatory in the CI runner.
+
+No new permanent tests were introduced.
+
+Previously recorded STEP 08 business rules, security boundaries, migration restrictions, and implementation limitations remain applicable.
+
+Remote CI success and production deployment authorization must be confirmed before merging into main.

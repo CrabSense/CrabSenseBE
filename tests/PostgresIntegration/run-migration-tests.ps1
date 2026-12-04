@@ -91,6 +91,16 @@ try {
         throw "PostgreSQL test server failed to start; see server.log above."
     }
     $started = $true
+
+    Write-Host "===== ISOLATED POSTGRESQL VERSION ====="
+
+    $serverVersion = Invoke-Psql "postgres" "SHOW server_version;"
+    $serverVersionNumber = Invoke-Psql "postgres" "SHOW server_version_num;"
+
+    Write-Host "POSTGRESQL_SERVER_VERSION=$serverVersion"
+    Write-Host "POSTGRESQL_SERVER_VERSION_NUM=$serverVersionNumber"
+    Write-Host "POSTGRESQL_BIN_DIRECTORY=$PostgresBin"
+
     & $psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $Port -U postgres -d postgres -c "SELECT 1"
     if ($LASTEXITCODE -ne 0) { throw "PostgreSQL TCP readiness check failed." }
     $env:ASPNETCORE_ENVIRONMENT = "Production"

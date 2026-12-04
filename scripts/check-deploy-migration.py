@@ -52,8 +52,8 @@ DESTRUCTIVE = re.compile(
 # Never derive the expected fingerprint from the current migration.
 WF08_MIGRATION = "20261204073604_ReconcileCrabLotStockingSummarySchema"
 WF08_BODY_SHA256 = (
-    "d3f54d762dbf9ba86af07d65e932444fb3"
-    "cd4a149b6311ea27ae4e821cb53711"
+    "e5a808db7f5cde2d207dee7a900befc9c"
+    "211eb181fd4816b2e44d4ac2dffdd12"
 )
 WF08_BODY_PATTERN = re.compile(
     r"\bDO\s+\$wf08\$(?P<body>.*?)\$wf08\$\s*;",

@@ -1162,10 +1162,15 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     -- 13. Reject unexpected constraints or indexes.
                     --------------------------------------------------
 
+                    -- PostgreSQL 18 stores table NOT NULL constraints
+                    -- in pg_constraint. Column nullability is validated
+                    -- separately through pg_attribute.attnotnull.
+
                     IF (
                         SELECT count(*)
                         FROM pg_constraint c
                         WHERE c.conrelid = summary_table
+                        AND c.contype <> 'n'
                     ) <> 15 THEN
                         RAISE EXCEPTION
                             'WF08: Unexpected stocking summary constraint inventory.';
