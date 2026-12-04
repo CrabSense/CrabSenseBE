@@ -246,4 +246,21 @@ public class FrozenStorageController : ControllerBase
             $"frozen-lot-{id:N}-barcode.png");
     }
 
+    /// <summary>Staff tra cứu lô cấp đông sau khi quét barcode FL-...</summary>
+    [HttpGet("barcode/{barcodeValue}")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> GetLotByBarcode(
+        string barcodeValue,
+        CancellationToken ct)
+        => Ok(await _service.GetLotByBarcodeAsync(barcodeValue, ct));
+
+    /// <summary>Tra cứu nguồn gốc công khai của cua đông bằng barcode FC-...</summary>
+    [HttpGet("~/api/public/frozen-crabs/barcode/{barcodeValue}")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetPublicCrabTraceability(
+        string barcodeValue,
+        CancellationToken ct)
+        => Ok(await _service.GetPublicCrabTraceabilityByBarcodeAsync(
+            barcodeValue, ct));
+
 }

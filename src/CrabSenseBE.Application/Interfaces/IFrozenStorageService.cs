@@ -99,4 +99,12 @@ public interface IFrozenStorageService
     Task<byte[]> GetFrozenLotBarcodePngAsync(
     Guid lotId,
     CancellationToken ct = default);
+    Task<ApiResponse<FrozenLotDto>> GetLotByBarcodeAsync(
+    string barcodeValue,
+    CancellationToken ct = default);
+
+    Task<ApiResponse<PublicFrozenCrabTraceabilityDto>>
+        GetPublicCrabTraceabilityByBarcodeAsync(
+            string barcodeValue,
+            CancellationToken ct = default);
 }

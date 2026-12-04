@@ -245,3 +245,14 @@ public record ConfirmHarvestVoucherInboundRequest(
     Guid HarvestVoucherId,
     Guid FrozenLotId,
     string? Notes = null);
+
+    // Dữ liệu dành cho khách hàng truy xuất nguồn gốc; không chứa Id nội bộ hay trạng thái kho.
+public record PublicFrozenCrabTraceabilityDto(
+    string CrabCode,
+    string FrozenLotCode,
+    string SourceCrabLotCode,
+    string? HarvestVoucherCode,
+    DateTime HarvestDate,
+    DateTime FrozenDate,
+    decimal WeightGram,
+    string Grade);

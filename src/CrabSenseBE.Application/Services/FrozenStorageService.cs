@@ -1470,6 +1470,60 @@ ConfirmHarvestVoucherInboundAsync(
         return png.ToArray();
     }
 
+    public async Task<ApiResponse<FrozenLotDto>> GetLotByBarcodeAsync(
+    string barcodeValue,
+    CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(barcodeValue))
+            throw AppException.BadRequest("Lot barcode is required.");
+
+        var barcode = barcodeValue.Trim().ToUpperInvariant();
+        if (!barcode.StartsWith("FL-", StringComparison.Ordinal))
+            throw AppException.BadRequest("Barcode không phải mã lô cấp đông.");
+
+        // Barcode FL-... chứa LotCode; truy vấn này chỉ phục vụ Staff đã đăng nhập.
+        var lotCode = barcode["FL-".Length..];
+        var lot = await _uow.FrozenLots.FirstOrDefaultAsync(
+            x => x.LotCode == lotCode,
+            ct) ?? throw AppException.NotFound("Frozen lot");
+
+        await EnsureLotAreaAsync(lot, ct);
+        return ApiResponse<FrozenLotDto>.Ok(MapToDto(lot));
+    }
+
+    public async Task<ApiResponse<PublicFrozenCrabTraceabilityDto>>
+    GetPublicCrabTraceabilityByBarcodeAsync(
+        string barcodeValue,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(barcodeValue))
+            throw AppException.BadRequest("Crab barcode is required.");
+
+        var barcode = barcodeValue.Trim().ToUpperInvariant();
+
+        var item = await _uow.FrozenCrabItems.FirstOrDefaultAsync(
+            x => x.BarcodeValue == barcode,
+            ct) ?? throw AppException.NotFound("Frozen crab item");
+        var crab = await _uow.Crabs.GetByIdAsync(item.CrabId, ct)
+        ?? throw AppException.NotFound("Crab");
+
+        var sourceLot = await _uow.CrabLots.GetByIdAsync(crab.CrabLotId, ct)
+            ?? throw AppException.NotFound("CrabLot");
+
+        // Chỉ trả snapshot nguồn gốc cần cho khách; không trả ID nội bộ,
+        // tồn kho, trạng thái dispatch hay dữ liệu giao dịch.
+        return ApiResponse<PublicFrozenCrabTraceabilityDto>.Ok(
+            new PublicFrozenCrabTraceabilityDto(
+                item.CrabCode,
+                item.LotCode,
+                sourceLot.LotCode,  // mã lô cua nhập ban đầu, lấy qua Crab.CrabLotId
+                item.HarvestVoucherCode,
+                item.HarvestDate,
+                item.FrozenDate,
+                item.WeightGram,
+                item.Grade));
+    }
+
     // Chuyển entity sản phẩm cua cấp đông sang DTO trả về cho API.
     private static FrozenCrabItemDto MapToFrozenCrabItemDto(FrozenCrabItem item)
     {
