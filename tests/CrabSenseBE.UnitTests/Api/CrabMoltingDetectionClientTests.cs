@@ -50,6 +50,14 @@ public sealed class CrabMoltingDetectionClientTests
                 predictedLabel = "molt",
                 confidence = 0.93m,
                 modelVersion = "crab-molt-v1",
+                objectCount = 2,
+                classifierMoltProbability = 0.98m,
+                fusedMoltProbability = 0.87m,
+                detections = new[]
+                {
+                    new { className = "object", confidence = 0.9m, xyxy = new[] { 4d, 5d, 40d, 50d } },
+                    new { className = "object", confidence = 0.8m, xyxy = new[] { 42d, 5d, 60d, 30d } }
+                },
                 annotatedImageUrl = "/api/v1/annotations/00000000-0000-0000-0000-000000000000?expires=123&token=sig"
             });
         }));
@@ -63,6 +71,10 @@ public sealed class CrabMoltingDetectionClientTests
         Assert.Equal("molt", result.Label);
         Assert.Equal(0.93m, result.Confidence);
         Assert.Equal("crab-molt-v1", result.ModelVersion);
+        Assert.Equal(2, result.ObjectCount);
+        Assert.Equal(0.98m, result.ClassifierMoltProbability);
+        Assert.Equal(0.87m, result.FusedMoltProbability);
+        Assert.Equal(2, result.Detections.Count);
         Assert.Equal(
             "https://crab-ai.internal/api/v1/annotations/00000000-0000-0000-0000-000000000000?expires=123&token=sig",
             result.AnnotatedImageUrl);
@@ -77,6 +89,13 @@ public sealed class CrabMoltingDetectionClientTests
             predictedLabel = "normal",
             confidence = 0.91m,
             modelVersion = "crab-molt-v1",
+            objectCount = 1,
+            classifierMoltProbability = 0.05m,
+            fusedMoltProbability = 0.15m,
+            detections = new[]
+            {
+                new { className = "object", confidence = 0.9m, xyxy = new[] { 4d, 5d, 40d, 50d } }
+            },
             annotatedImageUrl = "https://unexpected.example/api/v1/annotations/image"
         }))));
         var client = new CrabMoltingDetectionClient(http, Configuration());

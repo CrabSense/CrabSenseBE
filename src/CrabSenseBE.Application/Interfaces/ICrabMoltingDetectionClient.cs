@@ -5,7 +5,16 @@ public sealed record CrabMoltingDetectionResult(
     string PredictedLabel,
     decimal Confidence,
     string ModelVersion,
-    string AnnotatedImageUrl);
+    string AnnotatedImageUrl,
+    int ObjectCount,
+    decimal? ClassifierMoltProbability,
+    decimal? FusedMoltProbability,
+    IReadOnlyList<CrabMoltingObjectDetection> Detections);
+
+public sealed record CrabMoltingObjectDetection(
+    string ClassName,
+    decimal Confidence,
+    double[] Xyxy);
 
 public interface ICrabMoltingDetectionClient
 {

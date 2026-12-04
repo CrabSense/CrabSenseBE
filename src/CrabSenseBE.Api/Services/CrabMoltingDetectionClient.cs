@@ -16,7 +16,11 @@ public sealed class CrabMoltingDetectionClient(
         string PredictedLabel,
         decimal Confidence,
         string ModelVersion,
-        string AnnotatedImageUrl);
+        string AnnotatedImageUrl,
+        int ObjectCount,
+        decimal? ClassifierMoltProbability,
+        decimal? FusedMoltProbability,
+        IReadOnlyList<CrabMoltingObjectDetection>? Detections);
 
     public async Task<CrabMoltingDetectionResult> DetectAsync(
         Stream image,
@@ -77,6 +81,21 @@ public sealed class CrabMoltingDetectionClient(
                 result.Confidence is < 0 or > 1 ||
                 string.IsNullOrWhiteSpace(result.ModelVersion) ||
                 result.ModelVersion.Length > 80 ||
+                result.ObjectCount is < 0 or > 100 ||
+                result.Detections is null ||
+                result.Detections.Count != result.ObjectCount ||
+                (result.ObjectCount == 0
+                    ? result.ClassifierMoltProbability is not null || result.FusedMoltProbability is not null
+                    : result.ClassifierMoltProbability is null or < 0 or > 1 ||
+                      result.FusedMoltProbability is null or < 0 or > 1) ||
+                result.Detections.Any(detection =>
+                    detection is null ||
+                    detection.ClassName != "object" ||
+                    detection.Confidence is < 0 or > 1 ||
+                    detection.Xyxy is not { Length: 4 } ||
+                    detection.Xyxy.Any(value => !double.IsFinite(value)) ||
+                    detection.Xyxy[2] <= detection.Xyxy[0] ||
+                    detection.Xyxy[3] <= detection.Xyxy[1]) ||
                 !Uri.TryCreate(serviceUri, result.AnnotatedImageUrl, out var annotatedUri) ||
                 annotatedUri.Scheme != serviceUri.Scheme ||
                 annotatedUri.Authority != serviceUri.Authority ||
@@ -88,7 +107,11 @@ public sealed class CrabMoltingDetectionClient(
                 result.PredictedLabel,
                 result.Confidence,
                 result.ModelVersion,
-                annotatedUri.AbsoluteUri);
+                annotatedUri.AbsoluteUri,
+                result.ObjectCount,
+                result.ClassifierMoltProbability,
+                result.FusedMoltProbability,
+                result.Detections);
         }
     }
 

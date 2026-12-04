@@ -158,7 +158,11 @@ public class AiOpsService : IAiOpsService
                 predictedLabel = result.PredictedLabel,
                 confidence = result.Confidence,
                 modelVersion = result.ModelVersion,
-                annotatedImageUrl = result.AnnotatedImageUrl
+                annotatedImageUrl = result.AnnotatedImageUrl,
+                objectCount = result.ObjectCount,
+                classifierMoltProbability = result.ClassifierMoltProbability,
+                fusedMoltProbability = result.FusedMoltProbability,
+                detections = result.Detections
             }),
             Status = "completed",
             DetectedAt = DateTime.UtcNow
