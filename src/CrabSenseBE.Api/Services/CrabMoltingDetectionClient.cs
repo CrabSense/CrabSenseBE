@@ -45,6 +45,7 @@ public sealed class CrabMoltingDetectionClient(
             HttpMethod.Post,
             new Uri(serviceUri, "api/v1/detections"));
         request.Headers.Add("X-API-Key", apiKey);
+        AttachTunnelHeaders(request);
         using var content = new MultipartFormDataContent();
         var imageContent = new StreamContent(image);
         imageContent.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
@@ -133,6 +134,7 @@ public sealed class CrabMoltingDetectionClient(
 
         using var request = new HttpRequestMessage(HttpMethod.Get, imageUri);
         request.Headers.Add("X-API-Key", apiKey);
+        AttachTunnelHeaders(request);
 
         HttpResponseMessage response;
         try
@@ -196,6 +198,7 @@ public sealed class CrabMoltingDetectionClient(
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(serviceUri, "health/ready"));
+            AttachTunnelHeaders(request);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(8));
             using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
@@ -237,4 +240,7 @@ public sealed class CrabMoltingDetectionClient(
 
         return new Uri(uri.AbsoluteUri.TrimEnd('/') + "/", UriKind.Absolute);
     }
+
+    private static void AttachTunnelHeaders(HttpRequestMessage request)
+        => request.Headers.TryAddWithoutValidation("ngrok-skip-browser-warning", "1");
 }

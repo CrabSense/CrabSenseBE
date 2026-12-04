@@ -48,4 +48,25 @@ public sealed class MoltingServiceController(
         Response.Headers.CacheControl = "no-store";
         return Ok(ApiResponse<CrabMoltingServiceStatus>.Ok(await client.CheckAsync(ct)));
     }
+
+    // 2026-12-04 21:40 (+07): thử một ảnh trên trang Thiết lập; không ghi cảnh báo, không sửa cua.
+    [HttpPost("detect")]
+    [RequestSizeLimit(10 * 1024 * 1024)]
+    public async Task<IActionResult> Detect(IFormFile? image, CancellationToken ct)
+    {
+        if (image is null || image.Length <= 0)
+            throw new AppException("Chọn một ảnh JPEG, PNG hoặc WebP.", 400);
+        if (image.Length > 10L * 1024 * 1024)
+            throw new AppException("Ảnh tối đa 10 MB.", 400);
+        var type = (image.ContentType ?? "").Trim();
+        if (!type.Equals("image/jpeg", StringComparison.OrdinalIgnoreCase)
+            && !type.Equals("image/png", StringComparison.OrdinalIgnoreCase)
+            && !type.Equals("image/webp", StringComparison.OrdinalIgnoreCase))
+            throw new AppException("Chỉ nhận JPEG, PNG hoặc WebP.", 400);
+
+        await using var stream = image.OpenReadStream();
+        var result = await client.DetectAsync(stream, image.FileName, type, ct);
+        Response.Headers.CacheControl = "no-store";
+        return Ok(ApiResponse<CrabMoltingDetectionResult>.Ok(result, "Dịch vụ AI đã trả kết quả."));
+    }
 }

@@ -1,0 +1,104 @@
+using CrabSenseBE.Api.Services;
+using CrabSenseBE.Application.Interfaces;
+using CrabSenseBE.Domain.Entities;
+using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Domain.Interfaces;
+using CrabSenseBE.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+
+namespace CrabSenseBE.UnitTests.Api;
+
+// 2026-12-04 21:10 (+07): ảnh ray → DetectAsync; molt thì RaiseOnceAsync (API cảnh báo desktop) và cập nhật cua.
+public sealed class RailAiQueueMoltingTests
+{
+    [Fact]
+    public async Task Molt_label_raises_alert_for_manager_desktop_and_marks_crab()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var areaId = Guid.NewGuid();
+        var rowId = Guid.NewGuid();
+        var boxId = Guid.NewGuid();
+        var crabId = Guid.NewGuid();
+        var mediaId = Guid.NewGuid();
+        await using (var db = new AppDbContext(options))
+        {
+            db.FarmingAreas.Add(new FarmingArea { Id = areaId, Code = "A15", Name = "A15" });
+            db.FarmingRows.Add(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "R1", Name = "R1" });
+            db.Boxes.Add(new Box { Id = boxId, FarmingRowId = rowId, Code = "A15-01" });
+            db.Crabs.Add(new Crab { Id = crabId, BoxId = boxId, Code = "CRAB-1", Status = CrabStatus.Alive, Condition = CrabCondition.Normal, MoltingStage = "hard-shell" });
+            db.MediaAssets.Add(new MediaAsset
+            {
+                Id = mediaId, Category = "image", FileName = "rail.jpg", ContentType = "image/jpeg",
+                StorageKey = "k1", IsShared = true, BoxId = boxId, CrabId = crabId, SizeBytes = 8
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var detector = new Mock<ICrabMoltingDetectionClient>();
+        detector.Setup(x => x.DetectAsync(It.IsAny<Stream>(), "rail.jpg", "image/jpeg", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CrabMoltingDetectionResult("molt", "molt", 0.9m, "v1", "/api/v1/annotations/1"));
+        var files = new Mock<IMediaStorageService>();
+        files.Setup(x => x.DownloadAsync("k1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream([1, 2, 3]));
+        var alerts = new Mock<IAlertService>();
+        alerts.Setup(x => x.RaiseOnceAsync(
+            RailAiQueue.MoltingIncident, "Box", boxId.ToString("D"),
+            It.Is<string>(m => m.Contains("A15-01")),
+            NotificationTypeCodes.System, areaId, It.IsAny<IReadOnlyDictionary<string, string?>>(),
+            It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+
+        await using (var db = new AppDbContext(options))
+        {
+            var queue = new RailAiQueue(db, NullLogger<RailAiQueue>.Instance, detector.Object, files.Object, alerts.Object);
+            Assert.False(await queue.TryQueueAsync(mediaId));
+        }
+
+        alerts.VerifyAll();
+        await using var check = new AppDbContext(options);
+        var crab = await check.Crabs.SingleAsync();
+        Assert.Equal(CrabStatus.Molting, crab.Status);
+        Assert.Equal(CrabCondition.Molting, crab.Condition);
+        Assert.Equal("molt", (await check.AiDetections.SingleAsync()).DetectionType);
+    }
+
+    [Fact]
+    public async Task Normal_label_does_not_raise_alert()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var areaId = Guid.NewGuid();
+        var rowId = Guid.NewGuid();
+        var boxId = Guid.NewGuid();
+        var mediaId = Guid.NewGuid();
+        await using (var db = new AppDbContext(options))
+        {
+            db.FarmingAreas.Add(new FarmingArea { Id = areaId, Code = "A", Name = "A" });
+            db.FarmingRows.Add(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "R", Name = "R" });
+            db.Boxes.Add(new Box { Id = boxId, FarmingRowId = rowId, Code = "B-1" });
+            db.MediaAssets.Add(new MediaAsset
+            {
+                Id = mediaId, Category = "image", FileName = "a.jpg", ContentType = "image/jpeg",
+                StorageKey = "k", IsShared = true, BoxId = boxId, SizeBytes = 4
+            });
+            await db.SaveChangesAsync();
+        }
+        var detector = new Mock<ICrabMoltingDetectionClient>();
+        detector.Setup(x => x.DetectAsync(It.IsAny<Stream>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CrabMoltingDetectionResult("normal", "normal", 0.8m, "v1", "/api/v1/annotations/2"));
+        var files = new Mock<IMediaStorageService>();
+        files.Setup(x => x.DownloadAsync("k", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream([1]));
+        var alerts = new Mock<IAlertService>(MockBehavior.Strict);
+
+        await using var live = new AppDbContext(options);
+        await new RailAiQueue(live, NullLogger<RailAiQueue>.Instance, detector.Object, files.Object, alerts.Object)
+            .TryQueueAsync(mediaId);
+        alerts.Verify(x => x.RaiseOnceAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<IReadOnlyDictionary<string, string?>>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+}
