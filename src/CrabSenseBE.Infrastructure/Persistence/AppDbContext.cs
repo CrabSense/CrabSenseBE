@@ -257,6 +257,8 @@ public class AppDbContext : DbContext
 
     // AI
     public DbSet<AiModelVersion> AiModelVersions => Set<AiModelVersion>();
+    // 2026-12-04 13:53 (+07): cấu hình dịch vụ AI cua lột lưu từ FE.
+    public DbSet<MoltingServiceSetting> MoltingServiceSettings => Set<MoltingServiceSetting>();
     public DbSet<AiCameraAssignment> AiCameraAssignments => Set<AiCameraAssignment>();
     public DbSet<AiInferenceJob> AiInferenceJobs => Set<AiInferenceJob>();
     public DbSet<AiDetection> AiDetections => Set<AiDetection>();
@@ -338,6 +340,9 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<WaterAnalysisRun>().HasOne<MediaAsset>().WithMany().HasForeignKey(x => x.SampleMediaId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<AiManagedService>().Property(x => x.CommandId).IsConcurrencyToken();
         modelBuilder.Entity<AiModelVersion>().HasIndex(x => new { x.AiServiceId, x.Version }).IsUnique();
+        // 2026-12-04 13:53 (+07): khóa chính cố định Id = 1, chỉ có một dòng cấu hình.
+        modelBuilder.Entity<MoltingServiceSetting>().Property(x => x.BaseUrl).HasMaxLength(300);
+        modelBuilder.Entity<MoltingServiceSetting>().Property(x => x.ApiKeyCipher).HasColumnType("bytea");
         modelBuilder.Entity<AiCameraAssignment>().HasIndex(x => new { x.AiServiceId, x.DeviceId }).IsUnique();
         modelBuilder.Entity<AiInferenceJob>().HasIndex(x => new { x.AiServiceId, x.MediaId, x.ModelVersionId }).IsUnique();
         modelBuilder.Entity<AiInferenceJob>().HasIndex(x => new { x.AiServiceId, x.Status, x.CreatedAt });

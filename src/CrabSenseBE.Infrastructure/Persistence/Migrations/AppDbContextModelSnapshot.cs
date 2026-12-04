@@ -328,6 +328,32 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.ToTable("AiManagedServices", "be");
                 });
 
+            // 2026-12-04 13:58 (+07): đồng bộ snapshot với MoltingServiceSetting.
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.MoltingServiceSetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("ApiKeyCipher")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("BaseUrl")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("MoltingServiceSettings", "be");
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.AiModelVersion", b =>
                 {
                     b.Property<Guid>("Id")
