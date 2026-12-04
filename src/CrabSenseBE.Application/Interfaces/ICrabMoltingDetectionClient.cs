@@ -1,11 +1,18 @@
 namespace CrabSenseBE.Application.Interfaces;
 
+// 2026-12-04 13:40 (+07): bản hybrid trả thêm số object, xác suất classifier/fusion và khung detector (mặc định rỗng với bản cũ).
+public sealed record CrabMoltingBox(string ClassName, decimal Confidence, double[] Xyxy);
+
 public sealed record CrabMoltingDetectionResult(
     string Label,
     string PredictedLabel,
     decimal Confidence,
     string ModelVersion,
-    string AnnotatedImageUrl);
+    string AnnotatedImageUrl,
+    int ObjectCount = 0,
+    decimal? ClassifierMoltProbability = null,
+    decimal? FusedMoltProbability = null,
+    IReadOnlyList<CrabMoltingBox>? Detections = null);
 
 // 2026-12-04 13:50 (+07): kết quả kiểm tra kết nối dịch vụ AI cua lột cho trang thiết lập của quản trị hệ thống.
 public sealed record CrabMoltingServiceStatus(bool Configured, bool Reachable, bool Ready, string? Endpoint, string Message);

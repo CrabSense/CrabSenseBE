@@ -12,6 +12,10 @@ namespace CrabSenseBE.Application.Services;
 // Ảnh không gắn hộp hay cua nên không ai mở được qua /api/media; xem trực tiếp trong Drive.
 public sealed record TrainingImageDto(Guid Id, string Label, string FileName, long SizeBytes, DateTime CreatedAt = default, string? Note = null);
 public sealed record TrainingSummaryDto(int Normal, int Molt, int None = 0);
+// 2026-12-04 13:40 (+07): kết quả thử model trên một ảnh huấn luyện (không ghi vào lịch sử AI).
+public sealed record TrainingPredictionDto(
+    string Label, string PredictedLabel, decimal Confidence, string ModelVersion,
+    int ObjectCount, decimal? ClassifierMoltProbability, decimal? FusedMoltProbability);
 
 public sealed class TrainingImageService(
     IUnitOfWork uow, IMediaStorageService storage, ICurrentUserService currentUser)
@@ -183,6 +187,16 @@ public sealed class TrainingImageService(
         // Bản cũ không xóa được thì chỉ còn thừa một file trong Drive; bản ghi đã đúng nhãn.
         try { await storage.DeleteAsync(oldKey, ct); } catch (Exception) { /* để người quản lý dọn trong Drive */ }
         return Map(asset);
+    }
+
+    public async Task<TrainingPredictionDto> PredictAsync(
+        Guid id, ICrabMoltingDetectionClient detector, CancellationToken ct = default)
+    {
+        var asset = await FindAsync(id, ct);
+        await using var image = await storage.DownloadAsync(asset.StorageKey, ct);
+        var result = await detector.DetectAsync(image, asset.FileName, "image/jpeg", ct);
+        return new TrainingPredictionDto(LabelOf(asset), result.PredictedLabel, result.Confidence, result.ModelVersion,
+            result.ObjectCount, result.ClassifierMoltProbability, result.FusedMoltProbability);
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken ct = default)

@@ -11,12 +11,19 @@ public sealed class CrabMoltingDetectionClient(
     HttpClient httpClient,
     IConfiguration configuration) : ICrabMoltingDetectionClient
 {
+    private sealed record BoxResponse(string ClassName, decimal Confidence, double[] Xyxy);
+
+    // 2026-12-04 13:40 (+07): các trường hybrid là tùy chọn để vẫn đọc được bản classifier cũ.
     private sealed record DetectionResponse(
         string Label,
         string PredictedLabel,
         decimal Confidence,
         string ModelVersion,
-        string AnnotatedImageUrl);
+        string AnnotatedImageUrl,
+        int? ObjectCount,
+        decimal? ClassifierMoltProbability,
+        decimal? FusedMoltProbability,
+        BoxResponse[]? Detections);
 
     public async Task<CrabMoltingDetectionResult> DetectAsync(
         Stream image,
@@ -83,12 +90,23 @@ public sealed class CrabMoltingDetectionClient(
                 !annotatedUri.AbsolutePath.StartsWith("/api/v1/annotations/", StringComparison.Ordinal))
                 throw new AppException("Dịch vụ nhận diện cua lột trả về kết quả không hợp lệ.", 502);
 
+            var boxes = (result.Detections ?? []).Select(box => new CrabMoltingBox(box.ClassName, box.Confidence, box.Xyxy)).ToList();
+            if (result.ObjectCount is < 0 ||
+                result.ClassifierMoltProbability is < 0 or > 1 ||
+                result.FusedMoltProbability is < 0 or > 1 ||
+                boxes.Any(box => box.Xyxy is not { Length: 4 } || box.Confidence is < 0 or > 1))
+                throw new AppException("Dịch vụ nhận diện cua lột trả về kết quả không hợp lệ.", 502);
+
             return new CrabMoltingDetectionResult(
                 result.Label,
                 result.PredictedLabel,
                 result.Confidence,
                 result.ModelVersion,
-                annotatedUri.AbsoluteUri);
+                annotatedUri.AbsoluteUri,
+                result.ObjectCount ?? boxes.Count,
+                result.ClassifierMoltProbability,
+                result.FusedMoltProbability,
+                boxes);
         }
     }
 

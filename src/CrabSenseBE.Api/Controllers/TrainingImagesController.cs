@@ -1,5 +1,6 @@
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Infrastructure.Persistence;
@@ -14,7 +15,7 @@ namespace CrabSenseBE.Api.Controllers;
 [ApiController]
 [Authorize(Roles = AppRoles.SystemAdministrator)]
 [Route("api/training-images")]
-public sealed class TrainingImagesController(TrainingImageService service, AppDbContext db) : ControllerBase
+public sealed class TrainingImagesController(TrainingImageService service, AppDbContext db, ICrabMoltingDetectionClient detector) : ControllerBase
 {
     public sealed class TrainingImageForm
     {
@@ -60,14 +61,18 @@ public sealed class TrainingImagesController(TrainingImageService service, AppDb
         return Ok(ApiResponse.Ok());
     }
 
-    // Nút "Test model" chỉ bật khi có đúng một dịch vụ AI đang Online và đã có model.
+    // 2026-12-04 13:40 (+07): "Test model" dùng dịch vụ nhận diện cua lột (CrabMoltingDetection), không còn dùng worker cũ.
     [HttpGet("model")]
     public async Task<IActionResult> Model(CancellationToken ct)
     {
-        var services = await db.AiManagedServices.AsNoTracking().Where(x => x.IsEnabled).ToListAsync(ct);
-        var ready = services.Where(x => AiRuntimeState.Health(x, DateTime.UtcNow) == "Online"
-            && !x.Status.EndsWith("Requested")).ToList();
-        var picked = ready.Count == 1 ? ready[0] : null;
-        return Ok(ApiResponse<ModelStatus>.Ok(new ModelStatus(picked is not null, picked?.Name, picked?.Version)));
+        var status = await detector.CheckAsync(ct);
+        return Ok(ApiResponse<ModelStatus>.Ok(new ModelStatus(status.Ready, status.Ready ? "CrabMoltingDetectionAI" : null, null)));
+    }
+
+    [HttpPost("{id:guid}/predict")]
+    public async Task<IActionResult> Predict(Guid id, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        return Ok(ApiResponse<TrainingPredictionDto>.Ok(await service.PredictAsync(id, detector, ct)));
     }
 }
