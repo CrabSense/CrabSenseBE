@@ -29,6 +29,11 @@ public interface IUnitOfWork : IDisposable
     /// Repository for canonical crab lot stocking assignments.
     /// </summary>
     IRepository<CrabLotStockingAssignment> CrabLotStockingAssignments { get; }
+
+    /// <summary>
+    /// Repository for canonical crab lot stocking summaries.
+    /// </summary>
+    IRepository<CrabLotStockingSummary> CrabLotStockingSummaries { get; }
     IRepository<CrabMortalityRecord> CrabMortalityRecords { get; }
     IRepository<OperationLog> OperationLogs { get; }
     IRepository<CrabBoxAllocation> CrabBoxAllocations { get; }

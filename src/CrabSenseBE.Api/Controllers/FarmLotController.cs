@@ -571,6 +571,159 @@ public async Task<IActionResult> RegisterStockingCrabs(
 
 
     /// <summary>
+    /// [WF-01] Generates or explicitly regenerates the
+    /// canonical working stocking summary.
+    /// </summary>
+    /// <remarks>
+    /// Only the currently assigned and authorized Farm Staff
+    /// member may perform this operation.
+    ///
+    /// Registration must satisfy the canonical accepted
+    /// inspection target before summary generation.
+    ///
+    /// All summary identities, quantities, measurements,
+    /// aggregates, and source fingerprints are calculated
+    /// from persisted canonical registration data.
+    ///
+    /// Initial generation requires no expected summary version.
+    /// Explicit regeneration requires the current summary version.
+    ///
+    /// This operation does not submit the summary or change
+    /// the lot and stocking assignment workflow states.
+    /// </remarks>
+    [HttpPost("{id:guid}/stocking/summary")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingSummaryDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> GenerateStockingSummary(
+        [FromRoute] Guid id,
+        [FromBody] GenerateCrabLotStockingSummaryRequest request,
+        [FromServices] ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.GenerateStockingSummaryAsync(
+                id,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+
+
+    /// <summary>
+    /// [WF-01] Corrects the canonical initial registration
+    /// information of an individual crab.
+    /// </summary>
+    /// <remarks>
+    /// Only the currently assigned and authorized Farm Staff
+    /// member may correct registration information.
+    ///
+    /// Editable initial registration fields are supplied as
+    /// a complete replacement, including explicitly supplied
+    /// nullable text values.
+    ///
+    /// Registration identity, original allocation identity,
+    /// historical registration timestamps, and canonical
+    /// registration quantities are preserved.
+    ///
+    /// Effective corrections record before-and-after audit
+    /// information and invalidate an existing working summary.
+    ///
+    /// The correction does not relocate the crab, submit
+    /// the summary, or transition workflow states.
+    /// </remarks>
+    [HttpPatch("{id:guid}/stocking/crabs/{crabId:guid}/registration")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotRegistrationCorrectionResultDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> CorrectStockingRegistration(
+        [FromRoute] Guid id,
+        [FromRoute] Guid crabId,
+        [FromBody] CorrectCrabLotRegistrationRequest request,
+        [FromServices] ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.CorrectCrabRegistrationAsync(
+                id,
+                crabId,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+
+
+    /// <summary>
+    /// [WF-01] Returns the authorized working stocking
+    /// summary, registration progress, and current validity.
+    /// </summary>
+    /// <remarks>
+    /// Access is restricted to the currently authorized
+    /// assigned Farm Staff, responsible Farm Manager,
+    /// or owning Farm Administrator.
+    ///
+    /// Farm Administrator access requires exclusive
+    /// ownership of every farming area associated
+    /// with the crab lot.
+    ///
+    /// The summary is revalidated against the current
+    /// persisted canonical registration source.
+    ///
+    /// Missing, stale, invalid, and ineligible summaries
+    /// are represented through the computed validity contract.
+    ///
+    /// Invalid and ineligible snapshot contents are not
+    /// exposed in the response.
+    ///
+    /// This operation does not modify persisted state
+    /// or concurrency versions.
+    /// </remarks>
+    [HttpGet("{id:guid}/stocking/summary")]
+    [Authorize(Roles = AppRoles.FarmPortal)]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingSummaryReviewDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> GetStockingSummary(
+        [FromRoute] Guid id,
+        [FromServices] ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.GetStockingSummaryAsync(
+                id,
+                ct);
+
+        return Ok(response);
+    }
+
+
+
+    /// <summary>
     /// [WF-01] Returns authorized details of a
     /// canonical crab lot stocking assignment.
     /// </summary>

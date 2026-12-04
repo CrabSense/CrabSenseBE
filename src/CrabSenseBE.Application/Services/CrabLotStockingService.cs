@@ -44,6 +44,10 @@ public sealed partial class CrabLotStockingService
     private readonly CrabLotStockingReadAuthorizationGuard
     _readAuthorizationGuard;
 
+    private readonly
+    CrabLotStockingSummaryReadAuthorizationGuard
+        _summaryReadAuthorizationGuard;
+
     public CrabLotStockingService(
         IUnitOfWork uow,
         ICurrentUserService currentUser)
@@ -70,6 +74,11 @@ public sealed partial class CrabLotStockingService
     new CrabLotRegistrationBoxAllocator(
         uow,
         _capacityGuard);
+
+        _summaryReadAuthorizationGuard =
+    new CrabLotStockingSummaryReadAuthorizationGuard(
+        uow,
+        currentUser);
 
         _readAuthorizationGuard =
         new CrabLotStockingReadAuthorizationGuard(

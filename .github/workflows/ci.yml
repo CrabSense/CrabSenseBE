@@ -179,6 +179,64 @@ jobs:
             --configuration Release --output /tmp/water-bench-migration.sql
           python3 scripts/check-deploy-migration.py 20261126100000_WaterBenchConfiguration /tmp/water-bench-migration.sql
 
+      - name: Validate latest migration deployment compatibility
+        env:
+          ASPNETCORE_ENVIRONMENT: Production
+          DOTNET_ENVIRONMENT: Production
+          Jwt__Secret: ci-design-time-only-not-a-runtime-secret-2026
+          ConnectionStrings__DefaultConnection: Host=127.0.0.1;Port=1;Database=design_only;Username=postgres;Timeout=2
+        run: |
+          set -euo pipefail
+
+          migration_output="$(
+            dotnet ef migrations list --no-connect \
+              --project src/CrabSenseBE.Infrastructure/CrabSenseBE.Infrastructure.csproj \
+              --startup-project src/CrabSenseBE.Api/CrabSenseBE.Api.csproj \
+              --context AppDbContext \
+              --configuration Release --no-build
+          )"
+
+          mapfile -t migrations < <(
+            printf '%s\n' "$migration_output" |
+            awk 'substr($1, 1, 14) ~ /^[0-9]+$/ && substr($1, 15, 1) == "_" {print $1}'
+          )
+
+          count="${#migrations[@]}"
+
+          if [ "$count" -lt 2 ]; then
+            echo "Cannot determine the latest migration pair." >&2
+            exit 1
+          fi
+
+          previous="${migrations[$((count - 2))]}"
+          latest="${migrations[$((count - 1))]}"
+
+          if [[ ! "$previous" =~ ^[0-9]{14}_[A-Za-z0-9_]+$ ]] ||
+             [[ ! "$latest" =~ ^[0-9]{14}_[A-Za-z0-9_]+$ ]] ||
+             [[ ! "$previous" < "$latest" ]]; then
+            echo "Invalid latest migration pair." >&2
+            exit 1
+          fi
+
+          echo "Previous migration: $previous"
+          echo "Latest migration: $latest"
+
+          sql_file="$(mktemp "$RUNNER_TEMP/crabsense-latest-migration.XXXXXX.sql")"
+          trap 'rm -f -- "$sql_file"' EXIT
+
+          dotnet ef migrations script "$previous" "$latest" --idempotent \
+            --project src/CrabSenseBE.Infrastructure/CrabSenseBE.Infrastructure.csproj \
+            --startup-project src/CrabSenseBE.Api/CrabSenseBE.Api.csproj \
+            --context AppDbContext \
+            --configuration Release --no-build \
+            --output "$sql_file"
+
+          test -s "$sql_file"
+
+          python3 scripts/check-deploy-migration.py "$latest" "$sql_file"
+
+          echo "LATEST_MIGRATION_DEPLOYMENT_GUARD_PASSED=$latest"
+
       - name: Full clean and legacy EF migration tests (including production bundle)
         shell: pwsh
         run: ./tests/PostgresIntegration/run-migration-tests.ps1 -MigrationBundle /tmp/crabsense-publish/efbundle -UseExistingBuild -RecoveryEvidenceDirectory (Join-Path $env:RUNNER_TEMP "crabsense-recovery-evidence")

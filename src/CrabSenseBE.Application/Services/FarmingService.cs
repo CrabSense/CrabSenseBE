@@ -1884,6 +1884,19 @@ private async Task EnsureAreaCanBeDeletedAsync(
         var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
             ?? throw AppException.NotFound("Crab");
         await EnsureCrabAreaAsync(crab, ct);
+
+// Canonical initial registration measurements are
+// maintained exclusively by the dedicated stocking
+// registration correction workflow.
+if (crab.InitialRegistrationDataVersion == 1 &&
+    crab.InitialWeightHistoryId == row.Id)
+{
+    throw AppException.Conflict(
+        "The canonical initial measurement cannot be " +
+        "modified through generic weight history correction. " +
+        "Use the stocking registration correction workflow.");
+}
+
         if (req.Notes is not null) row.Notes = req.Notes;
         _uow.CrabWeightHistories.Update(row);
         await _uow.SaveChangesAsync(ct);
