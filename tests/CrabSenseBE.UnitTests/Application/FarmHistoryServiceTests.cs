@@ -444,10 +444,42 @@ public class FarmHistoryServiceTests
             .Callback<CrabEventCorrection, CancellationToken>(
                 (item, _) => savedCorrection = item)
             .Returns(Task.CompletedTask);
+
+var registeredCrab = new Crab
+{
+    Id = allocation.CrabId,
+    BoxId = allocation.BoxId,
+    StockedAt = allocation.StartTime
+};
+
+var crabs = new Mock<IRepository<Crab>>();
+
+crabs.Setup(repo => repo.GetByIdAsync(
+        allocation.CrabId,
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync(registeredCrab);
+
+_uow.Setup(unit => unit.Crabs)
+    .Returns(crabs.Object);
+
         _uow.Setup(unit => unit.CrabBoxAllocations).Returns(allocations.Object);
         _uow.Setup(unit => unit.CrabEventCorrections).Returns(corrections.Object);
         _uow.Setup(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(1);
+
+
+_uow.Setup(unit => unit.ExecuteSerializableAsync(
+        It.IsAny<Func<
+            CancellationToken,
+            Task<ApiResponse<CrabBoxAllocationDto>>>>(),
+        It.IsAny<CancellationToken>()))
+    .Returns((
+        Func<
+            CancellationToken,
+            Task<ApiResponse<CrabBoxAllocationDto>>> operation,
+        CancellationToken cancellationToken) =>
+            operation(cancellationToken));
+
         var service = Create();
 
         var updated = await service.UpdateAllocationAsync(

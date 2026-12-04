@@ -208,6 +208,14 @@ public sealed partial class CrabLotStockingService
                 item.CarapaceWidthMm,
                 item.CarapaceLengthMm);
 
+            // Keep canonical registration and correction
+            // measurement precision consistent.
+            CrabLotRegistrationCorrectionRules
+                .ValidateCanonicalMeasurementPrecision(
+                    item.WeightGram!.Value,
+                    item.CarapaceWidthMm!.Value,
+                    item.CarapaceLengthMm!.Value);
+
             if (item.CrabType?.Trim().Length > 100 ||
                 item.InitialCondition?.Trim().Length > 100 ||
                 item.Notes?.Trim().Length > 1000)
@@ -242,6 +250,11 @@ public sealed partial class CrabLotStockingService
             throw AppException.Conflict(
                 "The selected registration box is no longer empty.");
         }
+        // Allocate stable identities for the original registration
+// history records before creating the crab.
+
+var initialAllocationId = Guid.NewGuid();
+var initialWeightHistoryId = Guid.NewGuid();
 
         var crab = new Crab
         {
@@ -255,8 +268,10 @@ public sealed partial class CrabLotStockingService
             Tag = code,
 
             CrabType = NormalizeRegistrationText(item.CrabType),
+InitialCrabType = NormalizeRegistrationText(item.CrabType),
 
-            Gender = CrabConditions.ParseGender(item.Gender),
+Gender = CrabConditions.ParseGender(item.Gender),
+InitialGender = CrabConditions.ParseGender(item.Gender),
 
             WeightGram = item.WeightGram,
             InitialWeightGram = item.WeightGram,
@@ -268,6 +283,13 @@ public sealed partial class CrabLotStockingService
                 NormalizeRegistrationText(item.InitialCondition),
 
             Notes = NormalizeRegistrationText(item.Notes),
+InitialRegistrationNotes =
+    NormalizeRegistrationText(item.Notes),
+
+InitialBoxAllocationId = initialAllocationId,
+InitialWeightHistoryId = initialWeightHistoryId,
+
+InitialRegistrationDataVersion = 1,
 
             Status = CrabStatus.Alive,
             Condition = CrabCondition.Normal,
@@ -293,6 +315,8 @@ public sealed partial class CrabLotStockingService
         await _uow.CrabBoxAllocations.AddAsync(
             new CrabBoxAllocation
             {
+
+                Id = initialAllocationId,
                 CrabId = crab.Id,
                 BoxId = box.Id,
 
@@ -359,6 +383,8 @@ public sealed partial class CrabLotStockingService
         await _uow.CrabWeightHistories.AddAsync(
             new CrabWeightHistory
             {
+
+                Id = initialWeightHistoryId,
                 CrabId = crab.Id,
 
                 WeightGram = item.WeightGram!.Value,
@@ -367,6 +393,7 @@ public sealed partial class CrabLotStockingService
                 CarapaceLengthMm = item.CarapaceLengthMm,
 
                 MeasuredAt = now,
+                CreatedAt = now,
 
                 Source = "INITIAL",
                 Notes = "Initial stocking measurements",

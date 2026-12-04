@@ -91,6 +91,16 @@ try {
         throw "PostgreSQL test server failed to start; see server.log above."
     }
     $started = $true
+
+    Write-Host "===== ISOLATED POSTGRESQL VERSION ====="
+
+    $serverVersion = Invoke-Psql "postgres" "SHOW server_version;"
+    $serverVersionNumber = Invoke-Psql "postgres" "SHOW server_version_num;"
+
+    Write-Host "POSTGRESQL_SERVER_VERSION=$serverVersion"
+    Write-Host "POSTGRESQL_SERVER_VERSION_NUM=$serverVersionNumber"
+    Write-Host "POSTGRESQL_BIN_DIRECTORY=$PostgresBin"
+
     & $psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p $Port -U postgres -d postgres -c "SELECT 1"
     if ($LASTEXITCODE -ne 0) { throw "PostgreSQL TCP readiness check failed." }
     $env:ASPNETCORE_ENVIRONMENT = "Production"
@@ -860,6 +870,228 @@ SELECT current_database() || '|' ||
             [Environment]::SetEnvironmentVariable(
                 $name,
                 $wf07PreviousEnvironment[$name],
+                "Process"
+            )
+        }
+    }
+
+    # ============================================
+    # WF-08: Stocking Summary Review and Correction
+    # ============================================
+    # Dedicated isolated PostgreSQL CI verification.
+    # Require exactly five executed and passed tests.
+
+    if ($Port -ne 55440) {
+        throw "WF-08 CI verification requires isolated PostgreSQL port 55440."
+    }
+
+    Write-Host "===== WF08 POSTGRESQL CRITICAL TESTS ====="
+
+    $wf08Database = "crabsense_wf08_ci"
+
+    $wf08EnvironmentNames = @(
+        "CRABSENSE_WF08_TEST_DB",
+        "CRABSENSE_WF08_TEST_PROFILE",
+        "CRABSENSE_WF08_TEST_CLUSTER",
+        "ConnectionStrings__DefaultConnection"
+    )
+
+    $wf08PreviousEnvironment = @{}
+
+    foreach ($name in $wf08EnvironmentNames) {
+        $wf08PreviousEnvironment[$name] =
+            [Environment]::GetEnvironmentVariable(
+                $name,
+                "Process"
+            )
+    }
+
+    $wf08Results = Join-Path `
+        $data `
+        "wf08-test-results"
+
+    try {
+        # Verify the temporary server before creating
+        # the dedicated stocking summary test database.
+        $wf08ActualCluster = Invoke-Psql `
+            "postgres" `
+            "SHOW data_directory;"
+
+        $wf08ExpectedCluster =
+            [IO.Path]::GetFullPath($data)
+
+        $wf08ActualClusterPath =
+            [IO.Path]::GetFullPath(
+                $wf08ActualCluster
+            )
+
+        if (
+            $wf08ExpectedCluster -cne
+            $wf08ActualClusterPath
+        ) {
+            throw "WF-08 PostgreSQL cluster identity mismatch."
+        }
+
+        # Verify that the target is not an existing
+        # application or previously populated database.
+        $wf08ExistingDatabase = Invoke-Psql `
+            "postgres" `
+            "SELECT COUNT(*) FROM pg_database WHERE datname = 'crabsense_wf08_ci';"
+
+        if ($wf08ExistingDatabase -ne "0") {
+            throw "WF-08 isolated database already exists."
+        }
+
+        & $createdb `
+            -h 127.0.0.1 `
+            -p $Port `
+            -U postgres `
+            $wf08Database
+
+        Assert-Exit "Could not create WF-08 isolated database"
+
+        # Reuse the same migration execution mechanism
+        # used by the existing clean and legacy tests.
+        Update-Database $wf08Database
+
+        $wf08Identity = Invoke-Psql `
+            $wf08Database `
+            @'
+SELECT current_database() || '|' ||
+       current_user || '|' ||
+       host(inet_server_addr()) || '|' ||
+       inet_server_port()::text;
+'@
+
+        $wf08ExpectedIdentity =
+            "$wf08Database|postgres|127.0.0.1|$Port"
+
+        if (
+            $wf08Identity -ne
+            $wf08ExpectedIdentity
+        ) {
+            throw "WF-08 database identity mismatch."
+        }
+
+        Write-Host "WF08 database identity: $wf08Identity"
+
+        $wf08Connection =
+            "Host=127.0.0.1;" +
+            "Port=$Port;" +
+            "Database=$wf08Database;" +
+            "Username=postgres;" +
+            "SSL Mode=Disable;" +
+            "Pooling=false;" +
+            "Timeout=5;" +
+            "Command Timeout=30"
+
+        $env:CRABSENSE_WF08_TEST_DB =
+            $wf08Connection
+
+        $env:CRABSENSE_WF08_TEST_PROFILE =
+            "CI"
+
+        $env:CRABSENSE_WF08_TEST_CLUSTER =
+            $wf08ExpectedCluster
+
+        $env:ConnectionStrings__DefaultConnection =
+            $wf08Connection
+
+        $wf08Filter =
+            "FullyQualifiedName~Wf01StockingSummaryPostgresTests"
+
+        # Reuse the test assembly compiled by the
+        # preceding scoped sensor history test.
+        $wf08TestAssembly =
+            "tests/CrabSenseBE.UnitTests/bin/Release/net8.0/CrabSenseBE.UnitTests.dll"
+
+        if (!(Test-Path $wf08TestAssembly)) {
+            throw "Expected Release test assembly is missing."
+        }
+
+        & dotnet test `
+            tests/CrabSenseBE.UnitTests/CrabSenseBE.UnitTests.csproj `
+            -c Release `
+            --no-build `
+            --filter $wf08Filter `
+            --logger "trx;LogFileName=wf08-stocking-summary.trx" `
+            --results-directory $wf08Results
+
+        Assert-Exit "WF-08 PostgreSQL critical tests failed"
+
+        $wf08TrxPath = Join-Path `
+            $wf08Results `
+            "wf08-stocking-summary.trx"
+
+        if (!(Test-Path $wf08TrxPath)) {
+            throw "WF-08 TRX evidence is missing."
+        }
+
+        [xml] $wf08Report =
+            Get-Content `
+                -LiteralPath $wf08TrxPath `
+                -Raw
+
+        $wf08Counters =
+            $wf08Report.SelectSingleNode(
+                "//*[local-name()='ResultSummary']/*[local-name()='Counters']"
+            )
+
+        if ($null -eq $wf08Counters) {
+            throw "WF-08 TRX counters are missing."
+        }
+
+        if (
+            [int] $wf08Counters.GetAttribute("total") -ne 5 -or
+            [int] $wf08Counters.GetAttribute("executed") -ne 5 -or
+            [int] $wf08Counters.GetAttribute("passed") -ne 5 -or
+            [int] $wf08Counters.GetAttribute("failed") -ne 0 -or
+            [int] $wf08Counters.GetAttribute("notExecuted") -ne 0
+        ) {
+            throw "WF-08 requires exactly five executed and passed tests."
+        }
+
+        $wf08TestResults = @(
+            $wf08Report.SelectNodes(
+                "//*[local-name()='UnitTestResult']"
+            )
+        )
+
+        $wf08ExpectedTests = @(
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_01_Generation_PersistsCanonicalSnapshotAndValidRetrieval",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_02_Authorization_EnforcesRoleOwnershipAndAssignmentScope",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_03_Correction_PreservesRegistrationAndInvalidatesDraft",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_04_Validity_DetectsStalenessAndSnapshotIntegrityFailures",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic"
+        )
+
+        if ($wf08TestResults.Count -ne 5) {
+            throw "Unexpected WF-08 test result count."
+        }
+
+        foreach ($expectedTest in $wf08ExpectedTests) {
+            $matchingResults = @(
+                $wf08TestResults |
+                Where-Object {
+                    $_.GetAttribute("testName") -ceq $expectedTest -and
+                    $_.GetAttribute("outcome") -ceq "Passed"
+                }
+            )
+
+            if ($matchingResults.Count -ne 1) {
+                throw "Missing successful WF-08 test: $expectedTest"
+            }
+
+            Write-Host "WF08 PASS: $expectedTest"
+        }
+
+        Write-Output "WF08_STOCKING_SUMMARY_POSTGRES_TESTS_PASSED=5"
+    }
+    finally {
+        foreach ($name in $wf08EnvironmentNames) {
+            [Environment]::SetEnvironmentVariable(
+                $name,
+                $wf08PreviousEnvironment[$name],
                 "Process"
             )
         }

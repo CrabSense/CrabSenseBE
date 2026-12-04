@@ -423,7 +423,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
     /// pre-start eligibility, available capacity,
     /// or the absence of registered crabs.
     /// </summary>
-    private static void ValidateReadableAssignment(
+    internal static void ValidateReadableAssignment(
         CrabLot lot,
         CrabLotStockingAssignment assignment,
         AcceptedCrabLotInspectionContext acceptedInspection,

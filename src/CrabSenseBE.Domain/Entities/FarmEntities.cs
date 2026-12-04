@@ -118,6 +118,47 @@ public class Crab : BaseEntity
     public string? InitialCondition { get; set; }
     public string? Notes { get; set; }
 
+    /// <summary>
+/// Gender recorded during canonical stocking registration,
+/// including explicitly authorized registration corrections.
+/// </summary>
+public CrabGender? InitialGender { get; set; }
+
+/// <summary>
+/// Crab type recorded during canonical stocking registration.
+/// Independent from subsequent operational profile updates.
+/// </summary>
+public string? InitialCrabType { get; set; }
+
+/// <summary>
+/// Notes associated with the initial stocking registration.
+/// Independent from current operational notes.
+/// </summary>
+public string? InitialRegistrationNotes { get; set; }
+
+/// <summary>
+/// Identifies the original physical box allocation created
+/// during canonical stocking registration.
+///
+/// Subsequent transfers must not replace this reference.
+/// </summary>
+public Guid? InitialBoxAllocationId { get; set; }
+
+/// <summary>
+/// Identifies the original measurement record created
+/// during canonical stocking registration.
+/// </summary>
+public Guid? InitialWeightHistoryId { get; set; }
+
+/// <summary>
+/// Identifies the version of the canonical initial
+/// registration data contract.
+///
+/// Null indicates that the historical registration source
+/// has not been verified under this contract.
+/// </summary>
+public int? InitialRegistrationDataVersion { get; set; }
+
     public DateTime StockedAt { get; set; }
     public string MoltingStage { get; set; } = string.Empty;
     public DateTime? MoltedAt { get; set; }

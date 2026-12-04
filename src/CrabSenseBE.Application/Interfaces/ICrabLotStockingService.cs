@@ -120,4 +120,47 @@ Task<ApiResponse<CrabLotRegistrationResultDto>>
         Guid crabLotId,
         RegisterCrabLotCrabsRequest request,
         CancellationToken ct = default);
+
+        /// <summary>
+/// Generates or explicitly regenerates the canonical
+/// working stocking summary for the assigned Farm Staff.
+///
+/// Does not submit the summary or transition the lot
+/// and stocking assignment workflow states.
+/// </summary>
+Task<ApiResponse<CrabLotStockingSummaryDto>>
+    GenerateStockingSummaryAsync(
+        Guid crabLotId,
+        GenerateCrabLotStockingSummaryRequest request,
+        CancellationToken ct = default);
+
+        /// <summary>
+/// Corrects the canonical initial registration information
+/// of one crab within the authorized stocking assignment.
+///
+/// Effective corrections preserve historical identities,
+/// record before-and-after audit information, and
+/// invalidate an existing working stocking summary.
+/// </summary>
+Task<ApiResponse<CrabLotRegistrationCorrectionResultDto>>
+    CorrectCrabRegistrationAsync(
+        Guid crabLotId,
+        Guid crabId,
+        CorrectCrabLotRegistrationRequest request,
+        CancellationToken ct = default);
+
+/// <summary>
+/// Returns the authorized working stocking summary,
+/// registration progress, and current summary validity.
+///
+/// Authorization, canonical source validation, and
+/// response mapping execute within a consistent
+/// read boundary.
+///
+/// This operation never modifies persisted state.
+/// </summary>
+Task<ApiResponse<CrabLotStockingSummaryReviewDto>>
+    GetStockingSummaryAsync(
+        Guid crabLotId,
+        CancellationToken ct = default);
 }

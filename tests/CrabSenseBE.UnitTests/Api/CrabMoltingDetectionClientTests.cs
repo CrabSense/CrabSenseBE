@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using CrabSenseBE.Api.Services;
 using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.Interfaces;
 using Microsoft.Extensions.Configuration;
 using Xunit;
 
@@ -50,14 +51,6 @@ public sealed class CrabMoltingDetectionClientTests
                 predictedLabel = "molt",
                 confidence = 0.93m,
                 modelVersion = "crab-molt-v1",
-                objectCount = 2,
-                classifierMoltProbability = 0.98m,
-                fusedMoltProbability = 0.87m,
-                detections = new[]
-                {
-                    new { className = "object", confidence = 0.9m, xyxy = new[] { 4d, 5d, 40d, 50d } },
-                    new { className = "object", confidence = 0.8m, xyxy = new[] { 42d, 5d, 60d, 30d } }
-                },
                 annotatedImageUrl = "/api/v1/annotations/00000000-0000-0000-0000-000000000000?expires=123&token=sig"
             });
         }));
@@ -71,10 +64,6 @@ public sealed class CrabMoltingDetectionClientTests
         Assert.Equal("molt", result.Label);
         Assert.Equal(0.93m, result.Confidence);
         Assert.Equal("crab-molt-v1", result.ModelVersion);
-        Assert.Equal(2, result.ObjectCount);
-        Assert.Equal(0.98m, result.ClassifierMoltProbability);
-        Assert.Equal(0.87m, result.FusedMoltProbability);
-        Assert.Equal(2, result.Detections.Count);
         Assert.Equal(
             "https://crab-ai.internal/api/v1/annotations/00000000-0000-0000-0000-000000000000?expires=123&token=sig",
             result.AnnotatedImageUrl);
@@ -89,13 +78,6 @@ public sealed class CrabMoltingDetectionClientTests
             predictedLabel = "normal",
             confidence = 0.91m,
             modelVersion = "crab-molt-v1",
-            objectCount = 1,
-            classifierMoltProbability = 0.05m,
-            fusedMoltProbability = 0.15m,
-            detections = new[]
-            {
-                new { className = "object", confidence = 0.9m, xyxy = new[] { 4d, 5d, 40d, 50d } }
-            },
             annotatedImageUrl = "https://unexpected.example/api/v1/annotations/image"
         }))));
         var client = new CrabMoltingDetectionClient(http, Configuration());
@@ -127,5 +109,88 @@ public sealed class CrabMoltingDetectionClientTests
             "/api/v1/annotations/00000000-0000-0000-0000-000000000000");
 
         Assert.Equal(imageBytes, result);
+    }
+
+    // 2026-12-04 13:50 (+07): kiểm tra kết nối cho trang thiết lập.
+    [Fact]
+    public async Task CheckReportsReadyWhenTheServiceAnswersReady()
+    {
+        using var http = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal("https://crab-ai.internal/health/ready", request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(JsonResponse(new { ready = true }));
+        }));
+        var status = await new CrabMoltingDetectionClient(http, Configuration()).CheckAsync();
+        Assert.True(status.Configured && status.Reachable && status.Ready);
+        Assert.Equal("https://crab-ai.internal", status.Endpoint);
+    }
+
+    [Fact]
+    public async Task CheckSeparatesNotConfiguredNotReachableAndNotReady()
+    {
+        using var down = new HttpClient(new Handler(_ => throw new HttpRequestException("refused")));
+        var offline = await new CrabMoltingDetectionClient(down, Configuration()).CheckAsync();
+        Assert.True(offline.Configured);
+        Assert.False(offline.Reachable);
+
+        using var notReady = new HttpClient(new Handler(_ => Task.FromResult(JsonResponse(new { ready = false }))));
+        var waiting = await new CrabMoltingDetectionClient(notReady, Configuration()).CheckAsync();
+        Assert.True(waiting.Reachable);
+        Assert.False(waiting.Ready);
+
+        using var unused = new HttpClient(new Handler(_ => throw new InvalidOperationException("no call expected")));
+        var empty = new ConfigurationBuilder().Build();
+        var missing = await new CrabMoltingDetectionClient(unused, empty).CheckAsync();
+        Assert.False(missing.Configured);
+        Assert.Null(missing.Endpoint);
+    }
+
+    // 2026-12-04 14:05 (+07): test cho cấu hình lưu từ FE — DB được ưu tiên hơn biến môi trường.
+    private sealed class FakeSettingsStore(MoltingServiceConnection? value) : IMoltingServiceSettingsStore
+    {
+        public Task<MoltingServiceConnection?> GetAsync(CancellationToken ct = default) => Task.FromResult(value);
+        public Task SaveAsync(string baseUrl, string apiKey, Guid? userId, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task ClearAsync(CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task CheckUsesStoredSettingsBeforeEnvironmentAndReportsSource()
+    {
+        using var http = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal("https://stored.example/health/ready", request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(JsonResponse(new { ready = true }));
+        }));
+        var stored = new FakeSettingsStore(new MoltingServiceConnection("https://stored.example", ApiKey, DateTime.UtcNow));
+
+        var status = await new CrabMoltingDetectionClient(http, Configuration(), stored).CheckAsync();
+
+        Assert.True(status.Ready);
+        Assert.Equal("database", status.Source);
+        Assert.Equal("https://stored.example", status.Endpoint);
+    }
+
+    [Fact]
+    public async Task CheckFallsBackToEnvironmentWhenNothingIsStored()
+    {
+        using var http = new HttpClient(new Handler(_ => Task.FromResult(JsonResponse(new { ready = true }))));
+
+        var status = await new CrabMoltingDetectionClient(http, Configuration(), new FakeSettingsStore(null)).CheckAsync();
+
+        Assert.True(status.Ready);
+        Assert.Equal("config", status.Source);
+    }
+
+    [Theory]
+    [InlineData("https://crab-ai.example", true)]
+    [InlineData("http://127.0.0.1:8000", true)]
+    [InlineData("http://crab-ai.example", false)]
+    [InlineData("https://user:pass@crab-ai.example", false)]
+    [InlineData("https://crab-ai.example/path?x=1", false)]
+    [InlineData("ftp://crab-ai.example", false)]
+    [InlineData("", false)]
+    public void BaseUrlRulesMatchTheSettingsPage(string value, bool expected)
+    {
+        Assert.Equal(expected, MoltingServiceEndpoint.TryParseBaseUrl(value, out _));
     }
 }

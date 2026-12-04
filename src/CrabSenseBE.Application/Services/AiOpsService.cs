@@ -159,10 +159,11 @@ public class AiOpsService : IAiOpsService
                 confidence = result.Confidence,
                 modelVersion = result.ModelVersion,
                 annotatedImageUrl = result.AnnotatedImageUrl,
+                // 2026-12-04 13:40 (+07): số object và xác suất để trang AI hiển thị như khi thử model.
                 objectCount = result.ObjectCount,
                 classifierMoltProbability = result.ClassifierMoltProbability,
                 fusedMoltProbability = result.FusedMoltProbability,
-                detections = result.Detections
+                detections = result.Detections?.Select(box => new { className = box.ClassName, confidence = box.Confidence, xyxy = box.Xyxy })
             }),
             Status = "completed",
             DetectedAt = DateTime.UtcNow
