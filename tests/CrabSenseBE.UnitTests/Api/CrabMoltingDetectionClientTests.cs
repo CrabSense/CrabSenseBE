@@ -39,6 +39,7 @@ public sealed class CrabMoltingDetectionClientTests
         {
             Assert.Equal("https://crab-ai.internal/api/v1/detections", request.RequestUri!.AbsoluteUri);
             Assert.Equal(ApiKey, request.Headers.GetValues("X-API-Key").Single());
+            Assert.Equal("1", request.Headers.GetValues("ngrok-skip-browser-warning").Single());
             Assert.Equal("multipart/form-data", request.Content!.Headers.ContentType!.MediaType);
             var body = await request.Content.ReadAsStringAsync();
             Assert.Contains("name=image", body);
