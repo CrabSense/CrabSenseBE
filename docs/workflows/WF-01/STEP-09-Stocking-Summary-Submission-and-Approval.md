@@ -264,3 +264,117 @@ Before merge:
 
 Local readiness must not be interpreted as production deployment
 approval or completed remote CI verification.
+
+
+---
+
+## Post-Integration Verification and Readiness
+
+### Integration Baseline
+
+- Reviewed remote main: `8e7224cb130acaf4180136a2cbe3329e44d66fb9`.
+- Controlled integration commit: `0e884f74ec90babd17fa8e0b9de5721206b81976`.
+- The integration preserved the approved STEP 09 business rules.
+- No additional STEP 09 migration was introduced.
+
+### Inherited EF Model Compatibility Correction
+
+The incoming migration `20261204140000_AddMoltingServiceSettings`
+defines an application-assigned integer primary key.
+
+The runtime EF model initially inferred an identity-generation strategy
+that differed from the existing migration and model snapshot.
+
+The compatibility correction explicitly configures
+`MoltingServiceSetting.Id` with `ValueGeneratedNever()`.
+
+The inherited migration and EF model snapshot remain unchanged.
+The corrected model has no pending migration changes.
+
+### Integrated PostgreSQL Verification
+
+| Verification | Result |
+|---|---|
+| PostgreSQL runtime version | 17.10 |
+| Previous migration inventory | 125 |
+| Integrated migration inventory | 126 |
+| Bounded migration upgrade | PASS |
+| EF model snapshot parity | PASS |
+| Deployment migration guard | PASS |
+| Molting settings column definitions | 5/5 PASS |
+| Application-assigned primary key | VERIFIED |
+| Existing WF-01 schema entries | 240/240 preserved |
+| Existing WF-01 data fingerprints | 7/7 preserved |
+| Idempotent migration replay | PASS |
+
+The database fingerprints cover seven reviewed WF-01 tables.
+They were captured and compared during migration verification,
+before subsequent runtime regression tests created additional fixtures.
+
+No shared or production database was updated.
+
+### Integrated Targeted Regression
+
+| Test scope | Passed |
+|---|---:|
+| STEP 08 PostgreSQL critical tests | 5 |
+| STEP 09 PostgreSQL critical tests | 5 |
+| Crab lot closure snapshot tests | 7 |
+| Crab lot permission tests | 3 |
+| Molting detection client tests | 14 |
+| Rail AI queue molting tests | 2 |
+| AI operations molting alert tests | 2 |
+| Total | 38 |
+
+- Non-PostgreSQL execution: 28/28 passed.
+- PostgreSQL execution: 10/10 passed.
+- Failed tests: 0.
+- Skipped tests: 0.
+- Applied migration identities before and after PostgreSQL tests: 126/126.
+- Additional permanent tests during integration: 0.
+- Total new permanent STEP 09 critical tests: 5.
+
+These results represent two separate executions on the corrected
+integrated assemblies. Earlier verification of 1,356 tests belongs
+to the pre-integration baseline and is not combined with these
+results as a unique test count.
+
+### Semantic Compatibility
+
+Stocking summaries preserve canonical initial registration data.
+Operational molting updates do not directly modify the initial
+registration fingerprint.
+
+Approval revalidates canonical registration data.
+Completed stocking and independent lot closure remain separate
+business operations.
+
+### Open Risks and Verification Limitations
+
+- The inherited Rail AI implementation contains an explicit crab-ID
+  lookup path without the same current-box and eligible-status
+  conditions used by its alternative lookup path. Stale media may
+  therefore cause an inappropriate operational state update.
+  This risk remains open and requires review by the AI module owner.
+- Dedicated simultaneous AI mutation and summary approval coverage
+  was not added during this integration.
+- PostgreSQL CRUD of the inherited molting settings store was not
+  directly exercised by the targeted regression.
+- The inherited singleton settings behavior is managed by the
+  application; this compatibility correction does not introduce
+  a database-enforced singleton constraint.
+- PostgreSQL 18 CI execution and the complete deployment migration
+  bundle remain pending remote verification.
+- Existing historical migration initialization limitations remain
+  outside the scope of this compatibility correction.
+
+### Local Readiness Decision
+
+The corrected integrated build, bounded migration upgrade,
+model parity, semantic source review, and targeted regression
+satisfy the local STEP 09 verification scope.
+
+This decision does not certify the unresolved inherited AI risk,
+production data compatibility, remote CI, or production deployment.
+Remote CI and explicit review of outstanding release risks remain
+required before final merge acceptance.
