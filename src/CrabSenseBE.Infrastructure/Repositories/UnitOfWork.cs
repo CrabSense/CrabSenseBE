@@ -76,6 +76,16 @@ public class UnitOfWork : IUnitOfWork
             _crabLotStockingAssignments ??=
                 new GenericRepository<CrabLotStockingAssignment>(_context);
 
+    // Canonical crab lot stocking summaries.
+
+private IRepository<CrabLotStockingSummary>?
+    _crabLotStockingSummaries;
+
+public IRepository<CrabLotStockingSummary>
+    CrabLotStockingSummaries =>
+        _crabLotStockingSummaries ??=
+            new GenericRepository<CrabLotStockingSummary>(_context);
+
 
 
     private IRepository<OperationLog>? _operationLogs;
@@ -549,6 +559,17 @@ public async Task<TResult> ExecuteSerializableAsync<TResult>(
                 ex);
         }
 
+
+if (IsCrabLotStockingSummaryConflict(ex))
+{
+    throw new DbUpdateConcurrencyException(
+        "A stocking summary already exists or was " +
+        "concurrently created for this stocking assignment. " +
+        "Reload the current stocking summary before retrying.",
+        ex);
+}
+
+
         if (IsCrabRegistrationConflict(ex))
 {
     throw new DbUpdateConcurrencyException(
@@ -792,6 +813,50 @@ private static bool IsCrabRegistrationConflict(
 
     return false;
 }
+
+
+
+/// <summary>
+/// Identifies PostgreSQL uniqueness conflicts involving
+/// canonical stocking summary identities.
+///
+/// Only explicitly recognized summary indexes in the
+/// application schema are mapped to workflow conflicts.
+/// Unrelated persistence failures remain unchanged.
+/// </summary>
+private static bool IsCrabLotStockingSummaryConflict(
+    Exception exception)
+{
+    for (
+        Exception? current = exception;
+        current is not null;
+        current = current.InnerException)
+    {
+        if (current is not PostgresException postgresException ||
+            postgresException.SqlState != "23505")
+        {
+            continue;
+        }
+
+        if (!string.Equals(
+                postgresException.SchemaName,
+                "be",
+                StringComparison.Ordinal))
+        {
+            continue;
+        }
+
+        if (postgresException.ConstraintName is
+            "UX_CrabLotStockingSummaries_WorkingAssignment" or
+            "IX_CrabLotStockingSummaries_CrabLotId_FarmingAreaId_Revision")
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 
 
 

@@ -172,6 +172,8 @@ public class AppDbContext : DbContext
 
     public DbSet<CrabLotStockingAssignment> CrabLotStockingAssignments =>
         Set<CrabLotStockingAssignment>();
+    public DbSet<CrabLotStockingSummary> CrabLotStockingSummaries
+    => Set<CrabLotStockingSummary>();
     public DbSet<OperationLog> OperationLogs => Set<OperationLog>();
     public DbSet<CrabBoxAllocation> CrabBoxAllocations => Set<CrabBoxAllocation>();
     public DbSet<MoltingRecord> MoltingRecords => Set<MoltingRecord>();
@@ -850,6 +852,34 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<Crab>()
             .Property(c => c.Gender)
             .HasConversion<string>();
+            // Canonical initial stocking registration data.
+
+        modelBuilder.Entity<Crab>()
+            .Property(c => c.InitialGender)
+            .HasConversion<string>()
+            .IsRequired(false);
+
+        modelBuilder.Entity<Crab>()
+            .Property(c => c.InitialCrabType)
+            .HasMaxLength(100)
+            .IsRequired(false);
+
+        modelBuilder.Entity<Crab>()
+            .Property(c => c.InitialRegistrationNotes)
+            .HasMaxLength(1000)
+            .IsRequired(false);
+
+        modelBuilder.Entity<Crab>()
+            .Property(c => c.InitialBoxAllocationId)
+            .IsRequired(false);
+
+        modelBuilder.Entity<Crab>()
+            .Property(c => c.InitialWeightHistoryId)
+            .IsRequired(false);
+
+        modelBuilder.Entity<Crab>()
+            .Property(c => c.InitialRegistrationDataVersion)
+            .IsRequired(false);
         modelBuilder.Entity<Crab>()
             .Property(c => c.WeightGram)
             .HasPrecision(10, 2);
@@ -1572,6 +1602,173 @@ public class AppDbContext : DbContext
                 .HasConstraintName(
                     "FK_CrabLotStockingAssignments_AppUsers_AssignedStaffUserId");
         });
+
+
+        // Canonical crab lot stocking summaries.
+
+        modelBuilder.Entity<CrabLotStockingSummary>(entity =>
+        {
+            entity.ToTable(
+                "CrabLotStockingSummaries",
+                "be",
+                table =>
+                {
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingSummaries_Revision",
+                        "\"Revision\" > 0");
+
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingSummaries_Counts",
+                        """
+                        "RegisteredCount" > 0
+                        AND "BoxCount" > 0
+                        AND "BoxCount" <= "RegisteredCount"
+                        """);
+
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingSummaries_TotalWeight",
+                        "\"TotalInitialWeightGram\" > 0");
+
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingSummaries_Version",
+                        "\"ConcurrencyVersion\" >= 0");
+
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingSummaries_Fingerprint",
+                        "\"SourceFingerprint\" ~ '^[0-9a-f]{64}$'");
+
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingSummaries_SubmissionMetadata",
+                        """
+                        (
+                            "SubmittedByUserId" IS NULL
+                            AND "SubmittedAt" IS NULL
+                        )
+                        OR
+                        (
+                            "SubmittedByUserId" IS NOT NULL
+                            AND "SubmittedAt" IS NOT NULL
+                        )
+                        """);
+
+                    table.HasCheckConstraint(
+                        "CK_CrabLotStockingSummaries_DraftMetadata",
+                        """
+                        "Status" <> 'Draft'
+                        OR
+                        (
+                            "SubmittedByUserId" IS NULL
+                            AND "SubmittedAt" IS NULL
+                            AND "ReviewedByUserId" IS NULL
+                            AND "ReviewedAt" IS NULL
+                            AND "ReviewNotes" IS NULL
+                        )
+                        """);
+                });
+
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Status)
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(x => x.TotalInitialWeightGram)
+                .HasPrecision(14, 2);
+
+            entity.Property(x => x.SnapshotJson)
+                .HasColumnType("jsonb")
+                .IsRequired();
+
+            entity.Property(x => x.SourceFingerprint)
+                .HasMaxLength(64)
+                .IsRequired();
+
+            entity.Property(x => x.Notes)
+                .HasMaxLength(2000)
+                .IsRequired(false);
+
+            entity.Property(x => x.ReviewNotes)
+                .HasColumnType("text")
+                .IsRequired(false);
+
+            entity.Property(x => x.ConcurrencyVersion)
+                .ValueGeneratedNever()
+                .IsConcurrencyToken();
+
+            entity.Property(x => x.SubmittedByUserId)
+                .IsRequired(false);
+
+            entity.Property(x => x.SubmittedAt)
+                .IsRequired(false);
+
+            entity.Property(x => x.ReviewedByUserId)
+                .IsRequired(false);
+
+            entity.Property(x => x.ReviewedAt)
+                .IsRequired(false);
+
+            entity.Property(x => x.InvalidatedAt)
+                .IsRequired(false);
+
+            // Preserve the existing historical revision index.
+            entity.HasIndex(x => new
+                {
+                    x.CrabLotId,
+                    x.FarmingAreaId,
+                    x.Revision
+                })
+                .IsUnique()
+                .HasDatabaseName(
+                    "IX_CrabLotStockingSummaries_CrabLotId_FarmingAreaId_Revision");
+
+            // Permit historical submission revisions while enforcing
+            // one unsubmitted working summary per stocking assignment.
+            entity.HasIndex(x => x.StockingAssignmentId)
+                .IsUnique()
+                .HasFilter("\"SubmittedAt\" IS NULL")
+                .HasDatabaseName(
+                    "UX_CrabLotStockingSummaries_WorkingAssignment");
+
+            // Preserve existing historical relationships.
+
+            entity.HasOne(x => x.CrabLot)
+                .WithMany()
+                .HasForeignKey(x => x.CrabLotId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.FarmingArea)
+                .WithMany()
+                .HasForeignKey(x => x.FarmingAreaId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.ResponsibleManager)
+                .WithMany()
+                .HasForeignKey(x => x.ResponsibleManagerId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.SubmittedByUser)
+                .WithMany()
+                .HasForeignKey(x => x.SubmittedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.ReviewedByUser)
+                .WithMany()
+                .HasForeignKey(x => x.ReviewedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            // New canonical assignment and generation relationships.
+
+            entity.HasOne(x => x.StockingAssignment)
+                .WithMany()
+                .HasForeignKey(x => x.StockingAssignmentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.GeneratedByUser)
+                .WithMany()
+                .HasForeignKey(x => x.GeneratedByUserId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
 
         // Preserve unrestricted indexes for historical allocation
 // queries and foreign key lookups.

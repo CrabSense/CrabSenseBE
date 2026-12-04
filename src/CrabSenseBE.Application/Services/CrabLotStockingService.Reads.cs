@@ -305,14 +305,12 @@ var response =
         }
     }
 
-    /// <summary>
-/// Loads registration progress for an already authorized
-/// canonical stocking assignment.
-///
-/// All registered crabs are counted regardless of lifecycle
-/// status or current physical box assignment.
+
+/// <summary>
+/// Loads registration progress for an authorized
+/// existing stocking read operation.
 /// </summary>
-private async Task<CrabLotRegistrationProgress>
+private Task<CrabLotRegistrationProgress>
     LoadRegistrationProgressAsync(
         AuthorizedCrabLotStockingReadContext context,
         CancellationToken ct)
@@ -321,15 +319,47 @@ private async Task<CrabLotRegistrationProgress>
 
     EnsureAuthorizedReadMapping(context);
 
+    return LoadRegistrationProgressAsync(
+        context.Lot.Id,
+        context.Assignment.TargetQuantity,
+        ct);
+}
+
+/// <summary>
+/// Loads canonical registration progress.
+///
+/// The caller must establish authorization and
+/// validate the canonical stocking assignment
+/// before invoking this helper.
+///
+/// All registered crabs are counted regardless
+/// of lifecycle status or current box occupancy.
+/// </summary>
+private async Task<CrabLotRegistrationProgress>
+    LoadRegistrationProgressAsync(
+        Guid crabLotId,
+        int targetQuantity,
+        CancellationToken ct)
+{
+    ct.ThrowIfCancellationRequested();
+
+    if (crabLotId == Guid.Empty)
+    {
+        throw new ArgumentException(
+            "Crab lot identifier is required.",
+            nameof(crabLotId));
+    }
+
     var registeredQuantity =
         await _uow.Crabs.CountAsync(
-            crab => crab.CrabLotId == context.Lot.Id,
+            crab => crab.CrabLotId == crabLotId,
             ct);
 
     return CrabLotRegistrationProgress.CreateCanonical(
-        context.Assignment.TargetQuantity,
+        targetQuantity,
         registeredQuantity);
 }
+
 
     /// <summary>
     /// Maps an authorized stocking context to its

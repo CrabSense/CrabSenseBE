@@ -303,12 +303,58 @@ private AllocateCrabRequest BuildTransferAllocationRequest(
             FilterByRange(list, a => a.StartTime, from, to).Select(MapAlloc));
     }
 
-    public async Task<ApiResponse<CrabBoxAllocationDto>> UpdateAllocationAsync(
-        Guid id, UpdateAllocationRequest req, CancellationToken ct = default)
+
+    public Task<ApiResponse<CrabBoxAllocationDto>>
+        UpdateAllocationAsync(
+            Guid id,
+            UpdateAllocationRequest req,
+            CancellationToken ct = default)
     {
+        return _uow.ExecuteSerializableAsync(
+            transactionCt =>
+                UpdateAllocationCoreAsync(
+                    id,
+                    req,
+                    transactionCt),
+            ct);
+    }
+
+    private async Task<ApiResponse<CrabBoxAllocationDto>>
+        UpdateAllocationCoreAsync(
+            Guid id,
+            UpdateAllocationRequest req,
+            CancellationToken ct)
+    {
+
         var a = await _uow.CrabBoxAllocations.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("Allocation");
         await _areas.EnsureBoxAsync(a.BoxId, manage: false, ct);
+        // Protect the original allocation identity and timestamps
+// used by the canonical stocking summary.
+var registeredCrab =
+    await _uow.Crabs.GetByIdAsync(a.CrabId, ct)
+    ?? throw AppException.Conflict(
+        "The crab associated with the allocation is missing.");
+
+if (registeredCrab.InitialRegistrationDataVersion == 1 &&
+    registeredCrab.InitialBoxAllocationId == a.Id)
+{
+    if (req.StartTime.HasValue &&
+        req.StartTime.Value != a.StartTime)
+    {
+        throw AppException.Conflict(
+            "The canonical initial allocation start time " +
+            "cannot be modified.");
+    }
+
+    if (req.EndTime.HasValue &&
+        req.EndTime.Value != a.EndTime)
+    {
+        throw AppException.Conflict(
+            "The canonical initial allocation end time " +
+            "cannot be modified through history correction.");
+    }
+}
         var previous = JsonSerializer.Serialize(a);
         if (a.EndTime is null && req.EndTime.HasValue)
             throw AppException.Conflict("Không đóng phân bổ đang hoạt động qua sửa lịch sử; dùng chuyển hộp hoặc kết thúc vòng đời.");

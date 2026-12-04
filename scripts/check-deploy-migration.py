@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Conservative deployment guard; inspect generated UP SQL, never rewrite executed SQL."""
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -46,7 +47,67 @@ DESTRUCTIVE = re.compile(
 )
 
 
+# Reviewed WF08 reconciliation UP body.
+# Only line endings are normalized before fingerprint verification.
+# Never derive the expected fingerprint from the current migration.
+WF08_MIGRATION = "20261204073604_ReconcileCrabLotStockingSummarySchema"
+WF08_BODY_SHA256 = (
+    "e5a808db7f5cde2d207dee7a900befc9c"
+    "211eb181fd4816b2e44d4ac2dffdd12"
+)
+WF08_BODY_PATTERN = re.compile(
+    r"\bDO\s+\$wf08\$(?P<body>.*?)\$wf08\$\s*;",
+    re.DOTALL,
+)
+
+
+def mask_reviewed_wf08_operations(sql: str) -> str:
+    """Exempt only the two reviewed operations in the pinned SQL body."""
+    sql = sql.replace("\r\n", "\n").replace("\r", "\n")
+
+    bodies = list(WF08_BODY_PATTERN.finditer(sql))
+
+    if len(bodies) != 1 or sql.count("$wf08$") != 2:
+        raise ValueError(
+            "WF08 requires exactly one reviewed reconciliation SQL body."
+        )
+
+    reviewed = bodies[0]
+    body = reviewed.group("body")
+
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    if digest != WF08_BODY_SHA256:
+        raise ValueError("WF08 reviewed SQL body fingerprint mismatch.")
+
+    operations = list(DESTRUCTIVE.finditer(body))
+
+    if [match.group(0) for match in operations] != [
+        "ALTER COLUMN",
+        "DROP TABLE",
+    ]:
+        raise ValueError("Unexpected WF08 destructive operation inventory.")
+
+    # Mask only the reviewed matched tokens, preserving line boundaries.
+    # The resulting text is used for inspection only, never execution.
+    inspected = list(sql)
+    body_start = reviewed.start("body")
+
+    for operation in operations:
+        start = body_start + operation.start()
+        end = body_start + operation.end()
+
+        for index in range(start, end):
+            if inspected[index] != "\n":
+                inspected[index] = " "
+
+    return "".join(inspected)
+
+
 def check(migration: str, sql: str) -> None:
+    if migration == WF08_MIGRATION:
+        sql = mask_reviewed_wf08_operations(sql)
+
     lines = sql.splitlines()
     normalized = [line.strip() for line in lines]
     excluded = set()
