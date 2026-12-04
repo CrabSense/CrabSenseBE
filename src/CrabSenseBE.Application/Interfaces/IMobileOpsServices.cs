@@ -16,6 +16,7 @@ public interface IBoxDetailService
         string code, CancellationToken ct = default);
 
     Task<ApiResponse<BoxCrabItemDto>> AddCrabAsync(Guid boxId, MobileAddCrabRequest req, CancellationToken ct = default);
+     
 }
 
 public interface IFarmOperationService

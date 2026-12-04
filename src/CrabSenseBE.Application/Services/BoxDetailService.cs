@@ -155,18 +155,18 @@ public class BoxDetailService : IBoxDetailService
         return ApiResponse<IEnumerable<BoxVideoItemDto>>.Ok(list);
     }
 
-    public async Task<ApiResponse<object>> ResolveQrAsync(string code, CancellationToken ct = default)
-    {
-        if (string.IsNullOrWhiteSpace(code))
-            throw AppException.BadRequest("QR code is required.");
+    // public async Task<ApiResponse<object>> ResolveQrAsync(string code, CancellationToken ct = default)
+    // {
+    //     if (string.IsNullOrWhiteSpace(code))
+    //         throw AppException.BadRequest("QR code is required.");
 
-        var scan = await _boxQr.ScanAsync(code.Trim(), ct);
-        if (!scan.Success || scan.Data?.Box is null)
-            throw AppException.NotFound("Box for QR code");
+    //     var scan = await _boxQr.ScanAsync(code.Trim(), ct);
+    //     if (!scan.Success || scan.Data?.Box is null)
+    //         throw AppException.NotFound("Box for QR code");
 
-        await _areas.EnsureBoxAsync(scan.Data.Box.Id, manage: false, ct);
-        return ApiResponse<object>.Ok(new { boxId = scan.Data.Box.Id.ToString() });
-    }
+    //     await _areas.EnsureBoxAsync(scan.Data.Box.Id, manage: false, ct);
+    //     return ApiResponse<object>.Ok(new { boxId = scan.Data.Box.Id.ToString() });
+    // }
 
     public async Task<ApiResponse<BoxQrQuickResultDto>> GetQuickResultByQrAsync(
         string code, CancellationToken ct = default)
@@ -555,6 +555,26 @@ public class BoxDetailService : IBoxDetailService
             CarapaceLengthMm: crab.CarapaceLengthMm,
             CarapaceWidthMm: crab.CarapaceWidthMm,
             ImageUrls: JsonStringList.Parse(crab.ImageUrlsJson)));
+    }
+
+    public async Task<ApiResponse<object>> ResolveQrAsync(
+    string code,
+    CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+            throw AppException.BadRequest("QR code is required.");
+
+        // Giải mã mã QR; bước này cũng xác nhận QR đang hoạt động và gắn với hộp.
+        var scan = await _boxQr.ScanAsync(code.Trim(), ct);
+        if (!scan.Success || scan.Data?.Box is null)
+            throw AppException.NotFound("Mã QR không hợp lệ hoặc không gắn với hộp nào.");
+
+        var boxId = scan.Data.Box.Id;
+
+        // Xác định khu qua hộp → dãy → khu, rồi từ chối nếu Staff không được phân công khu đó.
+        await _areas.EnsureBoxAsync(boxId, manage: false, ct);
+
+        return ApiResponse<object>.Ok(new { boxId = boxId.ToString() });
     }
 
     /// Cùng quy tắc với FarmingService: BoxId snapshot, rồi allocation đang mở.
