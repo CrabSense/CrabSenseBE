@@ -29,12 +29,54 @@ internal static partial class CrabLotStockingSummaryValidator
             CrabLotStockingSummary? summary,
             DateTime evaluatedAt)
     {
+        return ValidateStructureCore(
+            lot,
+            assignment,
+            summary,
+            evaluatedAt,
+            submitted: false);
+    }
+
+    /// <summary>
+    /// Validates structural integrity for a pending
+    /// submitted summary before Manager approval.
+    ///
+    /// This does not establish authorization or complete
+    /// snapshot integrity, and must not be used as a
+    /// mandatory rejection precondition.
+    /// </summary>
+    internal static CrabLotStockingSummaryValidityResult?
+        ValidateSubmittedStructure(
+            CrabLot lot,
+            CrabLotStockingAssignment assignment,
+            CrabLotStockingSummary? summary,
+            DateTime evaluatedAt)
+    {
+        return ValidateStructureCore(
+            lot,
+            assignment,
+            summary,
+            evaluatedAt,
+            submitted: true);
+    }
+
+    private static CrabLotStockingSummaryValidityResult?
+        ValidateStructureCore(
+            CrabLot lot,
+            CrabLotStockingAssignment assignment,
+            CrabLotStockingSummary? summary,
+            DateTime evaluatedAt,
+            bool submitted)
+    {
         ArgumentNullException.ThrowIfNull(lot);
         ArgumentNullException.ThrowIfNull(assignment);
 
         EnsureEvaluationTimestamp(evaluatedAt);
 
-        if (!IsWorkflowEligible(lot, assignment))
+        if (!IsWorkflowEligible(
+                lot,
+                assignment,
+                submitted))
         {
             return CrabLotStockingSummaryValidityResult
                 .Ineligible(evaluatedAt);
@@ -62,7 +104,8 @@ internal static partial class CrabLotStockingSummaryValidator
                 lot,
                 assignment,
                 summary,
-                evaluatedAt))
+                evaluatedAt,
+                submitted))
         {
             return CrabLotStockingSummaryValidityResult.Invalid(
                 CrabLotStockingSummaryValidityIssue
@@ -115,7 +158,8 @@ internal static partial class CrabLotStockingSummaryValidator
     /// </summary>
     private static bool IsWorkflowEligible(
         CrabLot lot,
-        CrabLotStockingAssignment assignment)
+        CrabLotStockingAssignment assignment,
+        bool submitted)
     {
         return
             lot.Id != Guid.Empty &&
@@ -124,10 +168,13 @@ internal static partial class CrabLotStockingSummaryValidator
 
             assignment.CrabLotId == lot.Id &&
 
-            lot.Status == CrabLotStatuses.Allocating &&
-
-            assignment.Status ==
-                CrabLotStockingAssignmentStatus.InProgress &&
+            (submitted
+                ? lot.Status == CrabLotStatuses.PendingApproval &&
+                  assignment.Status ==
+                      CrabLotStockingAssignmentStatus.SummarySubmitted
+                : lot.Status == CrabLotStatuses.Allocating &&
+                  assignment.Status ==
+                      CrabLotStockingAssignmentStatus.InProgress) &&
 
             lot.ClosedAt is null &&
 
@@ -186,26 +233,58 @@ internal static partial class CrabLotStockingSummaryValidator
         CrabLot lot,
         CrabLotStockingAssignment assignment,
         CrabLotStockingSummary summary,
-        DateTime evaluatedAt)
+        DateTime evaluatedAt,
+        bool submitted)
     {
         if (summary.GeneratedByUserId == Guid.Empty ||
             summary.GeneratedByUserId !=
                 assignment.AssignedStaffUserId ||
-            summary.Revision != 1 ||
+            summary.Revision <= 0 ||
             summary.ConcurrencyVersion < 0L ||
             !string.Equals(
                 summary.Status,
-                CrabLotStockingSummaryStatuses.Draft,
+                submitted
+                    ? CrabLotStockingSummaryStatuses.Submitted
+                    : CrabLotStockingSummaryStatuses.Draft,
                 StringComparison.Ordinal))
         {
             return false;
         }
 
-        if (summary.SubmittedByUserId.HasValue ||
-            summary.SubmittedAt.HasValue ||
-            summary.ReviewedByUserId.HasValue ||
+        // Neither a working draft nor a pending submitted
+        // revision may contain completed review metadata.
+        if (summary.ReviewedByUserId.HasValue ||
             summary.ReviewedAt.HasValue ||
             summary.ReviewNotes is not null)
+        {
+            return false;
+        }
+
+        if (submitted)
+        {
+            if (summary.SubmittedByUserId !=
+                    assignment.AssignedStaffUserId ||
+                summary.SubmittedByUserId !=
+                    summary.GeneratedByUserId ||
+                summary.SubmittedAt is not DateTime submittedAt ||
+                !IsValidUtcTimestamp(submittedAt) ||
+                submittedAt < summary.CreatedAt ||
+                submittedAt < summary.GeneratedAt ||
+                submittedAt > evaluatedAt ||
+                summary.UpdatedAt is not DateTime submissionUpdate ||
+                !IsValidUtcTimestamp(submissionUpdate) ||
+                submissionUpdate < submittedAt ||
+                submissionUpdate > evaluatedAt ||
+                assignment.UpdatedAt is not DateTime assignmentUpdate ||
+                !IsValidUtcTimestamp(assignmentUpdate) ||
+                assignmentUpdate < submittedAt ||
+                assignmentUpdate > evaluatedAt)
+            {
+                return false;
+            }
+        }
+        else if (summary.SubmittedByUserId.HasValue ||
+                 summary.SubmittedAt.HasValue)
         {
             return false;
         }

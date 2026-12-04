@@ -16,7 +16,7 @@ internal static partial class CrabLotStockingSummaryValidator
     /// This method never generates, regenerates, submits,
     /// approves, or modifies a stocking summary.
     /// </summary>
-    internal static async Task<
+    internal static Task<
         CrabLotStockingSummaryValidityResult>
         EvaluateAsync(
             CrabLot lot,
@@ -26,6 +26,57 @@ internal static partial class CrabLotStockingSummaryValidator
             DateTime evaluatedAt,
             CancellationToken ct = default)
     {
+        return EvaluateCoreAsync(
+            lot,
+            assignment,
+            summary,
+            sourceResolver,
+            evaluatedAt,
+            submitted: false,
+            ct: ct);
+    }
+
+    /// <summary>
+    /// Revalidates a submitted revision against its stored
+    /// snapshot and the current canonical registration source.
+    ///
+    /// Authorization and exact revision resolution must
+    /// already have been established by the caller.
+    ///
+    /// Only a Valid result permits Manager approval.
+    /// Rejection must not require this evaluation to succeed.
+    /// </summary>
+    internal static Task<
+        CrabLotStockingSummaryValidityResult>
+        EvaluateSubmittedAsync(
+            CrabLot lot,
+            CrabLotStockingAssignment assignment,
+            CrabLotStockingSummary? summary,
+            CrabLotStockingSummarySourceResolver sourceResolver,
+            DateTime evaluatedAt,
+            CancellationToken ct = default)
+    {
+        return EvaluateCoreAsync(
+            lot,
+            assignment,
+            summary,
+            sourceResolver,
+            evaluatedAt,
+            submitted: true,
+            ct: ct);
+    }
+
+    private static async Task<
+        CrabLotStockingSummaryValidityResult>
+        EvaluateCoreAsync(
+            CrabLot lot,
+            CrabLotStockingAssignment assignment,
+            CrabLotStockingSummary? summary,
+            CrabLotStockingSummarySourceResolver sourceResolver,
+            DateTime evaluatedAt,
+            bool submitted,
+            CancellationToken ct)
+    {
         ArgumentNullException.ThrowIfNull(lot);
 
         ArgumentNullException.ThrowIfNull(assignment);
@@ -34,8 +85,13 @@ internal static partial class CrabLotStockingSummaryValidator
 
         ct.ThrowIfCancellationRequested();
 
-        var structuralFailure =
-            ValidateStructure(
+        var structuralFailure = submitted
+            ? ValidateSubmittedStructure(
+                lot,
+                assignment,
+                summary,
+                evaluatedAt)
+            : ValidateStructure(
                 lot,
                 assignment,
                 summary,

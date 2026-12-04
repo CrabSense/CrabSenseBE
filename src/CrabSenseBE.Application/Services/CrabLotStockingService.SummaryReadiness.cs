@@ -20,6 +20,7 @@ public sealed partial class CrabLotStockingService
         CrabLotStockingSummarySubmissionContext>
         RequireSubmissionReadySummaryAsync(
             Guid crabLotId,
+            Guid summaryId,
             uint expectedLotVersion,
             long expectedAssignmentVersion,
             long expectedSummaryVersion,
@@ -31,6 +32,12 @@ public sealed partial class CrabLotStockingService
         {
             throw AppException.BadRequest(
                 "Crab lot identifier is required.");
+        }
+
+        if (summaryId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Stocking summary identifier is required.");
         }
 
         if (expectedAssignmentVersion < 0L)
@@ -80,21 +87,27 @@ public sealed partial class CrabLotStockingService
                 ct))
             .ToArray();
 
-        if (existingSummaries.Length == 0)
+        var revisionContext =
+            CrabLotStockingSummaryRevisionResolver.Resolve(
+                lot,
+                assignment,
+                existingSummaries);
+
+        var summary = revisionContext.WorkingDraft;
+
+        if (summary is null)
         {
             throw AppException.Conflict(
-                "A stocking summary must be generated " +
-                "before submission.");
+                "A working stocking summary must be " +
+                "generated before submission.");
         }
 
-        if (existingSummaries.Length != 1)
+        if (summary.Id != summaryId)
         {
             throw AppException.Conflict(
-                "The crab lot contains inconsistent " +
-                "stocking summary records.");
+                "The requested stocking summary is not " +
+                "the current working revision.");
         }
-
-        var summary = existingSummaries[0];
 
         // Validate canonical summary ownership and
         // working draft metadata before proceeding.

@@ -674,8 +674,9 @@ public async Task<IActionResult> RegisterStockingCrabs(
 
 
     /// <summary>
-    /// [WF-01] Returns the authorized working stocking
-    /// summary, registration progress, and current validity.
+    /// [WF-01] Returns the authorized current stocking
+    /// summary, revision metadata, registration progress,
+    /// and applicable validity.
     /// </summary>
     /// <remarks>
     /// Access is restricted to the currently authorized
@@ -686,14 +687,22 @@ public async Task<IActionResult> RegisterStockingCrabs(
     /// ownership of every farming area associated
     /// with the crab lot.
     ///
-    /// The summary is revalidated against the current
-    /// persisted canonical registration source.
+    /// Draft and Submitted revisions are evaluated against
+    /// the current persisted canonical registration source.
+    ///
+    /// Approved revisions are represented by historical
+    /// metadata without reinterpreting the approval decision.
+    ///
+    /// Rejected revisions remain historical records and
+    /// are not selected as current working summaries.
     ///
     /// Missing, stale, invalid, and ineligible summaries
     /// are represented through the computed validity contract.
     ///
     /// Invalid and ineligible snapshot contents are not
-    /// exposed in the response.
+    /// exposed in the response. Canonically resolved
+    /// revision metadata remains available independently
+    /// from the snapshot payload.
     ///
     /// This operation does not modify persisted state
     /// or concurrency versions.
@@ -722,6 +731,182 @@ public async Task<IActionResult> RegisterStockingCrabs(
     }
 
 
+
+    /// <summary>
+    /// [WF-01] Submits the exact current working stocking
+    /// summary revision for Manager approval.
+    /// </summary>
+    /// <remarks>
+    /// Only the currently assigned and authorized Farm Staff
+    /// member may submit the summary.
+    ///
+    /// The lot, assignment and summary expected versions
+    /// must match their persisted values.
+    ///
+    /// Submission revalidates canonical registration
+    /// integrity and atomically transitions the lot to
+    /// PendingApproval, the assignment to SummarySubmitted,
+    /// and the summary to Submitted.
+    /// </remarks>
+    [HttpPost("{id:guid}/stocking/summary/{summaryId:guid}/submit")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingSummaryWorkflowResultDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> SubmitStockingSummary(
+        [FromRoute] Guid id,
+        [FromRoute] Guid summaryId,
+        [FromBody] SubmitCrabLotStockingSummaryRequest request,
+        [FromServices] ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.SubmitStockingSummaryAsync(
+                id,
+                summaryId,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// [WF-01] Approves the exact pending stocking
+    /// summary revision.
+    /// </summary>
+    /// <remarks>
+    /// Only the currently authorized responsible Farm
+    /// Manager may approve the submitted revision.
+    ///
+    /// Approval requires all expected versions and full
+    /// canonical submitted summary integrity.
+    ///
+    /// Successful approval completes the lot and assignment
+    /// and records the summary as Approved.
+    ///
+    /// Approval does not close the lot.
+    /// </remarks>
+    [HttpPost("{id:guid}/stocking/summary/{summaryId:guid}/approve")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingSummaryWorkflowResultDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> ApproveStockingSummary(
+        [FromRoute] Guid id,
+        [FromRoute] Guid summaryId,
+        [FromBody] ApproveCrabLotStockingSummaryRequest request,
+        [FromServices] ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.ApproveStockingSummaryAsync(
+                id,
+                summaryId,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// [WF-01] Rejects the exact pending stocking
+    /// summary revision.
+    /// </summary>
+    /// <remarks>
+    /// Only the currently authorized responsible Farm
+    /// Manager may reject the submitted revision.
+    ///
+    /// All expected versions and a nonblank rejection
+    /// reason are required.
+    ///
+    /// A stale or semantically invalid payload may be
+    /// rejected when authorization, identity, lifecycle,
+    /// and concurrency requirements are satisfied.
+    ///
+    /// Rejection preserves the historical submitted
+    /// revision and reopens the stocking workflow.
+    /// </remarks>
+    [HttpPost("{id:guid}/stocking/summary/{summaryId:guid}/reject")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [Consumes("application/json")]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingSummaryWorkflowResultDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
+    public async Task<IActionResult> RejectStockingSummary(
+        [FromRoute] Guid id,
+        [FromRoute] Guid summaryId,
+        [FromBody] RejectCrabLotStockingSummaryRequest request,
+        [FromServices] ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.RejectStockingSummaryAsync(
+                id,
+                summaryId,
+                request,
+                ct);
+
+        return Ok(response);
+    }
+
+    /// <summary>
+    /// [WF-01] Returns authorized stocking summary
+    /// revision history in ascending revision order.
+    /// </summary>
+    /// <remarks>
+    /// Uses the same persisted authorization boundary
+    /// as the current stocking summary read operation.
+    ///
+    /// Includes canonical revision identities, versions,
+    /// submission metadata and historical review decisions.
+    ///
+    /// Historical snapshot payloads are not exposed.
+    /// Inconsistent canonical history is rejected.
+    ///
+    /// This operation does not modify persisted state.
+    /// </remarks>
+    [HttpGet("{id:guid}/stocking/summary/history")]
+    [Authorize(Roles = AppRoles.FarmPortal)]
+    [ProducesResponseType(
+        typeof(ApiResponse<CrabLotStockingSummaryHistoryDto>),
+        StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> GetStockingSummaryHistory(
+        [FromRoute] Guid id,
+        [FromServices] ICrabLotStockingService stockingService,
+        CancellationToken ct)
+    {
+        var response =
+            await stockingService.GetStockingSummaryHistoryAsync(
+                id,
+                ct);
+
+        return Ok(response);
+    }
 
     /// <summary>
     /// [WF-01] Returns authorized details of a

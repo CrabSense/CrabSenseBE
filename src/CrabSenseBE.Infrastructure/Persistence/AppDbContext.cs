@@ -341,6 +341,7 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<AiManagedService>().Property(x => x.CommandId).IsConcurrencyToken();
         modelBuilder.Entity<AiModelVersion>().HasIndex(x => new { x.AiServiceId, x.Version }).IsUnique();
         // 2026-12-04 13:53 (+07): khóa chính cố định Id = 1, chỉ có một dòng cấu hình.
+        modelBuilder.Entity<MoltingServiceSetting>().Property(x => x.Id).ValueGeneratedNever();
         modelBuilder.Entity<MoltingServiceSetting>().Property(x => x.BaseUrl).HasMaxLength(300);
         modelBuilder.Entity<MoltingServiceSetting>().Property(x => x.ApiKeyCipher).HasColumnType("bytea");
         modelBuilder.Entity<AiCameraAssignment>().HasIndex(x => new { x.AiServiceId, x.DeviceId }).IsUnique();
@@ -2584,7 +2585,8 @@ private void ApplyAutomaticUpdatedAt()
         if (entry.Entity is CrabLot
             or CrabLotInspectionAssignment
             or CrabLotInspectionReport
-            or CrabLotStockingAssignment)
+            or CrabLotStockingAssignment
+            or CrabLotStockingSummary)
         {
             var updatedAtProperty =
                 entry.Property(entity => entity.UpdatedAt);
