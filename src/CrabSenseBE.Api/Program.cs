@@ -48,6 +48,9 @@ builder.Services.AddHostedService<RailScheduleWorker>();
 // 2026-11-29 20:15 (+07): đưa ảnh khung ray vào hàng AI.
 builder.Services.AddScoped<RailAiQueue>();
 builder.Services.AddHttpClient<WaterAiClient>().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient<ICrabMoltingDetectionClient, CrabMoltingDetectionClient>(client =>
+    client.Timeout = TimeSpan.FromSeconds(90))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 // ─── JWT Authentication ─────────────────────────────────────────────────────
 builder.Services.AddCrabSenseJwtAuthentication(builder.Configuration);
