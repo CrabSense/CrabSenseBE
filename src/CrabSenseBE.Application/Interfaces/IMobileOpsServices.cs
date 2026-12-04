@@ -49,6 +49,7 @@ public interface IManualInspectionService
 public interface IAiOpsService
 {
     Task<ApiResponse<AiDetectionDto>> AnalyzeAsync(AiAnalyzeRequest req, CancellationToken ct = default);
+    Task<byte[]> GetDetectionImageAsync(Guid detectionId, CancellationToken ct = default);
     Task<ApiResponse<IEnumerable<AiDetectionDto>>> ListDetectionsAsync(
         Guid? boxId = null, Guid? mediaId = null, CancellationToken ct = default);
     /// <summary>Lọc theo khu (qua hộp→dãy→khu hoặc camera) và giới hạn số bản ghi mới nhất.</summary>

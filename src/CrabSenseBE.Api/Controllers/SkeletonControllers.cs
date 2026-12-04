@@ -258,6 +258,14 @@ public class AiController : ControllerBase
         [FromBody] AiAnalyzeRequest req, CancellationToken ct = default)
         => Ok(await _ai.AnalyzeAsync(req, ct));
 
+    /// <summary>[READ] Get the annotated image for a detection in the caller's farm area.</summary>
+    [HttpGet("detections/{detectionId:guid}/image")]
+    public async Task<IActionResult> DetectionImage(Guid detectionId, CancellationToken ct = default)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        return File(await _ai.GetDetectionImageAsync(detectionId, ct), "image/jpeg");
+    }
+
     /// <summary>[CREATE] Submit AI feedback</summary>
     [HttpPost("feedback")]
     public async Task<IActionResult> Feedback(

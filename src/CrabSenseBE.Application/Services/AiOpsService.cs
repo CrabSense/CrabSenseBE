@@ -13,12 +13,20 @@ public class AiOpsService : IAiOpsService
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
     private readonly MediaAssetAreaGuard _mediaAreas;
+    private readonly IMediaStorageService? _mediaStorage;
+    private readonly ICrabMoltingDetectionClient? _moltingDetector;
 
-    public AiOpsService(IUnitOfWork uow, ICurrentUserService? currentUser = null)
+    public AiOpsService(
+        IUnitOfWork uow,
+        ICurrentUserService? currentUser = null,
+        IMediaStorageService? mediaStorage = null,
+        ICrabMoltingDetectionClient? moltingDetector = null)
     {
         _uow = uow;
         _areas = new FarmAreaScope(uow, currentUser);
         _mediaAreas = new MediaAssetAreaGuard(uow, currentUser);
+        _mediaStorage = mediaStorage;
+        _moltingDetector = moltingDetector;
     }
 
     public async Task<ApiResponse<AiDetectionDto>> AnalyzeAsync(
@@ -56,10 +64,8 @@ public class AiOpsService : IAiOpsService
         if (box is null && media is null)
             throw AppException.BadRequest("BoxId hoặc MediaId có liên kết khu là bắt buộc.");
 
-        // A current-state rule engine cannot analyze historical pixels/video.
-        // Never assign today's occupant or current sensor state to historical media.
         if (media is not null)
-            throw new AppException("Phân tích ảnh/video cần AI inference thật; chưa được tích hợp.", 501);
+            return await AnalyzeImageAsync(media, box, boxId, ct);
 
         // Build recommendation from live farm signals (not image inference).
         var (detectionType, confidence, note, health) =
@@ -110,6 +116,110 @@ public class AiOpsService : IAiOpsService
         Device? dev = deviceId is Guid did ? await _uow.Devices.GetByIdAsync(did, ct) : null;
         Crab? crab = crabId is Guid cid ? await _uow.Crabs.GetByIdAsync(cid, ct) : null;
         return ApiResponse<AiDetectionDto>.Ok(Map(detection, dev, box, row, crab), "Đã đánh giá trạng thái hiện tại bằng quy tắc; không phải AI nhận diện ảnh.");
+    }
+
+    private async Task<ApiResponse<AiDetectionDto>> AnalyzeImageAsync(
+        MediaAsset media, Box? box, Guid? boxId, CancellationToken ct)
+    {
+        var contentType = media.ContentType.Trim();
+        if (media.Category != "image" || media.SizeBytes <= 0 || media.SizeBytes > 10L * 1024 * 1024 ||
+            !(contentType.Equals("image/jpeg", StringComparison.OrdinalIgnoreCase) ||
+              contentType.Equals("image/png", StringComparison.OrdinalIgnoreCase) ||
+              contentType.Equals("image/webp", StringComparison.OrdinalIgnoreCase)))
+            throw AppException.BadRequest("AI nhận diện cua lột chỉ nhận ảnh JPEG, PNG hoặc WebP tối đa 10 MB.");
+        if (box is null || boxId is null)
+            throw AppException.BadRequest("Ảnh nhận diện cua lột phải được liên kết với một hộp.");
+        if (_mediaStorage is null || _moltingDetector is null)
+            throw new AppException("Dịch vụ nhận diện cua lột chưa được cấu hình.", 503);
+
+        var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, ct)
+            ?? throw AppException.NotFound("Farming row");
+        await _areas.EnsureAsync(row.FarmingAreaId, manage: false, ct);
+
+        if (!media.IsShared)
+            await _mediaStorage.EnsurePrivateAccessAsync(media.StorageKey, ct);
+        await using var image = await _mediaStorage.DownloadAsync(media.StorageKey, ct);
+        var result = await _moltingDetector.DetectAsync(image, media.FileName, contentType, ct);
+
+        var detection = new AiDetection
+        {
+            FarmingAreaId = row.FarmingAreaId,
+            CrabId = media.CrabId,
+            DeviceId = media.DeviceId,
+            BoxId = box.Id,
+            MediaId = media.Id,
+            ModelVersion = result.ModelVersion,
+            DetectionType = result.Label,
+            Confidence = result.Confidence,
+            ResultJson = JsonSerializer.Serialize(new
+            {
+                source = "crab-molting-detection-ai",
+                isModelInference = true,
+                predictedLabel = result.PredictedLabel,
+                confidence = result.Confidence,
+                modelVersion = result.ModelVersion,
+                annotatedImageUrl = result.AnnotatedImageUrl
+            }),
+            Status = "completed",
+            DetectedAt = DateTime.UtcNow
+        };
+        detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
+        await _uow.AiDetections.AddAsync(detection, ct);
+        await _uow.SaveChangesAsync(ct);
+
+        var device = media.DeviceId is Guid deviceId
+            ? await _uow.Devices.GetByIdAsync(deviceId, ct)
+            : null;
+        var crab = media.CrabId is Guid crabId
+            ? await _uow.Crabs.GetByIdAsync(crabId, ct)
+            : null;
+        return ApiResponse<AiDetectionDto>.Ok(
+            Map(detection, device, box, row, crab),
+            "Image analyzed by the crab molting detection service.");
+    }
+
+    public async Task<byte[]> GetDetectionImageAsync(Guid detectionId, CancellationToken ct = default)
+    {
+        if (detectionId == Guid.Empty)
+            throw AppException.BadRequest("AI detection ID is required.");
+        var detection = await _uow.AiDetections.GetByIdAsync(detectionId, ct)
+            ?? throw AppException.NotFound("AI detection");
+
+        if (detection.FarmingAreaId is Guid areaId)
+            await _areas.EnsureAsync(areaId, manage: false, ct);
+        else if (detection.BoxId is Guid boxId)
+            await _areas.EnsureBoxAsync(boxId, manage: false, ct);
+        else if (detection.MediaId is Guid mediaId)
+        {
+            var media = await _uow.MediaAssets.GetByIdAsync(mediaId, ct)
+                ?? throw AppException.NotFound("MediaAsset");
+            await _mediaAreas.EnsureAsync(media, ct);
+        }
+        else
+            throw AppException.Forbidden("Không xác định được khu của AI detection.");
+
+        if (_moltingDetector is null)
+            throw new AppException("Dịch vụ nhận diện cua lột chưa được cấu hình.", 503);
+        if (string.IsNullOrWhiteSpace(detection.ResultJson))
+            throw AppException.NotFoundMessage("Annotated image is not available for this detection.");
+
+        string annotationUrl;
+        try
+        {
+            using var result = JsonDocument.Parse(detection.ResultJson);
+            if (result.RootElement.ValueKind != JsonValueKind.Object ||
+                !result.RootElement.TryGetProperty("annotatedImageUrl", out var url) ||
+                url.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(url.GetString()))
+                throw AppException.NotFoundMessage("Annotated image is not available for this detection.");
+            annotationUrl = url.GetString()!;
+        }
+        catch (JsonException)
+        {
+            throw AppException.Conflict("Stored AI detection result is invalid.");
+        }
+
+        return await _moltingDetector.GetAnnotationAsync(annotationUrl, ct);
     }
 
     private async Task<(string type, decimal confidence, string note, string health)> BuildHeuristicAsync(
@@ -310,5 +420,6 @@ public class AiOpsService : IAiOpsService
         dev?.Id ?? d.DeviceId, dev?.DeviceCode, d.ImagePath,
         box?.Code,
         crab?.Id ?? d.CrabId, crab is null ? null : (string.IsNullOrWhiteSpace(crab.Tag) ? crab.Code : crab.Tag),
-        row?.Id, row?.Name, d.FarmingAreaId ?? row?.FarmingAreaId, d.InferenceJobId.HasValue ? "model" : "rules");
+        row?.Id, row?.Name, d.FarmingAreaId ?? row?.FarmingAreaId,
+        d.InferenceJobId.HasValue || d.ModelVersion != "crabsense-heuristic-v1" ? "model" : "rules");
 }
