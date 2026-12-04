@@ -74,12 +74,24 @@ public sealed partial class CrabLotStockingService
                 ct))
             .ToArray();
 
+        var revisionContext =
+            CrabLotStockingSummaryRevisionResolver.Resolve(
+                lot,
+                assignment,
+                existingSummaries);
+
         var existingSummary =
             ResolveWorkingSummaryForGeneration(
-                existingSummaries,
+                revisionContext,
                 lot,
                 assignment,
                 request.ExpectedSummaryVersion);
+
+        // Existing drafts retain their identity and revision.
+        // A new working draft receives the next canonical
+        // revision after all previously rejected records.
+        var revision = existingSummary?.Revision ??
+            revisionContext.RequireNextRevision();
 
         // Resolve all canonical registration information
         // from persisted crab and history records.
@@ -108,6 +120,50 @@ public sealed partial class CrabLotStockingService
 
         var now = DateTime.UtcNow;
 
+        // Generation must not precede the current stocking
+        // workflow, including the latest rejection or
+        // subsequent effective registration correction.
+        if (now == default ||
+            now.Kind != DateTimeKind.Utc ||
+            assignment.StartedAt is not DateTime startedAt ||
+            startedAt == default ||
+            startedAt.Kind != DateTimeKind.Utc ||
+            now < startedAt ||
+            assignment.UpdatedAt is not DateTime assignmentUpdatedAt ||
+            assignmentUpdatedAt == default ||
+            assignmentUpdatedAt.Kind != DateTimeKind.Utc ||
+            now < assignmentUpdatedAt ||
+            (lot.UpdatedAt.HasValue &&
+             (lot.UpdatedAt.Value == default ||
+              lot.UpdatedAt.Value.Kind != DateTimeKind.Utc ||
+              now < lot.UpdatedAt.Value)))
+        {
+            throw AppException.Conflict(
+                "Summary generation cannot precede " +
+                "the latest stocking workflow mutation.");
+        }
+
+        // A new working revision may only follow a
+        // completed historical rejection. Never create
+        // a revision that the canonical resolver would
+        // reject because its creation precedes review.
+        if (existingSummary is null &&
+            revisionContext.LatestSummary is
+                CrabLotStockingSummary previousSummary)
+        {
+            if (previousSummary.Status !=
+                    CrabLotStockingSummaryStatuses.Rejected ||
+                previousSummary.ReviewedAt is not DateTime reviewedAt ||
+                reviewedAt == default ||
+                reviewedAt.Kind != DateTimeKind.Utc ||
+                now < reviewedAt)
+            {
+                throw AppException.Conflict(
+                    "A new stocking summary revision cannot " +
+                    "precede the previous rejection.");
+            }
+        }
+
         var isRegeneration =
             existingSummary is not null;
 
@@ -126,7 +182,7 @@ public sealed partial class CrabLotStockingService
                 ResponsibleManagerId =
                     assignment.AssignedByUserId,
 
-                Revision = 1,
+                Revision = revision,
 
                 Status =
                     CrabLotStockingSummaryStatuses.Draft,
@@ -262,11 +318,11 @@ public sealed partial class CrabLotStockingService
     }
 
     /// <summary>
-    /// Resolves the single working summary permitted
-    /// during STEP 08.
+    /// Resolves the current working draft from all canonical
+    /// summary revisions.
     ///
-    /// Existing submission or review records are not
-    /// overwritten by this operation.
+    /// This overload is shared by registration correction
+    /// and other callers that have not resolved history yet.
     /// </summary>
     private static CrabLotStockingSummary?
         ResolveWorkingSummaryForGeneration(
@@ -276,7 +332,48 @@ public sealed partial class CrabLotStockingService
             CrabLotStockingAssignment assignment,
             long? expectedSummaryVersion)
     {
-        if (existingSummaries.Count == 0)
+        var revisionContext =
+            CrabLotStockingSummaryRevisionResolver.Resolve(
+                lot,
+                assignment,
+                existingSummaries);
+
+        return ResolveWorkingSummaryForGeneration(
+            revisionContext,
+            lot,
+            assignment,
+            expectedSummaryVersion);
+    }
+
+    /// <summary>
+    /// Selects only the current working draft from a validated
+    /// revision context and enforces its expected version.
+    ///
+    /// Historical submitted and reviewed records are never
+    /// returned as working mutation targets.
+    /// </summary>
+    private static CrabLotStockingSummary?
+        ResolveWorkingSummaryForGeneration(
+            CrabLotStockingSummaryRevisionContext revisionContext,
+            CrabLot lot,
+            CrabLotStockingAssignment assignment,
+            long? expectedSummaryVersion)
+    {
+        if (assignment.Status !=
+                CrabLotStockingAssignmentStatus.InProgress ||
+            lot.Status != CrabLotStatuses.Allocating ||
+            lot.ClosedAt.HasValue ||
+            revisionContext.PendingSubmission is not null ||
+            revisionContext.ApprovedSummary is not null)
+        {
+            throw AppException.Conflict(
+                "A working summary mutation requires " +
+                "an active stocking workflow.");
+        }
+
+        var summary = revisionContext.WorkingDraft;
+
+        if (summary is null)
         {
             if (expectedSummaryVersion.HasValue)
             {
@@ -288,15 +385,6 @@ public sealed partial class CrabLotStockingService
             return null;
         }
 
-        if (existingSummaries.Count != 1)
-        {
-            throw AppException.Conflict(
-                "The crab lot contains inconsistent " +
-                "stocking summary records.");
-        }
-
-        var summary = existingSummaries.Single();
-
         EnsureWorkingSummaryIdentity(
             summary,
             lot,
@@ -307,7 +395,7 @@ public sealed partial class CrabLotStockingService
             throw AppException.Conflict(
                 "The working stocking summary already " +
                 "exists. Its expected concurrency version " +
-                "is required for regeneration.");
+                "is required for mutation.");
         }
 
         EnsureExpectedSummaryVersion(
@@ -334,7 +422,7 @@ public sealed partial class CrabLotStockingService
                 assignment.AssignedByUserId ||
             summary.GeneratedByUserId !=
                 assignment.AssignedStaffUserId ||
-            summary.Revision != 1 ||
+            summary.Revision <= 0 ||
             summary.ConcurrencyVersion < 0L)
         {
             throw AppException.Conflict(
@@ -370,6 +458,11 @@ public sealed partial class CrabLotStockingService
                 "The working stocking summary contains " +
                 "invalid generation metadata.");
         }
+
+        // The existing checks preserve Application conflict
+        // semantics. The Domain guard additionally protects
+        // the working draft mutation boundary.
+        summary.EnsureWorkingDraft();
     }
 
     private static void EnsureExpectedSummaryVersion(

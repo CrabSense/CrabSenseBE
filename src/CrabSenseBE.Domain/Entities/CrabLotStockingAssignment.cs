@@ -790,4 +790,186 @@ private void EnsureActiveRegistrationState(CrabLot lot)
 
         return normalized;
     }
+
+    /// <summary>
+    /// Records submission of a canonically validated stocking
+    /// summary by the assigned Staff member.
+    /// The caller owns authorization and atomic persistence.
+    /// </summary>
+    public void SubmitSummary(
+        CrabLot lot,
+        Guid staffUserId,
+        DateTime submittedAt)
+    {
+        ArgumentNullException.ThrowIfNull(lot);
+
+        EnsureMatchingLot(lot);
+
+        EnsureActiveRegistrationState(lot);
+
+        ValidateRequiredIdentifier(
+            staffUserId,
+            nameof(staffUserId));
+
+        if (staffUserId != AssignedStaffUserId)
+        {
+            throw new InvalidOperationException(
+                "Only the assigned Staff may submit " +
+                "the stocking summary.");
+        }
+
+        ValidateMutationTimestamp(
+            submittedAt,
+            nameof(submittedAt));
+
+        var nextVersion = GetNextConcurrencyVersion();
+
+        Status =
+            CrabLotStockingAssignmentStatus.SummarySubmitted;
+
+        UpdatedAt = submittedAt;
+
+        ConcurrencyVersion = nextVersion;
+    }
+
+    /// <summary>
+    /// Completes the stocking assignment after approval
+    /// of the canonical submitted summary.
+    /// </summary>
+    public void ApproveSummary(
+        CrabLot lot,
+        Guid managerUserId,
+        DateTime reviewedAt)
+    {
+        ReviewSubmittedSummary(
+            lot,
+            managerUserId,
+            reviewedAt,
+            CrabLotStockingAssignmentStatus.Completed);
+    }
+
+    /// <summary>
+    /// Reopens stocking execution after rejection.
+    /// Assignment identity, target quantity, and original
+    /// stocking timestamps remain unchanged.
+    /// </summary>
+    public void RejectSummary(
+        CrabLot lot,
+        Guid managerUserId,
+        DateTime reviewedAt)
+    {
+        ReviewSubmittedSummary(
+            lot,
+            managerUserId,
+            reviewedAt,
+            CrabLotStockingAssignmentStatus.InProgress);
+    }
+
+    private void ReviewSubmittedSummary(
+        CrabLot lot,
+        Guid managerUserId,
+        DateTime reviewedAt,
+        CrabLotStockingAssignmentStatus nextStatus)
+    {
+        ArgumentNullException.ThrowIfNull(lot);
+
+        EnsureMatchingLot(lot);
+
+        EnsurePendingSummaryReviewState(lot);
+
+        ValidateRequiredIdentifier(
+            managerUserId,
+            nameof(managerUserId));
+
+        if (managerUserId != AssignedByUserId)
+        {
+            throw new InvalidOperationException(
+                "Only the responsible Manager may review " +
+                "the submitted stocking summary.");
+        }
+
+        ValidateMutationTimestamp(
+            reviewedAt,
+            nameof(reviewedAt));
+
+        var nextVersion = GetNextConcurrencyVersion();
+
+        Status = nextStatus;
+
+        UpdatedAt = reviewedAt;
+
+        ConcurrencyVersion = nextVersion;
+    }
+
+    /// <summary>
+    /// Validates the assignment's persisted review state.
+    /// Historical Staff activity and membership are not
+    /// prerequisites for Manager review.
+    /// </summary>
+    private void EnsurePendingSummaryReviewState(
+        CrabLot lot)
+    {
+        if (Status !=
+            CrabLotStockingAssignmentStatus.SummarySubmitted)
+        {
+            throw new InvalidOperationException(
+                "Review requires a submitted stocking assignment.");
+        }
+
+        if (Id == Guid.Empty ||
+            CrabLotId == Guid.Empty ||
+            InspectionReportId == Guid.Empty ||
+            FarmingAreaId == Guid.Empty ||
+            AssignedByUserId == Guid.Empty ||
+            AssignedStaffUserId == Guid.Empty ||
+            AssignedByUserId == AssignedStaffUserId ||
+            TargetQuantity <= 0 ||
+            ConcurrencyVersion < 0L)
+        {
+            throw new InvalidOperationException(
+                "The stocking assignment contains " +
+                "invalid persisted information.");
+        }
+
+        if (lot.ClosedAt.HasValue ||
+            !string.Equals(
+                lot.Status,
+                CrabLotStatuses.PendingApproval,
+                StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Review requires an open crab lot " +
+                "in the PendingApproval state.");
+        }
+
+        if (!IsValidUtcTimestamp(CreatedAt) ||
+            !IsValidUtcTimestamp(AssignedAt) ||
+            AssignedAt < CreatedAt)
+        {
+            throw new InvalidOperationException(
+                "The stocking assignment contains " +
+                "invalid assignment timestamps.");
+        }
+
+        if (StartedAt is not DateTime startedAt ||
+            lot.StockedAt is not DateTime stockedAt ||
+            !IsValidUtcTimestamp(startedAt) ||
+            !IsValidUtcTimestamp(stockedAt) ||
+            startedAt != stockedAt ||
+            startedAt < AssignedAt)
+        {
+            throw new InvalidOperationException(
+                "The stocking assignment contains " +
+                "inconsistent stocking timestamps.");
+        }
+
+        if (UpdatedAt is not DateTime updatedAt ||
+            !IsValidUtcTimestamp(updatedAt) ||
+            updatedAt < startedAt)
+        {
+            throw new InvalidOperationException(
+                "The stocking assignment contains " +
+                "invalid modification metadata.");
+        }
+    }
 }

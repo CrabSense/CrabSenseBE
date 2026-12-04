@@ -335,4 +335,100 @@ public sealed class CrabLotStockingSummaryReviewDto
     public uint LotConcurrencyVersion { get; set; }
 
     public long AssignmentConcurrencyVersion { get; set; }
+
+    /// <summary>
+    /// Metadata for the canonical current revision.
+    /// May be present when the snapshot cannot safely
+    /// be exposed through Summary.
+    /// </summary>
+    public CrabLotStockingSummaryRevisionMetadataDto?
+        CurrentSummaryMetadata { get; set; }
+
+    /// <summary>
+    /// Metadata for the most recent rejected revision.
+    /// This is not a working mutation target.
+    /// </summary>
+    public CrabLotStockingSummaryRevisionMetadataDto?
+        LatestRejectedSummaryMetadata { get; set; }
+
+    /// <summary>
+    /// Total canonical revision count, including
+    /// the current revision when present.
+    /// Null when revision history cannot be verified.
+    /// </summary>
+    public int? HistoryCount { get; set; }
+}
+
+/// <summary>
+/// Represents canonical revision lifecycle metadata
+/// without exposing snapshot or fingerprint contents.
+/// </summary>
+public sealed class CrabLotStockingSummaryRevisionMetadataDto
+{
+    public Guid SummaryId { get; set; }
+
+    public int Revision { get; set; }
+
+    public string Status { get; set; } = string.Empty;
+
+    public long ConcurrencyVersion { get; set; }
+
+    public Guid GeneratedByUserId { get; set; }
+
+    public DateTime GeneratedAt { get; set; }
+
+    public Guid? SubmittedByUserId { get; set; }
+
+    public DateTime? SubmittedAt { get; set; }
+
+    public Guid? ReviewedByUserId { get; set; }
+
+    public DateTime? ReviewedAt { get; set; }
+
+    public string? ReviewNotes { get; set; }
+
+    public DateTime? InvalidatedAt { get; set; }
+
+    public DateTime CreatedAt { get; set; }
+
+    public DateTime? UpdatedAt { get; set; }
+}
+
+/// <summary>
+/// Represents authorized canonical revision history.
+/// Revision metadata is ordered from oldest to newest.
+///
+/// Historical review decisions are independent of
+/// current registration source freshness.
+/// </summary>
+public sealed class CrabLotStockingSummaryHistoryDto
+{
+    public Guid CrabLotId { get; set; }
+
+    public Guid StockingAssignmentId { get; set; }
+
+    public Guid FarmingAreaId { get; set; }
+
+    public Guid ResponsibleManagerId { get; set; }
+
+    public Guid AssignedStaffUserId { get; set; }
+
+    public string LotStatus { get; set; } = string.Empty;
+
+    public string AssignmentStatus { get; set; } =
+        string.Empty;
+
+    public uint LotConcurrencyVersion { get; set; }
+
+    public long AssignmentConcurrencyVersion { get; set; }
+
+    public Guid? CurrentSummaryId { get; set; }
+
+    public int HistoryCount { get; set; }
+
+    public IReadOnlyList<
+        CrabLotStockingSummaryRevisionMetadataDto>
+        Revisions { get; set; } =
+            Array.Empty<
+                CrabLotStockingSummaryRevisionMetadataDto>();
 }

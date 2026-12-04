@@ -1042,13 +1042,13 @@ SELECT current_database() || '|' ||
         }
 
         if (
-            [int] $wf08Counters.GetAttribute("total") -ne 5 -or
-            [int] $wf08Counters.GetAttribute("executed") -ne 5 -or
-            [int] $wf08Counters.GetAttribute("passed") -ne 5 -or
+            [int] $wf08Counters.GetAttribute("total") -ne 10 -or
+            [int] $wf08Counters.GetAttribute("executed") -ne 10 -or
+            [int] $wf08Counters.GetAttribute("passed") -ne 10 -or
             [int] $wf08Counters.GetAttribute("failed") -ne 0 -or
             [int] $wf08Counters.GetAttribute("notExecuted") -ne 0
         ) {
-            throw "WF-08 requires exactly five executed and passed tests."
+            throw "WF-08/WF-09 requires exactly ten executed and passed tests."
         }
 
         $wf08TestResults = @(
@@ -1062,11 +1062,16 @@ SELECT current_database() || '|' ||
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_02_Authorization_EnforcesRoleOwnershipAndAssignmentScope",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_03_Correction_PreservesRegistrationAndInvalidatesDraft",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_04_Validity_DetectsStalenessAndSnapshotIntegrityFailures",
-            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic"
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_01_Submission_PersistsAtomicCanonicalTransition",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_02_Review_EnforcesResponsibleManagerAuthorization",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_03_Rejection_PreservesHistoryAndAllowsResubmission",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_04_Approval_PreservesHistoryAndEnablesIndependentClosure",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_05_ConcurrentReviewAndPersistenceFailure_RemainAtomic"
         )
 
-        if ($wf08TestResults.Count -ne 5) {
-            throw "Unexpected WF-08 test result count."
+        if ($wf08TestResults.Count -ne 10) {
+            throw "Unexpected WF-08/WF-09 test result count."
         }
 
         foreach ($expectedTest in $wf08ExpectedTests) {
@@ -1079,13 +1084,20 @@ SELECT current_database() || '|' ||
             )
 
             if ($matchingResults.Count -ne 1) {
-                throw "Missing successful WF-08 test: $expectedTest"
+                throw "Missing successful WF-08/WF-09 test: $expectedTest"
             }
 
-            Write-Host "WF08 PASS: $expectedTest"
+            if ($expectedTest -cmatch '\.CT08_') {
+                Write-Host "WF08 PASS: $expectedTest"
+            }
+            else {
+                Write-Host "WF09 PASS: $expectedTest"
+            }
         }
 
         Write-Output "WF08_STOCKING_SUMMARY_POSTGRES_TESTS_PASSED=5"
+        Write-Output "WF09_STOCKING_SUMMARY_POSTGRES_TESTS_PASSED=5"
+        Write-Output "WF08_WF09_STOCKING_SUMMARY_POSTGRES_TESTS_PASSED=10"
     }
     finally {
         foreach ($name in $wf08EnvironmentNames) {

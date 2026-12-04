@@ -2,6 +2,7 @@
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Farm;
 using CrabSenseBE.Domain.Entities;
+using CrabSenseBE.Domain.Enums;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -83,61 +84,87 @@ public sealed partial class CrabLotStockingService
 
         var evaluatedAt = DateTime.UtcNow;
 
-        // Multiple related summaries are not supported
-        // by the STEP 08 working draft contract.
-        //
-        // Never silently select an arbitrary record.
-        if (existingSummaries.Length > 1)
+        CrabLotStockingSummaryRevisionContext revisions;
+
+        try
         {
+            revisions =
+                CrabLotStockingSummaryRevisionResolver.Resolve(
+                    lot,
+                    assignment,
+                    existingSummaries);
+        }
+        catch (AppException exception)
+            when (exception.StatusCode == 409)
+        {
+            // Preserve the existing invalid-response contract.
+            // Never expose metadata from an unverified revision.
             var invalid =
-                CrabLotStockingSummaryValidityResult
-                    .Invalid(
-                        CrabLotStockingSummaryValidityIssue
-                            .SummaryIdentityMismatch,
-                        "The crab lot contains inconsistent " +
-                        "stocking summary records.",
-                        evaluatedAt);
+                CrabLotStockingSummaryValidityResult.Invalid(
+                    CrabLotStockingSummaryValidityIssue
+                        .SummaryIdentityMismatch,
+                    "The crab lot contains inconsistent " +
+                    "stocking summary revision records.",
+                    evaluatedAt);
 
             return ApiResponse<
-                CrabLotStockingSummaryReviewDto>
-                .Ok(
+                CrabLotStockingSummaryReviewDto>.Ok(
                     MapStockingSummaryReview(
                         context,
                         progress,
-                        hasSummary: true,
+                        hasSummary: existingSummaries.Length != 0,
                         summary: null,
                         validity: invalid));
         }
 
-        var workingSummary =
-            existingSummaries.SingleOrDefault();
+        var current =
+            ResolveCurrentSummaryForRead(revisions);
 
-        // The source resolver runs within this same
-        // read transaction and authorization boundary.
-        var sourceResolver =
-            new CrabLotStockingSummarySourceResolver(
-                _uow);
+        CrabLotStockingSummaryValidityResult validity;
 
-        var validity =
-            await CrabLotStockingSummaryValidator
-                .EvaluateAsync(
-                    lot,
-                    assignment,
-                    workingSummary,
-                    sourceResolver,
-                    evaluatedAt,
-                    ct);
+        if (revisions.ApprovedSummary is not null)
+        {
+            // Approval is a persisted historical decision.
+            // Do not reinterpret it as a working draft or
+            // revalidate its current source fingerprint.
+            validity =
+                CrabLotStockingSummaryValidityResult
+                    .Ineligible(evaluatedAt);
+        }
+        else
+        {
+            var sourceResolver =
+                new CrabLotStockingSummarySourceResolver(_uow);
+
+            validity = revisions.PendingSubmission is not null
+                ? await CrabLotStockingSummaryValidator
+                    .EvaluateSubmittedAsync(
+                        lot,
+                        assignment,
+                        current,
+                        sourceResolver,
+                        evaluatedAt,
+                        ct)
+                : await CrabLotStockingSummaryValidator
+                    .EvaluateAsync(
+                        lot,
+                        assignment,
+                        current,
+                        sourceResolver,
+                        evaluatedAt,
+                        ct);
+        }
 
         CrabLotStockingSummaryDto? summaryDto = null;
 
-        // Invalid or ineligible snapshots must not
-        // be parsed or exposed through the public DTO.
-        if (workingSummary is not null &&
+        // Only a validated current payload may be exposed.
+        // Invalid and historical payloads remain unparsed.
+        if (current is not null &&
             (validity.IsValid || validity.IsStale))
         {
             summaryDto =
                 MapStockingSummary(
-                    workingSummary,
+                    current,
                     lot,
                     assignment,
                     progress.TargetQuantity,
@@ -149,15 +176,40 @@ public sealed partial class CrabLotStockingService
             MapStockingSummaryReview(
                 context,
                 progress,
-                hasSummary: workingSummary is not null,
+                hasSummary: current is not null,
                 summary: summaryDto,
                 validity: validity);
+
+        response.CurrentSummaryMetadata =
+            current is null
+                ? null
+                : MapStockingSummaryRevisionMetadata(current);
+
+        var latestRejected = revisions.History
+            .LastOrDefault(item =>
+                item.Status ==
+                    CrabLotStockingSummaryStatuses.Rejected);
+
+        response.LatestRejectedSummaryMetadata =
+            latestRejected is null
+                ? null
+                : MapStockingSummaryRevisionMetadata(
+                    latestRejected);
+
+        response.HistoryCount = revisions.History.Count;
+
+        // A pending revision cannot be regenerated until
+        // the responsible Manager has rejected it.
+        if (revisions.PendingSubmission is not null ||
+            revisions.ApprovedSummary is not null)
+        {
+            response.Validity.RequiresRegeneration = false;
+        }
 
         ct.ThrowIfCancellationRequested();
 
         return ApiResponse<
-            CrabLotStockingSummaryReviewDto>
-            .Ok(response);
+            CrabLotStockingSummaryReviewDto>.Ok(response);
     }
 
     /// <summary>
@@ -336,6 +388,181 @@ public sealed partial class CrabLotStockingService
 
             AssignmentConcurrencyVersion =
                 assignment.ConcurrencyVersion
+        };
+    }
+
+    /// <summary>
+    /// Returns all canonical revision metadata using
+    /// the same persisted authorization as current reads.
+    /// </summary>
+    public Task<ApiResponse<CrabLotStockingSummaryHistoryDto>>
+        GetStockingSummaryHistoryAsync(
+            Guid crabLotId,
+            CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (crabLotId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Crab lot identifier is required.");
+        }
+
+        return ExecuteStockingReadAsync(
+            transactionCt =>
+                GetStockingSummaryHistoryCoreAsync(
+                    crabLotId,
+                    transactionCt),
+            ct);
+    }
+
+    private async Task<
+        ApiResponse<CrabLotStockingSummaryHistoryDto>>
+        GetStockingSummaryHistoryCoreAsync(
+            Guid crabLotId,
+            CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        // Establish authorization before loading history.
+        var context =
+            await _summaryReadAuthorizationGuard
+                .RequireReadAccessAsync(
+                    crabLotId,
+                    ct);
+
+        EnsureAuthorizedSummaryReadMapping(context);
+
+        var lot = context.Lot;
+        var assignment = context.Assignment;
+
+        // Resolve all related records, including conflicting
+        // references that must not be silently filtered out.
+        var existingSummaries = (
+            await _uow.CrabLotStockingSummaries.FindAsync(
+                item =>
+                    item.CrabLotId == lot.Id ||
+                    item.StockingAssignmentId == assignment.Id,
+                ct))
+            .ToArray();
+
+        // An inconsistent history must fail closed.
+        // Do not expose a partially validated history.
+        var revisions =
+            CrabLotStockingSummaryRevisionResolver.Resolve(
+                lot,
+                assignment,
+                existingSummaries);
+
+        var current =
+            ResolveCurrentSummaryForRead(revisions);
+
+        var metadata = revisions.History
+            .Select(MapStockingSummaryRevisionMetadata)
+            .ToArray();
+
+        var response =
+            new CrabLotStockingSummaryHistoryDto
+            {
+                CrabLotId = lot.Id,
+
+                StockingAssignmentId = assignment.Id,
+
+                FarmingAreaId = assignment.FarmingAreaId,
+
+                ResponsibleManagerId =
+                    assignment.AssignedByUserId,
+
+                AssignedStaffUserId =
+                    assignment.AssignedStaffUserId,
+
+                LotStatus = lot.Status,
+
+                AssignmentStatus =
+                    assignment.Status.ToString(),
+
+                LotConcurrencyVersion =
+                    lot.ConcurrencyVersion,
+
+                AssignmentConcurrencyVersion =
+                    assignment.ConcurrencyVersion,
+
+                CurrentSummaryId = current?.Id,
+
+                HistoryCount = metadata.Length,
+
+                Revisions = Array.AsReadOnly(metadata)
+            };
+
+        ct.ThrowIfCancellationRequested();
+
+        return ApiResponse<
+            CrabLotStockingSummaryHistoryDto>.Ok(response);
+    }
+
+    /// <summary>
+    /// Selects the current revision from an already
+    /// validated canonical revision context.
+    ///
+    /// Rejected revisions are historical records only.
+    /// </summary>
+    private static CrabLotStockingSummary?
+        ResolveCurrentSummaryForRead(
+            CrabLotStockingSummaryRevisionContext revisions)
+    {
+        ArgumentNullException.ThrowIfNull(revisions);
+
+        return revisions.WorkingDraft ??
+            revisions.PendingSubmission ??
+            revisions.ApprovedSummary;
+    }
+
+    /// <summary>
+    /// Maps metadata only. The caller must establish
+    /// canonical identity and read authorization first.
+    ///
+    /// This method does not parse persisted snapshots
+    /// or evaluate current registration source integrity.
+    /// </summary>
+    private static CrabLotStockingSummaryRevisionMetadataDto
+        MapStockingSummaryRevisionMetadata(
+            CrabLotStockingSummary summary)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+
+        return new CrabLotStockingSummaryRevisionMetadataDto
+        {
+            SummaryId = summary.Id,
+
+            Revision = summary.Revision,
+
+            Status = summary.Status,
+
+            ConcurrencyVersion =
+                summary.ConcurrencyVersion,
+
+            GeneratedByUserId =
+                summary.GeneratedByUserId,
+
+            GeneratedAt = summary.GeneratedAt,
+
+            SubmittedByUserId =
+                summary.SubmittedByUserId,
+
+            SubmittedAt = summary.SubmittedAt,
+
+            ReviewedByUserId =
+                summary.ReviewedByUserId,
+
+            ReviewedAt = summary.ReviewedAt,
+
+            ReviewNotes = summary.ReviewNotes,
+
+            InvalidatedAt = summary.InvalidatedAt,
+
+            CreatedAt = summary.CreatedAt,
+
+            UpdatedAt = summary.UpdatedAt
         };
     }
 }

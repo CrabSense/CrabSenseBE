@@ -163,4 +163,57 @@ Task<ApiResponse<CrabLotStockingSummaryReviewDto>>
     GetStockingSummaryAsync(
         Guid crabLotId,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Submits the exact current working stocking summary
+    /// using persisted assigned Staff authorization and
+    /// canonical integrity validation.
+    ///
+    /// The lot, stocking assignment, summary and audit
+    /// record are persisted atomically.
+    /// </summary>
+    Task<ApiResponse<CrabLotStockingSummaryWorkflowResultDto>>
+        SubmitStockingSummaryAsync(
+            Guid crabLotId,
+            Guid summaryId,
+            SubmitCrabLotStockingSummaryRequest request,
+            CancellationToken ct = default);
+
+    /// <summary>
+    /// Approves the exact pending submitted revision
+    /// using persisted responsible Manager authorization
+    /// and complete canonical integrity validation.
+    /// </summary>
+    Task<ApiResponse<CrabLotStockingSummaryWorkflowResultDto>>
+        ApproveStockingSummaryAsync(
+            Guid crabLotId,
+            Guid summaryId,
+            ApproveCrabLotStockingSummaryRequest request,
+            CancellationToken ct = default);
+
+    /// <summary>
+    /// Rejects the exact pending submitted revision
+    /// using persisted responsible Manager authorization
+    /// and a mandatory rejection reason.
+    ///
+    /// Rejection does not require valid snapshot contents.
+    /// </summary>
+    Task<ApiResponse<CrabLotStockingSummaryWorkflowResultDto>>
+        RejectStockingSummaryAsync(
+            Guid crabLotId,
+            Guid summaryId,
+            RejectCrabLotStockingSummaryRequest request,
+            CancellationToken ct = default);
+
+    /// <summary>
+    /// Returns canonical stocking summary revision metadata
+    /// within the existing persisted read authorization
+    /// and consistent-read transaction boundary.
+    ///
+    /// No snapshot payload or workflow mutation is exposed.
+    /// </summary>
+    Task<ApiResponse<CrabLotStockingSummaryHistoryDto>>
+        GetStockingSummaryHistoryAsync(
+            Guid crabLotId,
+            CancellationToken ct = default);
 }

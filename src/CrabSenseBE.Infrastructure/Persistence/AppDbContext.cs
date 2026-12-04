@@ -2579,7 +2579,8 @@ private void ApplyAutomaticUpdatedAt()
         if (entry.Entity is CrabLot
             or CrabLotInspectionAssignment
             or CrabLotInspectionReport
-            or CrabLotStockingAssignment)
+            or CrabLotStockingAssignment
+            or CrabLotStockingSummary)
         {
             var updatedAtProperty =
                 entry.Property(entity => entity.UpdatedAt);

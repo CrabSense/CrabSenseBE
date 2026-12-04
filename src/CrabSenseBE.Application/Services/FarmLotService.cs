@@ -1435,6 +1435,20 @@ private async Task<int> ResolveStockingTargetForClosureAsync(
 if (!hasInspectionAssignment &&
     stockingAssignments.Count == 0)
 {
+    // A summary without canonical workflow provenance
+    // must not be accepted through the legacy fallback.
+    var hasStockingSummary =
+        await _uow.CrabLotStockingSummaries.AnyAsync(
+            summary => summary.CrabLotId == lot.Id,
+            ct);
+
+    if (hasStockingSummary)
+    {
+        throw AppException.Conflict(
+            "The legacy crab lot contains inconsistent " +
+            "stocking summary records.");
+    }
+
     return Math.Max(
         0,
         lot.Quantity - lot.DeadOnArrival);
@@ -1559,6 +1573,34 @@ if (!hasInspectionAssignment &&
             "The crab lot and completed stocking " +
             "assignment contain inconsistent " +
             "stocking timestamps.");
+    }
+
+    ct.ThrowIfCancellationRequested();
+
+    // Resolve every related summary revision, including
+    // inconsistent lot or assignment references.
+    var existingSummaries =
+        (await _uow.CrabLotStockingSummaries.FindAsync(
+            summary =>
+                summary.CrabLotId == lot.Id ||
+                summary.StockingAssignmentId == assignment.Id,
+            ct))
+        .ToArray();
+
+    // Closure depends on the historical approval decision,
+    // not the freshness of the original stocking payload
+    // against subsequent operational data.
+    var revisions =
+        CrabLotStockingSummaryRevisionResolver.Resolve(
+            lot,
+            assignment,
+            existingSummaries);
+
+    if (revisions.ApprovedSummary is null)
+    {
+        throw AppException.Conflict(
+            "The crab lot requires an approved stocking " +
+            "summary before it can be closed.");
     }
 
     ct.ThrowIfCancellationRequested();

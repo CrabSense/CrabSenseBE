@@ -216,6 +216,20 @@ stockingAssignments
 uow.Setup(unit => unit.CrabLotStockingAssignments)
     .Returns(stockingAssignments.Object);
 
+// Legacy closure fixtures contain no canonical stocking summaries.
+var stockingSummaries =
+    new Mock<IRepository<CrabLotStockingSummary>>();
+
+stockingSummaries
+    .Setup(repository => repository.AnyAsync(
+        It.IsAny<System.Linq.Expressions.Expression<
+            Func<CrabLotStockingSummary, bool>>>(),
+        It.IsAny<CancellationToken>()))
+    .ReturnsAsync(false);
+
+uow.Setup(unit => unit.CrabLotStockingSummaries)
+    .Returns(stockingSummaries.Object);
+
 
 
         uow.SetupAuthorizationGraph(

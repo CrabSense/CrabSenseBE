@@ -69,6 +69,12 @@ private const string LocalProfile =
 private const string CiProfile =
     "CI";
 
+private const string Wf09LocalProfile =
+    "WF09Local";
+
+private const string Wf09LocalDatabase =
+    "crabsense_wf09_integration";
+
 private const int LocalPort =
     55432;
 
@@ -1031,6 +1037,2500 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
     Assert.Equal("Stale", final.Validity.Status);
 }
 
+    /// <summary>
+    /// CT09-01: Verifies canonical submission, authorization,
+    /// optimistic concurrency and committed lifecycle state.
+    /// </summary>
+    [Wf08PostgresFact]
+    public async Task CT09_01_Submission_PersistsAtomicCanonicalTransition()
+    {
+        using var timeout =
+            new CancellationTokenSource(TimeSpan.FromSeconds(120));
+
+        var ct = timeout.Token;
+        var scenario = await PrepareCompleteAsync(ct);
+
+        var draft = await GenerateAsync(
+            scenario,
+            Request(await ReadReviewAsync(scenario, ct)),
+            ct);
+
+        var review = await ReadReviewAsync(scenario, ct);
+
+        Assert.Equal("Valid", review.Validity.Status);
+        Assert.Equal("Draft", draft.Status);
+
+        var request = new SubmitCrabLotStockingSummaryRequest
+        {
+            ExpectedLotVersion = review.LotConcurrencyVersion,
+            ExpectedAssignmentVersion =
+                review.AssignmentConcurrencyVersion,
+            ExpectedSummaryVersion =
+                draft.SummaryConcurrencyVersion
+        };
+
+        CrabLotStockingSummary original;
+
+        await using (var db = CreateContext())
+        {
+            original = await db.Set<CrabLotStockingSummary>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == draft.Id, ct);
+        }
+
+        var before = await CaptureSummaryStateAsync(scenario, ct);
+
+        // Unauthorized actors must not mutate committed state.
+        foreach (var actorId in new[]
+        {
+            scenario.StaffBId,
+            scenario.StaffCId,
+            scenario.ManagerId,
+            scenario.OtherManagerId,
+            scenario.AdministratorId
+        })
+        {
+            await using var db = CreateContext();
+
+            var service = CreateStockingService(db, actorId);
+
+            var denied = await Assert.ThrowsAsync<AppException>(
+                () => service.SubmitStockingSummaryAsync(
+                    scenario.LotId, draft.Id, request, ct));
+
+            Assert.Equal(403, denied.StatusCode);
+        }
+
+        // Required versions must be explicitly supplied.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var invalid = await Assert.ThrowsAsync<AppException>(
+                () => service.SubmitStockingSummaryAsync(
+                    scenario.LotId,
+                    draft.Id,
+                    new SubmitCrabLotStockingSummaryRequest
+                    {
+                        ExpectedLotVersion =
+                            request.ExpectedLotVersion,
+                        ExpectedAssignmentVersion =
+                            request.ExpectedAssignmentVersion
+                    },
+                    ct));
+
+            Assert.Equal(400, invalid.StatusCode);
+        }
+
+        // Each concurrency token is an independent requirement.
+        var staleRequests =
+            new[]
+            {
+                new SubmitCrabLotStockingSummaryRequest
+                {
+                    ExpectedLotVersion =
+                        review.LotConcurrencyVersion + 1u,
+                    ExpectedAssignmentVersion =
+                        request.ExpectedAssignmentVersion,
+                    ExpectedSummaryVersion =
+                        request.ExpectedSummaryVersion
+                },
+                new SubmitCrabLotStockingSummaryRequest
+                {
+                    ExpectedLotVersion =
+                        request.ExpectedLotVersion,
+                    ExpectedAssignmentVersion =
+                        review.AssignmentConcurrencyVersion + 1L,
+                    ExpectedSummaryVersion =
+                        request.ExpectedSummaryVersion
+                },
+                new SubmitCrabLotStockingSummaryRequest
+                {
+                    ExpectedLotVersion =
+                        request.ExpectedLotVersion,
+                    ExpectedAssignmentVersion =
+                        request.ExpectedAssignmentVersion,
+                    ExpectedSummaryVersion =
+                        draft.SummaryConcurrencyVersion + 1L
+                }
+            };
+
+        foreach (var stale in staleRequests)
+        {
+            await using var db = CreateContext();
+
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var conflict = await Assert.ThrowsAsync<AppException>(
+                () => service.SubmitStockingSummaryAsync(
+                    scenario.LotId, draft.Id, stale, ct));
+
+            Assert.Equal(409, conflict.StatusCode);
+        }
+
+        Assert.Equal(
+            before,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        CrabLotStockingSummaryWorkflowResultDto submitted;
+
+        // Execute the authorized canonical transition.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var response = await service.SubmitStockingSummaryAsync(
+                scenario.LotId, draft.Id, request, ct);
+
+            Assert.True(response.Success);
+
+            submitted =
+                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
+                    response.Data);
+
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        Assert.Equal(scenario.LotId, submitted.CrabLotId);
+        Assert.Equal(draft.Id, submitted.SummaryId);
+        Assert.Equal(draft.StockingAssignmentId,
+            submitted.StockingAssignmentId);
+
+        Assert.Equal(draft.Revision, submitted.Revision);
+        Assert.Equal("Submitted", submitted.SummaryStatus);
+        Assert.Equal("PendingApproval", submitted.LotStatus);
+        Assert.Equal("SummarySubmitted", submitted.AssignmentStatus);
+
+        Assert.Equal(
+            review.LotConcurrencyVersion + 1u,
+            submitted.LotConcurrencyVersion);
+
+        Assert.Equal(
+            review.AssignmentConcurrencyVersion + 1L,
+            submitted.AssignmentConcurrencyVersion);
+
+        Assert.Equal(
+            draft.SummaryConcurrencyVersion + 1L,
+            submitted.SummaryConcurrencyVersion);
+
+        Assert.Equal(scenario.StaffAId, submitted.SubmittedByUserId);
+        Assert.NotNull(submitted.SubmittedAt);
+        Assert.Equal(DateTimeKind.Utc, submitted.SubmittedAt!.Value.Kind);
+        Assert.Null(submitted.ReviewedAt);
+        Assert.Null(submitted.ReviewedByUserId);
+        Assert.Null(submitted.ReviewNotes);
+        Assert.Equal(review.StockedAt, submitted.StockedAt);
+        Assert.Null(submitted.ClosedAt);
+
+        // Verify committed rows using an independent context.
+        await using (var db = CreateContext())
+        {
+            var lot = await db.Set<CrabLot>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == scenario.LotId, ct);
+
+            var assignment = await db.Set<CrabLotStockingAssignment>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == draft.StockingAssignmentId, ct);
+
+            var stored = await db.Set<CrabLotStockingSummary>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == draft.Id, ct);
+
+            Assert.Equal(CrabLotStatuses.PendingApproval, lot.Status);
+            Assert.Equal("SummarySubmitted", assignment.Status.ToString());
+            Assert.Equal("Submitted", stored.Status);
+
+            Assert.Equal(submitted.LotConcurrencyVersion,
+                lot.ConcurrencyVersion);
+
+            Assert.Equal(submitted.AssignmentConcurrencyVersion,
+                assignment.ConcurrencyVersion);
+
+            Assert.Equal(submitted.SummaryConcurrencyVersion,
+                stored.ConcurrencyVersion);
+
+            Assert.Equal(scenario.StaffAId, stored.SubmittedByUserId);
+            Assert.NotNull(stored.SubmittedAt);
+            Assert.Null(stored.ReviewedAt);
+            Assert.Null(stored.ReviewedByUserId);
+            Assert.Null(stored.ReviewNotes);
+
+            // Compare persisted timestamps to avoid database
+            // timestamp precision differences.
+            Assert.Equal(stored.SubmittedAt, stored.UpdatedAt);
+            Assert.Equal(stored.SubmittedAt, assignment.UpdatedAt);
+            Assert.Equal(stored.SubmittedAt, lot.UpdatedAt);
+
+            Assert.Equal(review.StockedAt, lot.StockedAt);
+            Assert.Equal(lot.StockedAt, assignment.StartedAt);
+            Assert.Null(lot.ClosedAt);
+
+            Assert.Equal(original.SnapshotJson, stored.SnapshotJson);
+            Assert.Equal(original.SourceFingerprint,
+                stored.SourceFingerprint);
+
+            Assert.Equal(original.GeneratedAt, stored.GeneratedAt);
+            Assert.Equal(original.GeneratedByUserId,
+                stored.GeneratedByUserId);
+
+            Assert.Equal(original.CreatedAt, stored.CreatedAt);
+            Assert.Equal(original.RegisteredCount, stored.RegisteredCount);
+            Assert.Equal(original.BoxCount, stored.BoxCount);
+            Assert.Equal(original.TotalInitialWeightGram,
+                stored.TotalInitialWeightGram);
+
+            Assert.Equal(original.Notes, stored.Notes);
+            Assert.Equal(original.InvalidatedAt, stored.InvalidatedAt);
+
+            Assert.Equal(
+                1,
+                await db.Set<CrabLotStockingSummary>()
+                    .CountAsync(x => x.CrabLotId == scenario.LotId, ct));
+
+            var audit = await db.OperationLogs.AsNoTracking()
+                .SingleAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "SUBMIT_STOCKING_SUMMARY",
+                    ct);
+
+            Assert.Equal(scenario.StaffAId, audit.UserId);
+        }
+
+        var pending = await ReadReviewAsync(scenario, ct);
+
+        Assert.Equal("PendingApproval", pending.LotStatus);
+        Assert.Equal("SummarySubmitted", pending.AssignmentStatus);
+        Assert.Equal("Valid", pending.Validity.Status);
+        Assert.Equal("Submitted", pending.Summary!.Status);
+
+        var committed =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        // A duplicate request must fail even with current versions.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var duplicate = await Assert.ThrowsAsync<AppException>(
+                () => service.SubmitStockingSummaryAsync(
+                    scenario.LotId,
+                    draft.Id,
+                    new SubmitCrabLotStockingSummaryRequest
+                    {
+                        ExpectedLotVersion =
+                            submitted.LotConcurrencyVersion,
+                        ExpectedAssignmentVersion =
+                            submitted.AssignmentConcurrencyVersion,
+                        ExpectedSummaryVersion =
+                            submitted.SummaryConcurrencyVersion
+                    },
+                    ct));
+
+            Assert.Equal(409, duplicate.StatusCode);
+        }
+
+        Assert.Equal(
+            committed,
+            await CaptureSummaryStateAsync(scenario, ct));
+    }
+
+    /// <summary>
+    /// CT09-02: Verifies review role authorization and the
+    /// independence of Manager review from Staff activation.
+    /// </summary>
+    [Wf08PostgresFact]
+    public async Task CT09_02_Review_EnforcesResponsibleManagerAuthorization()
+    {
+        using var timeout =
+            new CancellationTokenSource(TimeSpan.FromSeconds(120));
+
+        var ct = timeout.Token;
+
+        var scenario = await PrepareCompleteAsync(ct);
+        var foreign = await SeedScenarioAsync(ct);
+
+        var draft = await GenerateAsync(
+            scenario,
+            Request(await ReadReviewAsync(scenario, ct)),
+            ct);
+
+        CrabLotStockingSummaryWorkflowResultDto submitted;
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var response = await service.SubmitStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                new SubmitCrabLotStockingSummaryRequest
+                {
+                    ExpectedLotVersion = draft.LotConcurrencyVersion,
+                    ExpectedAssignmentVersion =
+                        draft.AssignmentConcurrencyVersion,
+                    ExpectedSummaryVersion =
+                        draft.SummaryConcurrencyVersion
+                },
+                ct);
+
+            Assert.True(response.Success);
+
+            submitted =
+                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
+                    response.Data);
+        }
+
+        var approval = new ApproveCrabLotStockingSummaryRequest
+        {
+            ExpectedLotVersion = submitted.LotConcurrencyVersion,
+            ExpectedAssignmentVersion =
+                submitted.AssignmentConcurrencyVersion,
+            ExpectedSummaryVersion =
+                submitted.SummaryConcurrencyVersion,
+            ReviewNotes = "Authorized Manager review"
+        };
+
+        var rejection = new RejectCrabLotStockingSummaryRequest
+        {
+            ExpectedLotVersion = submitted.LotConcurrencyVersion,
+            ExpectedAssignmentVersion =
+                submitted.AssignmentConcurrencyVersion,
+            ExpectedSummaryVersion =
+                submitted.SummaryConcurrencyVersion,
+            RejectionReason = "Authorization test"
+        };
+
+        var before = await CaptureSummaryStateAsync(scenario, ct);
+
+        var path =
+            $"/api/crab-lots/{scenario.LotId}/stocking/summary/{draft.Id}";
+
+        await using var api = PermissionApiFactory.Create(
+            services =>
+            {
+                services.AddScoped<AppDbContext>(
+                    _ => CreateContext());
+
+                services.AddScoped<IUnitOfWork, UnitOfWork>();
+
+                services.AddScoped<
+                    ICrabLotStockingService,
+                    CrabLotStockingService>();
+
+                // Closure is not exercised in this test.
+                services.AddSingleton(Mock.Of<IFarmLotService>());
+            });
+
+        var deniedActors = new (
+            string? Role,
+            Guid? Id,
+            int Expected)[]
+        {
+            (null, null, 401),
+            ("SystemAdministrator", Guid.NewGuid(), 403),
+            ("FarmAdministrator", scenario.AdministratorId, 403),
+            ("FarmAdministrator", foreign.AdministratorId, 403),
+            ("FarmStaff", scenario.StaffAId, 403),
+            ("FarmStaff", scenario.StaffBId, 403),
+            ("FarmManager", scenario.OtherManagerId, 403),
+            ("FarmManager", foreign.ManagerId, 403)
+        };
+
+        foreach (var actor in deniedActors)
+        {
+            using var approveResponse = await api.SendAsync(
+                actor.Role,
+                actor.Id,
+                HttpMethod.Post,
+                $"{path}/approve",
+                JsonContent.Create(approval));
+
+            Assert.Equal(
+                actor.Expected,
+                (int)approveResponse.StatusCode);
+
+            using var rejectResponse = await api.SendAsync(
+                actor.Role,
+                actor.Id,
+                HttpMethod.Post,
+                $"{path}/reject",
+                JsonContent.Create(rejection));
+
+            Assert.Equal(
+                actor.Expected,
+                (int)rejectResponse.StatusCode);
+        }
+
+        Assert.Equal(
+            before,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        // Persisted Manager deactivation must revoke review access.
+        await using (var db = CreateContext())
+        {
+            var manager = await db.AppUsers.SingleAsync(
+                x => x.Id == scenario.ManagerId, ct);
+
+            manager.IsActive = false;
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var deniedApproval = await Assert.ThrowsAsync<AppException>(
+                () => service.ApproveStockingSummaryAsync(
+                    scenario.LotId, draft.Id, approval, ct));
+
+            Assert.Equal(401, deniedApproval.StatusCode);
+
+            var deniedRejection = await Assert.ThrowsAsync<AppException>(
+                () => service.RejectStockingSummaryAsync(
+                    scenario.LotId, draft.Id, rejection, ct));
+
+            Assert.Equal(401, deniedRejection.StatusCode);
+        }
+
+        Assert.Equal(
+            before,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        // Restore the responsible Manager and deactivate
+        // the historical submitting Staff.
+        await using (var db = CreateContext())
+        {
+            var manager = await db.AppUsers.SingleAsync(
+                x => x.Id == scenario.ManagerId, ct);
+
+            var staff = await db.AppUsers.SingleAsync(
+                x => x.Id == scenario.StaffAId, ct);
+
+            manager.IsActive = true;
+            staff.IsActive = false;
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        // The inactive Staff must no longer have read access.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var denied = await Assert.ThrowsAsync<AppException>(
+                () => service.GetStockingSummaryAsync(
+                    scenario.LotId, ct));
+
+            Assert.Equal(401, denied.StatusCode);
+        }
+
+        Assert.Equal(
+            before,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        // Review remains available to the active responsible Manager.
+        using var accepted = await api.SendAsync(
+            "FarmManager",
+            scenario.ManagerId,
+            HttpMethod.Post,
+            $"{path}/approve",
+            JsonContent.Create(approval));
+
+        Assert.Equal(200, (int)accepted.StatusCode);
+
+        using var document = JsonDocument.Parse(
+            await accepted.Content.ReadAsStringAsync(ct));
+
+        var data = document.RootElement.GetProperty("data");
+
+        Assert.Equal("Approved",
+            data.GetProperty("summaryStatus").GetString());
+
+        Assert.Equal("Completed",
+            data.GetProperty("lotStatus").GetString());
+
+        Assert.Equal("Completed",
+            data.GetProperty("assignmentStatus").GetString());
+
+        Assert.Equal(scenario.ManagerId,
+            data.GetProperty("reviewedByUserId").GetGuid());
+
+        // Verify persisted actor identities and review audit.
+        await using (var db = CreateContext())
+        {
+            var staff = await db.AppUsers.AsNoTracking()
+                .SingleAsync(x => x.Id == scenario.StaffAId, ct);
+
+            Assert.False(staff.IsActive);
+
+            var summary = await db.Set<CrabLotStockingSummary>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == draft.Id, ct);
+
+            Assert.Equal("Approved", summary.Status);
+            Assert.Equal(scenario.StaffAId, summary.SubmittedByUserId);
+            Assert.Equal(scenario.ManagerId, summary.ReviewedByUserId);
+            Assert.Equal(approval.ReviewNotes, summary.ReviewNotes);
+            Assert.NotNull(summary.ReviewedAt);
+
+            Assert.Equal(
+                submitted.SummaryConcurrencyVersion + 1L,
+                summary.ConcurrencyVersion);
+
+            var audit = await db.OperationLogs.AsNoTracking()
+                .SingleAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "APPROVE_STOCKING_SUMMARY",
+                    ct);
+
+            Assert.Equal(scenario.ManagerId, audit.UserId);
+
+            Assert.False(
+                await db.OperationLogs.AnyAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "REJECT_STOCKING_SUMMARY",
+                    ct));
+        }
+    }
+
+    /// <summary>
+    /// CT09-03: Verifies rejection of an invalid submitted
+    /// summary, immutable revision history, registration
+    /// correction and canonical resubmission.
+    /// </summary>
+    [Wf08PostgresFact]
+    public async Task CT09_03_Rejection_PreservesHistoryAndAllowsResubmission()
+    {
+        using var timeout =
+            new CancellationTokenSource(TimeSpan.FromSeconds(180));
+
+        var ct = timeout.Token;
+        var scenario = await PrepareCompleteAsync(ct);
+
+        var draft = await GenerateAsync(
+            scenario,
+            Request(await ReadReviewAsync(scenario, ct)),
+            ct);
+
+        Assert.Equal(1, draft.Revision);
+        Assert.Equal("Draft", draft.Status);
+
+        CrabLotStockingSummaryWorkflowResultDto submitted;
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var response = await service.SubmitStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                new SubmitCrabLotStockingSummaryRequest
+                {
+                    ExpectedLotVersion =
+                        draft.LotConcurrencyVersion,
+                    ExpectedAssignmentVersion =
+                        draft.AssignmentConcurrencyVersion,
+                    ExpectedSummaryVersion =
+                        draft.SummaryConcurrencyVersion
+                },
+                ct);
+
+            Assert.True(response.Success);
+
+            submitted =
+                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
+                    response.Data);
+        }
+
+        Assert.Equal("Submitted", submitted.SummaryStatus);
+
+        // Submitted summaries cannot be regenerated or
+        // corrected while Manager review is pending.
+        var pendingReview = await ReadReviewAsync(scenario, ct);
+
+        Assert.Equal("Valid", pendingReview.Validity.Status);
+
+        var pendingCorrection =
+            await CorrectionRequestAsync(scenario, 130m, ct);
+
+        var pendingState =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        var regenerateConflict =
+            await Assert.ThrowsAsync<AppException>(
+                () => GenerateAsync(
+                    scenario,
+                    Request(pendingReview),
+                    ct));
+
+        Assert.Equal(409, regenerateConflict.StatusCode);
+
+        var correctionConflict =
+            await Assert.ThrowsAsync<AppException>(
+                () => CorrectAsync(
+                    scenario,
+                    pendingCorrection.CrabId,
+                    pendingCorrection.Request,
+                    ct));
+
+        Assert.Equal(409, correctionConflict.StatusCode);
+
+        Assert.Equal(
+            pendingState,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        // Deliberately simulate historical payload corruption.
+        // This is isolated test setup, not an authorized
+        // production workflow mutation.
+        await using (var db = CreateContext())
+        {
+            var summary = await db.Set<CrabLotStockingSummary>()
+                .SingleAsync(x => x.Id == draft.Id, ct);
+
+            var snapshot = JsonNode.Parse(summary.SnapshotJson)!
+                .AsObject();
+
+            snapshot["schemaVersion"] = "invalid";
+
+            summary.SnapshotJson = snapshot.ToJsonString();
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        CrabLotStockingSummary invalidSubmitted;
+
+        await using (var db = CreateContext())
+        {
+            invalidSubmitted =
+                await db.Set<CrabLotStockingSummary>()
+                    .AsNoTracking()
+                    .SingleAsync(x => x.Id == draft.Id, ct);
+        }
+
+        var invalidReview = await ReadReviewAsync(scenario, ct);
+
+        Assert.Equal("Invalid", invalidReview.Validity.Status);
+        Assert.True(invalidReview.HasSummary);
+        Assert.Null(invalidReview.Summary);
+
+        Assert.False(
+            invalidReview.Validity.RequiresRegeneration);
+
+        Assert.Equal(
+            draft.Id,
+            invalidReview.CurrentSummaryMetadata!.SummaryId);
+
+        Assert.Equal(
+            "Submitted",
+            invalidReview.CurrentSummaryMetadata.Status);
+
+        var approveRequest =
+            new ApproveCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    invalidReview.LotConcurrencyVersion,
+                ExpectedAssignmentVersion =
+                    invalidReview.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion =
+                    invalidSubmitted.ConcurrencyVersion
+            };
+
+        var rejectRequest =
+            new RejectCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    approveRequest.ExpectedLotVersion,
+                ExpectedAssignmentVersion =
+                    approveRequest.ExpectedAssignmentVersion,
+                ExpectedSummaryVersion =
+                    approveRequest.ExpectedSummaryVersion,
+                RejectionReason =
+                    "  Invalid submitted snapshot; review registration.  "
+            };
+
+        var beforeReject =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        // Approval must fail despite valid authorization
+        // and current optimistic concurrency versions.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var conflict = await Assert.ThrowsAsync<AppException>(
+                () => service.ApproveStockingSummaryAsync(
+                    scenario.LotId,
+                    draft.Id,
+                    approveRequest,
+                    ct));
+
+            Assert.Equal(409, conflict.StatusCode);
+        }
+
+        // Rejection requires a nonblank reason.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var invalidReason =
+                await Assert.ThrowsAsync<AppException>(
+                    () => service.RejectStockingSummaryAsync(
+                        scenario.LotId,
+                        draft.Id,
+                        new RejectCrabLotStockingSummaryRequest
+                        {
+                            ExpectedLotVersion =
+                                rejectRequest.ExpectedLotVersion,
+                            ExpectedAssignmentVersion =
+                                rejectRequest.ExpectedAssignmentVersion,
+                            ExpectedSummaryVersion =
+                                rejectRequest.ExpectedSummaryVersion,
+                            RejectionReason = "   "
+                        },
+                        ct));
+
+            Assert.Equal(400, invalidReason.StatusCode);
+        }
+
+        Assert.Equal(
+            beforeReject,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        // Rejection must not require the corrupted snapshot
+        // to pass approval integrity validation.
+        CrabLotStockingSummaryWorkflowResultDto rejected;
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var response = await service.RejectStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                rejectRequest,
+                ct);
+
+            Assert.True(response.Success);
+
+            rejected =
+                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
+                    response.Data);
+
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        Assert.Equal(draft.Id, rejected.SummaryId);
+        Assert.Equal(1, rejected.Revision);
+        Assert.Equal("Rejected", rejected.SummaryStatus);
+        Assert.Equal("Allocating", rejected.LotStatus);
+        Assert.Equal("InProgress", rejected.AssignmentStatus);
+
+        Assert.Equal(
+            invalidReview.LotConcurrencyVersion + 1u,
+            rejected.LotConcurrencyVersion);
+
+        Assert.Equal(
+            invalidReview.AssignmentConcurrencyVersion + 1L,
+            rejected.AssignmentConcurrencyVersion);
+
+        Assert.Equal(
+            invalidSubmitted.ConcurrencyVersion + 1L,
+            rejected.SummaryConcurrencyVersion);
+
+        Assert.Equal(scenario.StaffAId, rejected.SubmittedByUserId);
+        Assert.Equal(scenario.ManagerId, rejected.ReviewedByUserId);
+        Assert.NotNull(rejected.ReviewedAt);
+
+        Assert.Equal(
+            rejectRequest.RejectionReason!.Trim(),
+            rejected.ReviewNotes);
+
+        Assert.Equal(draft.StockedAt, rejected.StockedAt);
+        Assert.Null(rejected.ClosedAt);
+
+        // Capture the historical row without navigation
+        // properties or tracked entity state.
+        async Task<CrabLotStockingSummary> ReadHistoricalAsync()
+        {
+            await using var db = CreateContext();
+
+            return await db.Set<CrabLotStockingSummary>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == draft.Id, ct);
+        }
+
+        var historical = await ReadHistoricalAsync();
+
+        Assert.Equal("Rejected", historical.Status);
+        Assert.Equal(invalidSubmitted.Id, historical.Id);
+
+        Assert.Equal(
+            invalidSubmitted.SnapshotJson,
+            historical.SnapshotJson);
+
+        Assert.Equal(
+            invalidSubmitted.SourceFingerprint,
+            historical.SourceFingerprint);
+
+        Assert.Equal(
+            invalidSubmitted.SubmittedAt,
+            historical.SubmittedAt);
+
+        Assert.Equal(
+            invalidSubmitted.SubmittedByUserId,
+            historical.SubmittedByUserId);
+
+        Assert.Equal(
+            invalidSubmitted.GeneratedAt,
+            historical.GeneratedAt);
+
+        Assert.Equal(
+            invalidSubmitted.GeneratedByUserId,
+            historical.GeneratedByUserId);
+
+        Assert.Equal(
+            invalidSubmitted.CreatedAt,
+            historical.CreatedAt);
+
+        Assert.Equal(
+            invalidSubmitted.RegisteredCount,
+            historical.RegisteredCount);
+
+        Assert.Equal(
+            invalidSubmitted.BoxCount,
+            historical.BoxCount);
+
+        Assert.Equal(
+            invalidSubmitted.TotalInitialWeightGram,
+            historical.TotalInitialWeightGram);
+
+        Assert.Equal(
+            invalidSubmitted.Notes,
+            historical.Notes);
+
+        Assert.Equal(
+            invalidSubmitted.InvalidatedAt,
+            historical.InvalidatedAt);
+
+        Assert.Equal(
+            invalidSubmitted.CrabLotId,
+            historical.CrabLotId);
+
+        Assert.Equal(
+            invalidSubmitted.StockingAssignmentId,
+            historical.StockingAssignmentId);
+
+        Assert.Equal(
+            invalidSubmitted.FarmingAreaId,
+            historical.FarmingAreaId);
+
+        Assert.Equal(
+            invalidSubmitted.ResponsibleManagerId,
+            historical.ResponsibleManagerId);
+
+        Assert.Equal(scenario.ManagerId, historical.ReviewedByUserId);
+        Assert.Equal(rejected.ReviewNotes, historical.ReviewNotes);
+        Assert.Equal(historical.ReviewedAt, historical.UpdatedAt);
+
+        // Compare every persisted summary field when
+        // checking the immutability of the rejected revision.
+        static string HistoricalState(CrabLotStockingSummary x)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                x.Id,
+                x.CrabLotId,
+                x.StockingAssignmentId,
+                x.FarmingAreaId,
+                x.ResponsibleManagerId,
+                x.GeneratedByUserId,
+                x.GeneratedAt,
+                x.Revision,
+                x.Status,
+                x.RegisteredCount,
+                x.BoxCount,
+                x.TotalInitialWeightGram,
+                x.SnapshotJson,
+                x.SourceFingerprint,
+                x.Notes,
+                x.InvalidatedAt,
+                x.ConcurrencyVersion,
+                x.SubmittedByUserId,
+                x.SubmittedAt,
+                x.ReviewedByUserId,
+                x.ReviewedAt,
+                x.ReviewNotes,
+                x.CreatedAt,
+                x.UpdatedAt
+            });
+        }
+
+        var immutableHistory = HistoricalState(historical);
+
+        var afterRejection = await ReadReviewAsync(scenario, ct);
+
+        Assert.Null(afterRejection.Summary);
+        Assert.Null(afterRejection.CurrentSummaryMetadata);
+
+        Assert.Equal(
+            draft.Id,
+            afterRejection.LatestRejectedSummaryMetadata!.SummaryId);
+
+        Assert.Equal(1, afterRejection.HistoryCount);
+
+        // The previous rejected revision is not a working
+        // mutation target.
+        var correction =
+            await CorrectionRequestAsync(scenario, 130m, ct);
+
+        Assert.Null(correction.Request.ExpectedSummaryVersion);
+
+        var corrected = await CorrectAsync(
+            scenario,
+            correction.CrabId,
+            correction.Request,
+            ct);
+
+        Assert.True(corrected.Changed);
+        Assert.NotNull(corrected.CorrectionId);
+        Assert.False(corrected.SummaryInvalidated);
+        Assert.Null(corrected.SummaryId);
+        Assert.Null(corrected.SummaryConcurrencyVersion);
+
+        Assert.Equal("Allocating", corrected.LotStatus);
+        Assert.Equal("InProgress", corrected.AssignmentStatus);
+
+        Assert.Equal(
+            immutableHistory,
+            HistoricalState(await ReadHistoricalAsync()));
+
+        // A new working revision must be generated with
+        // a fresh identity and a monotonic revision number.
+        var generationRequest =
+            Request(await ReadReviewAsync(scenario, ct));
+
+        Assert.Null(generationRequest.ExpectedSummaryVersion);
+
+        var revision2 = await GenerateAsync(
+            scenario,
+            generationRequest,
+            ct);
+
+        Assert.NotEqual(draft.Id, revision2.Id);
+        Assert.Equal(2, revision2.Revision);
+        Assert.Equal("Draft", revision2.Status);
+        Assert.Equal(0L, revision2.SummaryConcurrencyVersion);
+
+        Assert.Equal(draft.StockingAssignmentId,
+            revision2.StockingAssignmentId);
+
+        Assert.Equal(6, revision2.RegisteredCount);
+        Assert.Equal(6, revision2.BoxCount);
+        Assert.Equal(730m, revision2.TotalInitialWeightGram);
+
+        Assert.NotEqual(
+            draft.SourceFingerprint,
+            revision2.SourceFingerprint);
+
+        Assert.Null(revision2.SubmittedAt);
+        Assert.Null(revision2.SubmittedByUserId);
+        Assert.Null(revision2.InvalidatedAt);
+
+        Assert.Equal(
+            immutableHistory,
+            HistoricalState(await ReadHistoricalAsync()));
+
+        var currentReview = await ReadReviewAsync(scenario, ct);
+
+        Assert.Equal("Valid", currentReview.Validity.Status);
+        Assert.Equal(revision2.Id, currentReview.Summary!.Id);
+        Assert.Equal(2, currentReview.HistoryCount);
+
+        // The new current versions must not authorize
+        // submission of the old rejected identity.
+        var submitRevision2 =
+            new SubmitCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    currentReview.LotConcurrencyVersion,
+                ExpectedAssignmentVersion =
+                    currentReview.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion =
+                    revision2.SummaryConcurrencyVersion
+            };
+
+        var beforeResubmission =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var oldIdentity =
+                await Assert.ThrowsAsync<AppException>(
+                    () => service.SubmitStockingSummaryAsync(
+                        scenario.LotId,
+                        draft.Id,
+                        submitRevision2,
+                        ct));
+
+            Assert.Equal(409, oldIdentity.StatusCode);
+        }
+
+        Assert.Equal(
+            beforeResubmission,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        CrabLotStockingSummaryWorkflowResultDto resubmitted;
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var response = await service.SubmitStockingSummaryAsync(
+                scenario.LotId,
+                revision2.Id,
+                submitRevision2,
+                ct);
+
+            Assert.True(response.Success);
+
+            resubmitted =
+                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
+                    response.Data);
+        }
+
+        Assert.Equal(revision2.Id, resubmitted.SummaryId);
+        Assert.Equal(2, resubmitted.Revision);
+        Assert.Equal("Submitted", resubmitted.SummaryStatus);
+        Assert.Equal("PendingApproval", resubmitted.LotStatus);
+        Assert.Equal("SummarySubmitted", resubmitted.AssignmentStatus);
+
+        Assert.Equal(
+            currentReview.LotConcurrencyVersion + 1u,
+            resubmitted.LotConcurrencyVersion);
+
+        Assert.Equal(
+            currentReview.AssignmentConcurrencyVersion + 1L,
+            resubmitted.AssignmentConcurrencyVersion);
+
+        Assert.Equal(1L, resubmitted.SummaryConcurrencyVersion);
+        Assert.Equal(draft.StockedAt, resubmitted.StockedAt);
+        Assert.Null(resubmitted.ClosedAt);
+
+        Assert.Equal(
+            immutableHistory,
+            HistoricalState(await ReadHistoricalAsync()));
+
+        // Old review requests remain invalid after a new
+        // revision has entered the same lifecycle state.
+        var beforeFinalReads =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var oldApproval =
+                await Assert.ThrowsAsync<AppException>(
+                    () => service.ApproveStockingSummaryAsync(
+                        scenario.LotId,
+                        draft.Id,
+                        approveRequest,
+                        ct));
+
+            Assert.Equal(409, oldApproval.StatusCode);
+
+            var oldRejection =
+                await Assert.ThrowsAsync<AppException>(
+                    () => service.RejectStockingSummaryAsync(
+                        scenario.LotId,
+                        draft.Id,
+                        rejectRequest,
+                        ct));
+
+            Assert.Equal(409, oldRejection.StatusCode);
+        }
+
+        // Read history using production services and an
+        // independent context.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var response =
+                await service.GetStockingSummaryHistoryAsync(
+                    scenario.LotId,
+                    ct);
+
+            Assert.True(response.Success);
+
+            var history =
+                Assert.IsType<CrabLotStockingSummaryHistoryDto>(
+                    response.Data);
+
+            Assert.Equal(2, history.HistoryCount);
+            Assert.Equal(revision2.Id, history.CurrentSummaryId);
+
+            Assert.Collection(
+                history.Revisions,
+                first =>
+                {
+                    Assert.Equal(draft.Id, first.SummaryId);
+                    Assert.Equal(1, first.Revision);
+                    Assert.Equal("Rejected", first.Status);
+
+                    Assert.Equal(
+                        historical.ConcurrencyVersion,
+                        first.ConcurrencyVersion);
+
+                    Assert.Equal(
+                        historical.SubmittedAt,
+                        first.SubmittedAt);
+
+                    Assert.Equal(
+                        historical.ReviewedAt,
+                        first.ReviewedAt);
+
+                    Assert.Equal(
+                        scenario.ManagerId,
+                        first.ReviewedByUserId);
+
+                    Assert.Equal(
+                        historical.ReviewNotes,
+                        first.ReviewNotes);
+                },
+                second =>
+                {
+                    Assert.Equal(revision2.Id, second.SummaryId);
+                    Assert.Equal(2, second.Revision);
+                    Assert.Equal("Submitted", second.Status);
+                    Assert.Equal(1L, second.ConcurrencyVersion);
+
+                    Assert.Equal(
+                        scenario.StaffAId,
+                        second.SubmittedByUserId);
+
+                    Assert.NotNull(second.SubmittedAt);
+                    Assert.Null(second.ReviewedAt);
+                    Assert.Null(second.ReviewedByUserId);
+                    Assert.Null(second.ReviewNotes);
+                });
+
+            Assert.Equal(
+                2,
+                await db.Set<CrabLotStockingSummary>()
+                    .CountAsync(
+                        x => x.CrabLotId == scenario.LotId,
+                        ct));
+
+            Assert.Equal(
+                2,
+                await db.OperationLogs.CountAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "SUBMIT_STOCKING_SUMMARY",
+                    ct));
+
+            var rejectionAudit =
+                await db.OperationLogs.AsNoTracking()
+                    .SingleAsync(
+                        x => x.EntityId == scenario.LotId &&
+                             x.Action == "REJECT_STOCKING_SUMMARY",
+                        ct);
+
+            Assert.Equal(
+                scenario.ManagerId,
+                rejectionAudit.UserId);
+
+            Assert.False(
+                await db.OperationLogs.AnyAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "APPROVE_STOCKING_SUMMARY",
+                    ct));
+        }
+
+        Assert.Equal(
+            beforeFinalReads,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        Assert.Equal(
+            immutableHistory,
+            HistoricalState(await ReadHistoricalAsync()));
+    }
+
+    /// <summary>
+    /// CT09-04: Verifies final approval, scoped historical
+    /// reads and independent canonical lot closure using
+    /// production services and real PostgreSQL persistence.
+    /// </summary>
+    [Wf08PostgresFact]
+    public async Task CT09_04_Approval_PreservesHistoryAndEnablesIndependentClosure()
+    {
+        using var timeout =
+            new CancellationTokenSource(TimeSpan.FromSeconds(180));
+
+        var ct = timeout.Token;
+        var scenario = await PrepareCompleteAsync(ct);
+        var foreign = await SeedScenarioAsync(ct);
+
+        var draft = await GenerateAsync(
+            scenario,
+            Request(await ReadReviewAsync(scenario, ct)),
+            ct);
+
+        CrabLotStockingSummaryWorkflowResultDto submitted;
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var response = await service.SubmitStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                new SubmitCrabLotStockingSummaryRequest
+                {
+                    ExpectedLotVersion =
+                        draft.LotConcurrencyVersion,
+                    ExpectedAssignmentVersion =
+                        draft.AssignmentConcurrencyVersion,
+                    ExpectedSummaryVersion =
+                        draft.SummaryConcurrencyVersion
+                },
+                ct);
+
+            Assert.True(response.Success);
+
+            submitted =
+                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
+                    response.Data);
+        }
+
+        var closeRequest = new CloseCrabLotRequest(
+            Disposition:
+                "Transfer remaining unmolted crabs after lot closure.");
+
+        // Use the real closure service with a persisted
+        // actor and real UnitOfWork. Image storage is
+        // unrelated to this operation.
+        FarmLotService CreateClosureService(
+            AppDbContext db,
+            Guid managerId)
+        {
+            return new FarmLotService(
+                new UnitOfWork(db),
+                Mock.Of<IPublicImageStorage>(),
+                CreateCurrentUser(managerId).Object);
+        }
+
+        async Task<CrabLotStockingSummary> ReadStoredSummaryAsync()
+        {
+            await using var db = CreateContext();
+
+            return await db.Set<CrabLotStockingSummary>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == draft.Id, ct);
+        }
+
+        // Capture all persisted Summary fields to detect
+        // unintended historical mutation after approval.
+        static string SummaryState(CrabLotStockingSummary x)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                x.Id,
+                x.CrabLotId,
+                x.StockingAssignmentId,
+                x.FarmingAreaId,
+                x.ResponsibleManagerId,
+                x.GeneratedByUserId,
+                x.GeneratedAt,
+                x.Revision,
+                x.Status,
+                x.RegisteredCount,
+                x.BoxCount,
+                x.TotalInitialWeightGram,
+                x.SnapshotJson,
+                x.SourceFingerprint,
+                x.Notes,
+                x.InvalidatedAt,
+                x.ConcurrencyVersion,
+                x.SubmittedByUserId,
+                x.SubmittedAt,
+                x.ReviewedByUserId,
+                x.ReviewedAt,
+                x.ReviewNotes,
+                x.CreatedAt,
+                x.UpdatedAt
+            });
+        }
+
+        var original = await ReadStoredSummaryAsync();
+
+        var beforeApproval =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        // StockedAt and complete registration are not
+        // sufficient to authorize premature closure.
+        await using (var db = CreateContext())
+        {
+            var service = CreateClosureService(
+                db, scenario.ManagerId);
+
+            var conflict = await Assert.ThrowsAsync<AppException>(
+                () => service.CloseLotAsync(
+                    scenario.LotId, closeRequest, ct));
+
+            Assert.Equal(409, conflict.StatusCode);
+        }
+
+        Assert.Equal(
+            beforeApproval,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        var approveRequest =
+            new ApproveCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    submitted.LotConcurrencyVersion,
+                ExpectedAssignmentVersion =
+                    submitted.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion =
+                    submitted.SummaryConcurrencyVersion,
+                ReviewNotes = "  Canonical stocking approved.  "
+            };
+
+        CrabLotStockingSummaryWorkflowResultDto approved;
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var response = await service.ApproveStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                approveRequest,
+                ct);
+
+            Assert.True(response.Success);
+
+            approved =
+                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
+                    response.Data);
+
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        Assert.Equal(scenario.LotId, approved.CrabLotId);
+        Assert.Equal(draft.Id, approved.SummaryId);
+
+        Assert.Equal(
+            draft.StockingAssignmentId,
+            approved.StockingAssignmentId);
+
+        Assert.Equal(draft.Revision, approved.Revision);
+        Assert.Equal("Completed", approved.LotStatus);
+        Assert.Equal("Completed", approved.AssignmentStatus);
+        Assert.Equal("Approved", approved.SummaryStatus);
+
+        Assert.Equal(
+            submitted.LotConcurrencyVersion + 1u,
+            approved.LotConcurrencyVersion);
+
+        Assert.Equal(
+            submitted.AssignmentConcurrencyVersion + 1L,
+            approved.AssignmentConcurrencyVersion);
+
+        Assert.Equal(
+            submitted.SummaryConcurrencyVersion + 1L,
+            approved.SummaryConcurrencyVersion);
+
+        Assert.Equal(scenario.StaffAId, approved.SubmittedByUserId);
+        Assert.Equal(scenario.ManagerId, approved.ReviewedByUserId);
+        Assert.NotNull(approved.ReviewedAt);
+
+        Assert.Equal(
+            approveRequest.ReviewNotes!.Trim(),
+            approved.ReviewNotes);
+
+        Assert.Equal(submitted.StockedAt, approved.StockedAt);
+        Assert.Null(approved.ClosedAt);
+
+        // Read committed state independently from the
+        // mutation context.
+        var historical = await ReadStoredSummaryAsync();
+
+        Assert.Equal("Approved", historical.Status);
+        Assert.Equal(scenario.ManagerId, historical.ReviewedByUserId);
+        Assert.Equal(scenario.StaffAId, historical.SubmittedByUserId);
+        Assert.NotNull(historical.ReviewedAt);
+
+        Assert.Equal(original.SnapshotJson, historical.SnapshotJson);
+        Assert.Equal(original.SourceFingerprint, historical.SourceFingerprint);
+        Assert.Equal(original.GeneratedAt, historical.GeneratedAt);
+        Assert.Equal(original.GeneratedByUserId, historical.GeneratedByUserId);
+        Assert.Equal(original.SubmittedAt, historical.SubmittedAt);
+        Assert.Equal(original.SubmittedByUserId, historical.SubmittedByUserId);
+        Assert.Equal(original.CreatedAt, historical.CreatedAt);
+        Assert.Equal(original.Notes, historical.Notes);
+        Assert.Equal(original.InvalidatedAt, historical.InvalidatedAt);
+        Assert.Equal(original.RegisteredCount, historical.RegisteredCount);
+        Assert.Equal(original.BoxCount, historical.BoxCount);
+
+        Assert.Equal(
+            original.TotalInitialWeightGram,
+            historical.TotalInitialWeightGram);
+
+        await using (var db = CreateContext())
+        {
+            var lot = await db.Set<CrabLot>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == scenario.LotId, ct);
+
+            var assignment = await db.Set<CrabLotStockingAssignment>()
+                .AsNoTracking()
+                .SingleAsync(
+                    x => x.Id == draft.StockingAssignmentId,
+                    ct);
+
+            Assert.Equal(CrabLotStatuses.Completed, lot.Status);
+
+            Assert.Equal(
+                CrabLotStockingAssignmentStatus.Completed,
+                assignment.Status);
+
+            Assert.Equal(
+                approved.LotConcurrencyVersion,
+                lot.ConcurrencyVersion);
+
+            Assert.Equal(
+                approved.AssignmentConcurrencyVersion,
+                assignment.ConcurrencyVersion);
+
+            Assert.Equal(
+                approved.SummaryConcurrencyVersion,
+                historical.ConcurrencyVersion);
+
+            Assert.Equal(historical.ReviewedAt, historical.UpdatedAt);
+            Assert.Equal(historical.ReviewedAt, assignment.UpdatedAt);
+            Assert.Equal(historical.ReviewedAt, lot.UpdatedAt);
+
+            Assert.Equal(submitted.StockedAt, lot.StockedAt);
+            Assert.Equal(lot.StockedAt, assignment.StartedAt);
+            Assert.Null(lot.ClosedAt);
+
+            var audit = await db.OperationLogs.AsNoTracking()
+                .SingleAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "APPROVE_STOCKING_SUMMARY",
+                    ct);
+
+            Assert.Equal(scenario.ManagerId, audit.UserId);
+
+            Assert.False(
+                await db.OperationLogs.AnyAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "CloseCrabLot",
+                    ct));
+        }
+
+        var immutableApproved = SummaryState(historical);
+
+        var approvedState =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        // A terminal revision cannot be approved again,
+        // even when the caller supplies current versions.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var conflict = await Assert.ThrowsAsync<AppException>(
+                () => service.ApproveStockingSummaryAsync(
+                    scenario.LotId,
+                    draft.Id,
+                    new ApproveCrabLotStockingSummaryRequest
+                    {
+                        ExpectedLotVersion =
+                            approved.LotConcurrencyVersion,
+                        ExpectedAssignmentVersion =
+                            approved.AssignmentConcurrencyVersion,
+                        ExpectedSummaryVersion =
+                            approved.SummaryConcurrencyVersion
+                    },
+                    ct));
+
+            Assert.Equal(409, conflict.StatusCode);
+        }
+
+        // Exercise current and historical reads through
+        // real services with persisted actor identities.
+        foreach (var actorId in new[]
+        {
+            scenario.StaffAId,
+            scenario.ManagerId,
+            scenario.AdministratorId
+        })
+        {
+            await using var db = CreateContext();
+
+            var service = CreateStockingService(db, actorId);
+
+            var response = await service.GetStockingSummaryAsync(
+                scenario.LotId, ct);
+
+            Assert.True(response.Success);
+
+            var review =
+                Assert.IsType<CrabLotStockingSummaryReviewDto>(
+                    response.Data);
+
+            Assert.True(review.HasSummary);
+            Assert.Null(review.Summary);
+            Assert.Equal("Ineligible", review.Validity.Status);
+            Assert.False(review.Validity.RequiresRegeneration);
+
+            Assert.Equal("Completed", review.LotStatus);
+            Assert.Equal("Completed", review.AssignmentStatus);
+
+            Assert.Equal(1, review.HistoryCount);
+
+            var metadata = Assert.IsType<
+                CrabLotStockingSummaryRevisionMetadataDto>(
+                    review.CurrentSummaryMetadata);
+
+            Assert.Equal(draft.Id, metadata.SummaryId);
+            Assert.Equal("Approved", metadata.Status);
+            Assert.Equal(historical.Revision, metadata.Revision);
+
+            Assert.Equal(
+                historical.ConcurrencyVersion,
+                metadata.ConcurrencyVersion);
+
+            Assert.Equal(
+                historical.ReviewedAt,
+                metadata.ReviewedAt);
+
+            Assert.Equal(
+                historical.ReviewNotes,
+                metadata.ReviewNotes);
+
+            Assert.Equal(
+                scenario.ManagerId,
+                metadata.ReviewedByUserId);
+
+            Assert.Null(review.LatestRejectedSummaryMetadata);
+
+            var historyResponse =
+                await service.GetStockingSummaryHistoryAsync(
+                    scenario.LotId, ct);
+
+            Assert.True(historyResponse.Success);
+
+            var history =
+                Assert.IsType<CrabLotStockingSummaryHistoryDto>(
+                    historyResponse.Data);
+
+            Assert.Equal(1, history.HistoryCount);
+            Assert.Equal(draft.Id, history.CurrentSummaryId);
+
+            var revision = Assert.Single(history.Revisions);
+
+            Assert.Equal(draft.Id, revision.SummaryId);
+            Assert.Equal("Approved", revision.Status);
+            Assert.Equal(historical.ReviewedAt, revision.ReviewedAt);
+            Assert.Equal(historical.ReviewNotes, revision.ReviewNotes);
+        }
+
+        // Neither current Summary nor historical review
+        // metadata may escape authorized lot scope.
+        foreach (var actorId in new[]
+        {
+            scenario.StaffBId,
+            scenario.StaffCId,
+            scenario.OtherManagerId,
+            foreign.ManagerId,
+            foreign.AdministratorId
+        })
+        {
+            await using var db = CreateContext();
+
+            var service = CreateStockingService(db, actorId);
+
+            var currentDenied =
+                await Assert.ThrowsAsync<AppException>(
+                    () => service.GetStockingSummaryAsync(
+                        scenario.LotId, ct));
+
+            Assert.Equal(403, currentDenied.StatusCode);
+
+            var historyDenied =
+                await Assert.ThrowsAsync<AppException>(
+                    () => service.GetStockingSummaryHistoryAsync(
+                        scenario.LotId, ct));
+
+            Assert.Equal(403, historyDenied.StatusCode);
+        }
+
+        Assert.Equal(
+            approvedState,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        // Independently verify the new Approved Summary
+        // closure invariant. Construct an isolated historical
+        // Completed workflow without any Summary.
+        var missingApproval =
+            await PrepareCompleteAsync(ct);
+
+        await using (var db = CreateContext())
+        {
+            var lot = await db.Set<CrabLot>()
+                .SingleAsync(
+                    x => x.Id == missingApproval.LotId,
+                    ct);
+
+            var assignment =
+                await db.Set<CrabLotStockingAssignment>()
+                    .SingleAsync(
+                        x => x.CrabLotId == missingApproval.LotId,
+                        ct);
+
+            Assert.False(
+                await db.Set<CrabLotStockingSummary>()
+                    .AnyAsync(
+                        x => x.CrabLotId == missingApproval.LotId,
+                        ct));
+
+            // Deliberate test-only historical state setup.
+            lot.Status = CrabLotStatuses.Completed;
+
+            db.Entry(assignment)
+                .Property(x => x.Status)
+                .CurrentValue =
+                    CrabLotStockingAssignmentStatus.Completed;
+
+            lot.ConcurrencyVersion++;
+            db.Entry(assignment)
+                .Property(x => x.ConcurrencyVersion)
+                .CurrentValue =
+                    checked(assignment.ConcurrencyVersion + 1L);
+
+            var now = DateTime.UtcNow;
+
+            lot.UpdatedAt = now;
+            assignment.UpdatedAt = now;
+
+            await db.SaveChangesAsync(ct);
+        }
+
+        var missingApprovalState =
+            await CaptureSummaryStateAsync(missingApproval, ct);
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateClosureService(
+                db, missingApproval.ManagerId);
+
+            var conflict = await Assert.ThrowsAsync<AppException>(
+                () => service.CloseLotAsync(
+                    missingApproval.LotId,
+                    closeRequest,
+                    ct));
+
+            Assert.Equal(409, conflict.StatusCode);
+        }
+
+        Assert.Equal(
+            missingApprovalState,
+            await CaptureSummaryStateAsync(missingApproval, ct));
+
+        // Approval must not bypass unrelated closure rules.
+        // All six fixture crabs are initially unmolted.
+        await using (var db = CreateContext())
+        {
+            var service = CreateClosureService(
+                db, scenario.ManagerId);
+
+            var invalid = await Assert.ThrowsAsync<AppException>(
+                () => service.CloseLotAsync(
+                    scenario.LotId,
+                    new CloseCrabLotRequest(),
+                    ct));
+
+            Assert.Equal(400, invalid.StatusCode);
+        }
+
+        Assert.Equal(
+            approvedState,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        // Close the genuinely approved lot through the
+        // real closure service.
+        await using (var db = CreateContext())
+        {
+            var service = CreateClosureService(
+                db, scenario.ManagerId);
+
+            var response = await service.CloseLotAsync(
+                scenario.LotId,
+                closeRequest,
+                ct);
+
+            Assert.True(response.Success);
+
+            var closed = Assert.IsType<CrabLotDto>(
+                response.Data);
+
+            Assert.Equal("Closed", closed.Status);
+            Assert.Equal("Completed", closed.WorkflowStatus);
+            Assert.NotNull(closed.ClosedAt);
+
+            Assert.Equal(submitted.StockedAt, closed.StockedAt);
+
+            Assert.Equal(6, closed.RegistrationTargetQuantity);
+            Assert.Equal(6, closed.RegisteredQuantity);
+            Assert.Equal(0, closed.RemainingQuantity);
+            Assert.Equal(6, closed.RegisteredCountAtClose);
+            Assert.Equal(6, closed.AliveCountAtClose);
+            Assert.Equal(6, closed.UnmoltedCountAtClose);
+            Assert.Equal(0, closed.UnstockedCountAtClose);
+
+            Assert.Equal(
+                closeRequest.Disposition,
+                closed.CloseDisposition);
+        }
+
+        // Closure changes the Lot only. The approved
+        // Summary and completed Assignment stay historical.
+        await using (var db = CreateContext())
+        {
+            var lot = await db.Set<CrabLot>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == scenario.LotId, ct);
+
+            var assignment =
+                await db.Set<CrabLotStockingAssignment>()
+                    .AsNoTracking()
+                    .SingleAsync(
+                        x => x.Id == draft.StockingAssignmentId,
+                        ct);
+
+            Assert.Equal(CrabLotStatuses.Completed, lot.Status);
+            Assert.NotNull(lot.ClosedAt);
+            Assert.Equal(submitted.StockedAt, lot.StockedAt);
+            Assert.True(lot.ClosedAt >= lot.StockedAt);
+
+            Assert.Equal(
+                approved.LotConcurrencyVersion + 1u,
+                lot.ConcurrencyVersion);
+
+            Assert.Equal(
+                CrabLotStockingAssignmentStatus.Completed,
+                assignment.Status);
+
+            Assert.Equal(
+                approved.AssignmentConcurrencyVersion,
+                assignment.ConcurrencyVersion);
+
+            Assert.Equal(
+                historical.ReviewedAt,
+                assignment.UpdatedAt);
+
+            Assert.Equal(6, lot.RegisteredCountAtClose);
+            Assert.Equal(6, lot.AliveCountAtClose);
+            Assert.Equal(6, lot.UnmoltedCountAtClose);
+            Assert.Equal(0, lot.UnstockedCountAtClose);
+
+            var closureAudit =
+                await db.OperationLogs.AsNoTracking()
+                    .SingleAsync(
+                        x => x.EntityId == scenario.LotId &&
+                             x.Action == "CloseCrabLot",
+                        ct);
+
+            Assert.Equal(scenario.ManagerId, closureAudit.UserId);
+
+            Assert.Equal(
+                1,
+                await db.OperationLogs.CountAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "APPROVE_STOCKING_SUMMARY",
+                    ct));
+        }
+
+        Assert.Equal(
+            immutableApproved,
+            SummaryState(await ReadStoredSummaryAsync()));
+
+        var closedState =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        // Closure must not invalidate historical read access.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var response =
+                await service.GetStockingSummaryHistoryAsync(
+                    scenario.LotId, ct);
+
+            Assert.True(response.Success);
+
+            var history =
+                Assert.IsType<CrabLotStockingSummaryHistoryDto>(
+                    response.Data);
+
+            Assert.Equal(draft.Id, history.CurrentSummaryId);
+            Assert.Equal("Approved", Assert.Single(history.Revisions).Status);
+        }
+
+        // Repeated closure cannot create another audit
+        // record or advance any version.
+        await using (var db = CreateContext())
+        {
+            var service = CreateClosureService(
+                db, scenario.ManagerId);
+
+            var duplicate = await Assert.ThrowsAsync<AppException>(
+                () => service.CloseLotAsync(
+                    scenario.LotId, closeRequest, ct));
+
+            Assert.Equal(409, duplicate.StatusCode);
+        }
+
+        Assert.Equal(
+            closedState,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        Assert.Equal(
+            immutableApproved,
+            SummaryState(await ReadStoredSummaryAsync()));
+    }
+
+    /// <summary>
+    /// CT09-05: Verifies relational rollback for submission,
+    /// approval and rejection, followed by a deterministic
+    /// concurrent approval/rejection race.
+    /// </summary>
+    [Wf08PostgresFact]
+    public async Task CT09_05_ConcurrentReviewAndPersistenceFailure_RemainAtomic()
+    {
+        using var timeout =
+            new CancellationTokenSource(TimeSpan.FromSeconds(180));
+
+        var ct = timeout.Token;
+        var scenario = await PrepareCompleteAsync(ct);
+
+        var draft = await GenerateAsync(
+            scenario,
+            Request(await ReadReviewAsync(scenario, ct)),
+            ct);
+
+        var submitRequest =
+            new SubmitCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    draft.LotConcurrencyVersion,
+                ExpectedAssignmentVersion =
+                    draft.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion =
+                    draft.SummaryConcurrencyVersion
+            };
+
+        // Reuse the existing relational failure interceptor.
+        // Only the exact injected exception is acceptable.
+        async Task VerifyRollbackAsync(
+            Guid actorId,
+            Func<CrabLotStockingService, Task> operation)
+        {
+            var before =
+                await CaptureSummaryStateAsync(scenario, ct);
+
+            var failure = new FailAfterSaveInterceptor();
+
+            await using (var db = CreateContext(failure))
+            {
+                var service =
+                    CreateStockingService(db, actorId);
+
+                var exception =
+                    await Assert.ThrowsAsync<InvalidOperationException>(
+                        () => operation(service));
+
+                Assert.Same(failure.Failure, exception);
+
+                Assert.Equal(
+                    1,
+                    failure.CompletedSaveCount);
+
+                // Lot, Assignment, Summary and audit record.
+                Assert.True(
+                    failure.AffectedEntries >= 4,
+                    "Expected all workflow writes before rollback.");
+
+                Assert.True(
+                    failure.ObservedActiveTransaction);
+
+                Assert.Null(
+                    db.Database.CurrentTransaction);
+
+                Assert.Empty(
+                    db.ChangeTracker.Entries());
+            }
+
+            // Verify committed state in an independent context.
+            Assert.Equal(
+                before,
+                await CaptureSummaryStateAsync(scenario, ct));
+        }
+
+        // Phase A: submission failure must roll back every
+        // lifecycle mutation and the associated audit record.
+        await VerifyRollbackAsync(
+            scenario.StaffAId,
+            service => service.SubmitStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                submitRequest,
+                ct));
+
+        var afterFailedSubmission =
+            await ReadReviewAsync(scenario, ct);
+
+        Assert.Equal("Allocating", afterFailedSubmission.LotStatus);
+        Assert.Equal("InProgress",
+            afterFailedSubmission.AssignmentStatus);
+
+        Assert.Equal("Draft",
+            afterFailedSubmission.Summary!.Status);
+
+        Assert.Equal("Valid",
+            afterFailedSubmission.Validity.Status);
+
+        Assert.Equal(
+            draft.LotConcurrencyVersion,
+            afterFailedSubmission.LotConcurrencyVersion);
+
+        Assert.Equal(
+            draft.AssignmentConcurrencyVersion,
+            afterFailedSubmission.AssignmentConcurrencyVersion);
+
+        Assert.Equal(
+            draft.SummaryConcurrencyVersion,
+            afterFailedSubmission.Summary.SummaryConcurrencyVersion);
+
+        // A legitimate retry with the original versions
+        // must succeed after rollback.
+        CrabLotStockingSummaryWorkflowResultDto submitted;
+
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.StaffAId);
+
+            var response = await service.SubmitStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                submitRequest,
+                ct);
+
+            Assert.True(response.Success);
+
+            submitted =
+                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
+                    response.Data);
+
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        Assert.Equal("PendingApproval", submitted.LotStatus);
+        Assert.Equal("SummarySubmitted", submitted.AssignmentStatus);
+        Assert.Equal("Submitted", submitted.SummaryStatus);
+
+        Assert.Equal(
+            draft.LotConcurrencyVersion + 1u,
+            submitted.LotConcurrencyVersion);
+
+        Assert.Equal(
+            draft.AssignmentConcurrencyVersion + 1L,
+            submitted.AssignmentConcurrencyVersion);
+
+        Assert.Equal(
+            draft.SummaryConcurrencyVersion + 1L,
+            submitted.SummaryConcurrencyVersion);
+
+        var approveRequest =
+            new ApproveCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    submitted.LotConcurrencyVersion,
+                ExpectedAssignmentVersion =
+                    submitted.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion =
+                    submitted.SummaryConcurrencyVersion,
+                ReviewNotes = "Concurrent approval"
+            };
+
+        var rejectRequest =
+            new RejectCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    submitted.LotConcurrencyVersion,
+                ExpectedAssignmentVersion =
+                    submitted.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion =
+                    submitted.SummaryConcurrencyVersion,
+                RejectionReason = "Concurrent rejection"
+            };
+
+        CrabLotStockingSummary originalSubmitted;
+
+        await using (var db = CreateContext())
+        {
+            originalSubmitted =
+                await db.Set<CrabLotStockingSummary>()
+                    .AsNoTracking()
+                    .SingleAsync(x => x.Id == draft.Id, ct);
+        }
+
+        // Phase B: approval and rejection must each
+        // preserve the pending state after persistence failure.
+        await VerifyRollbackAsync(
+            scenario.ManagerId,
+            service => service.ApproveStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                approveRequest,
+                ct));
+
+        await VerifyRollbackAsync(
+            scenario.ManagerId,
+            service => service.RejectStockingSummaryAsync(
+                scenario.LotId,
+                draft.Id,
+                rejectRequest,
+                ct));
+
+        var afterFailedReviews =
+            await ReadReviewAsync(scenario, ct);
+
+        Assert.Equal("PendingApproval",
+            afterFailedReviews.LotStatus);
+
+        Assert.Equal("SummarySubmitted",
+            afterFailedReviews.AssignmentStatus);
+
+        Assert.Equal("Submitted",
+            afterFailedReviews.Summary!.Status);
+
+        Assert.Equal("Valid",
+            afterFailedReviews.Validity.Status);
+
+        Assert.Equal(
+            submitted.LotConcurrencyVersion,
+            afterFailedReviews.LotConcurrencyVersion);
+
+        Assert.Equal(
+            submitted.AssignmentConcurrencyVersion,
+            afterFailedReviews.AssignmentConcurrencyVersion);
+
+        Assert.Equal(
+            submitted.SummaryConcurrencyVersion,
+            afterFailedReviews.Summary.SummaryConcurrencyVersion);
+
+        var beforeRace =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        // Every optimistic concurrency token must
+        // independently protect review operations.
+        var staleApprovals = new[]
+        {
+            new ApproveCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    submitted.LotConcurrencyVersion + 1u,
+                ExpectedAssignmentVersion =
+                    submitted.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion =
+                    submitted.SummaryConcurrencyVersion
+            },
+            new ApproveCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    submitted.LotConcurrencyVersion,
+                ExpectedAssignmentVersion =
+                    submitted.AssignmentConcurrencyVersion + 1L,
+                ExpectedSummaryVersion =
+                    submitted.SummaryConcurrencyVersion
+            },
+            new ApproveCrabLotStockingSummaryRequest
+            {
+                ExpectedLotVersion =
+                    submitted.LotConcurrencyVersion,
+                ExpectedAssignmentVersion =
+                    submitted.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion =
+                    submitted.SummaryConcurrencyVersion + 1L
+            }
+        };
+
+        foreach (var stale in staleApprovals)
+        {
+            await using var db = CreateContext();
+
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var conflict = await Assert.ThrowsAsync<AppException>(
+                () => service.ApproveStockingSummaryAsync(
+                    scenario.LotId,
+                    draft.Id,
+                    stale,
+                    ct));
+
+            Assert.Equal(409, conflict.StatusCode);
+
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        // Rejection must also reject stale versions.
+        foreach (var stale in staleApprovals)
+        {
+            await using var db = CreateContext();
+
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var conflict = await Assert.ThrowsAsync<AppException>(
+                () => service.RejectStockingSummaryAsync(
+                    scenario.LotId,
+                    draft.Id,
+                    new RejectCrabLotStockingSummaryRequest
+                    {
+                        ExpectedLotVersion =
+                            stale.ExpectedLotVersion,
+                        ExpectedAssignmentVersion =
+                            stale.ExpectedAssignmentVersion,
+                        ExpectedSummaryVersion =
+                            stale.ExpectedSummaryVersion,
+                        RejectionReason = "Stale review request"
+                    },
+                    ct));
+
+            Assert.Equal(409, conflict.StatusCode);
+
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        Assert.Equal(
+            beforeRace,
+            await CaptureSummaryStateAsync(scenario, ct));
+
+        // Phase C: both review requests must complete
+        // application validation and reach SaveChanges.
+        var barrier = new ConcurrentSaveBarrierInterceptor();
+
+        async Task<CrabLotStockingSummaryWorkflowResultDto?>
+            RunReviewAsync(bool approve)
+        {
+            await using var db = CreateContext(barrier);
+
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            try
+            {
+                var response = approve
+                    ? await service.ApproveStockingSummaryAsync(
+                        scenario.LotId,
+                        draft.Id,
+                        approveRequest,
+                        ct)
+                    : await service.RejectStockingSummaryAsync(
+                        scenario.LotId,
+                        draft.Id,
+                        rejectRequest,
+                        ct);
+
+                Assert.True(response.Success);
+
+                var result = Assert.IsType<
+                    CrabLotStockingSummaryWorkflowResultDto>(
+                        response.Data);
+
+                Assert.Equal(
+                    approve ? "Approved" : "Rejected",
+                    result.SummaryStatus);
+
+                Assert.Null(
+                    db.Database.CurrentTransaction);
+
+                return result;
+            }
+            catch (AppException ex)
+                when (ex.StatusCode == 409)
+            {
+                Assert.Null(
+                    db.Database.CurrentTransaction);
+
+                Assert.Empty(
+                    db.ChangeTracker.Entries());
+
+                return null;
+            }
+        }
+
+        var outcomes = await Task.WhenAll(
+            RunReviewAsync(true),
+            RunReviewAsync(false));
+
+        // A sequential execution cannot satisfy this test.
+        Assert.Equal(2, barrier.ArrivalCount);
+
+        Assert.Single(outcomes.Where(x => x is null));
+
+        var winner = Assert.Single(
+            outcomes.OfType<
+                CrabLotStockingSummaryWorkflowResultDto>());
+
+        var approvalWon =
+            winner.SummaryStatus == "Approved";
+
+        Assert.Contains(
+            winner.SummaryStatus,
+            new[] { "Approved", "Rejected" });
+
+        var expectedLotStatus =
+            approvalWon ? "Completed" : "Allocating";
+
+        var expectedAssignmentStatus =
+            approvalWon ? "Completed" : "InProgress";
+
+        var expectedNotes =
+            approvalWon
+                ? approveRequest.ReviewNotes
+                : rejectRequest.RejectionReason;
+
+        var expectedAuditAction =
+            approvalWon
+                ? "APPROVE_STOCKING_SUMMARY"
+                : "REJECT_STOCKING_SUMMARY";
+
+        Assert.Equal(expectedLotStatus, winner.LotStatus);
+        Assert.Equal(expectedAssignmentStatus, winner.AssignmentStatus);
+
+        Assert.Equal(
+            submitted.LotConcurrencyVersion + 1u,
+            winner.LotConcurrencyVersion);
+
+        Assert.Equal(
+            submitted.AssignmentConcurrencyVersion + 1L,
+            winner.AssignmentConcurrencyVersion);
+
+        Assert.Equal(
+            submitted.SummaryConcurrencyVersion + 1L,
+            winner.SummaryConcurrencyVersion);
+
+        Assert.Equal(draft.Id, winner.SummaryId);
+        Assert.Equal(scenario.ManagerId, winner.ReviewedByUserId);
+        Assert.Equal(expectedNotes, winner.ReviewNotes);
+
+        Assert.Equal(submitted.StockedAt, winner.StockedAt);
+        Assert.Null(winner.ClosedAt);
+
+        // Verify that all three committed entities belong
+        // to the same winning transition.
+        await using (var db = CreateContext())
+        {
+            var lot = await db.Set<CrabLot>()
+                .AsNoTracking()
+                .SingleAsync(x => x.Id == scenario.LotId, ct);
+
+            var assignment =
+                await db.Set<CrabLotStockingAssignment>()
+                    .AsNoTracking()
+                    .SingleAsync(
+                        x => x.Id == draft.StockingAssignmentId,
+                        ct);
+
+            var summary =
+                await db.Set<CrabLotStockingSummary>()
+                    .AsNoTracking()
+                    .SingleAsync(x => x.Id == draft.Id, ct);
+
+            Assert.Equal(expectedLotStatus, lot.Status);
+
+            Assert.Equal(
+                expectedAssignmentStatus,
+                assignment.Status.ToString());
+
+            Assert.Equal(
+                winner.SummaryStatus,
+                summary.Status);
+
+            Assert.Equal(
+                winner.LotConcurrencyVersion,
+                lot.ConcurrencyVersion);
+
+            Assert.Equal(
+                winner.AssignmentConcurrencyVersion,
+                assignment.ConcurrencyVersion);
+
+            Assert.Equal(
+                winner.SummaryConcurrencyVersion,
+                summary.ConcurrencyVersion);
+
+            Assert.Equal(
+                scenario.ManagerId,
+                summary.ReviewedByUserId);
+
+            Assert.Equal(expectedNotes, summary.ReviewNotes);
+
+            Assert.NotNull(summary.ReviewedAt);
+
+            Assert.Equal(summary.ReviewedAt, summary.UpdatedAt);
+            Assert.Equal(summary.ReviewedAt, assignment.UpdatedAt);
+            Assert.Equal(summary.ReviewedAt, lot.UpdatedAt);
+
+            Assert.Equal(submitted.StockedAt, lot.StockedAt);
+            Assert.Equal(lot.StockedAt, assignment.StartedAt);
+            Assert.Null(lot.ClosedAt);
+
+            // Neither failed nor successful reviews may
+            // modify the original submitted payload.
+            Assert.Equal(
+                originalSubmitted.SnapshotJson,
+                summary.SnapshotJson);
+
+            Assert.Equal(
+                originalSubmitted.SourceFingerprint,
+                summary.SourceFingerprint);
+
+            Assert.Equal(
+                originalSubmitted.SubmittedAt,
+                summary.SubmittedAt);
+
+            Assert.Equal(
+                originalSubmitted.SubmittedByUserId,
+                summary.SubmittedByUserId);
+
+            Assert.Equal(
+                originalSubmitted.GeneratedAt,
+                summary.GeneratedAt);
+
+            Assert.Equal(
+                originalSubmitted.GeneratedByUserId,
+                summary.GeneratedByUserId);
+
+            Assert.Equal(
+                originalSubmitted.CreatedAt,
+                summary.CreatedAt);
+
+            Assert.Equal(
+                originalSubmitted.RegisteredCount,
+                summary.RegisteredCount);
+
+            Assert.Equal(
+                originalSubmitted.BoxCount,
+                summary.BoxCount);
+
+            Assert.Equal(
+                originalSubmitted.TotalInitialWeightGram,
+                summary.TotalInitialWeightGram);
+
+            Assert.Equal(
+                originalSubmitted.Notes,
+                summary.Notes);
+
+            Assert.Equal(
+                originalSubmitted.InvalidatedAt,
+                summary.InvalidatedAt);
+
+            Assert.Equal(
+                1,
+                await db.Set<CrabLotStockingSummary>()
+                    .CountAsync(
+                        x => x.CrabLotId == scenario.LotId,
+                        ct));
+
+            Assert.Equal(
+                1,
+                await db.OperationLogs.CountAsync(
+                    x => x.EntityId == scenario.LotId &&
+                         x.Action == "SUBMIT_STOCKING_SUMMARY",
+                    ct));
+
+            var reviewAudits =
+                await db.OperationLogs.AsNoTracking()
+                    .Where(
+                        x => x.EntityId == scenario.LotId &&
+                            (x.Action == "APPROVE_STOCKING_SUMMARY" ||
+                             x.Action == "REJECT_STOCKING_SUMMARY"))
+                    .ToListAsync(ct);
+
+            var audit = Assert.Single(reviewAudits);
+
+            Assert.Equal(expectedAuditAction, audit.Action);
+            Assert.Equal(scenario.ManagerId, audit.UserId);
+        }
+
+        var committed =
+            await CaptureSummaryStateAsync(scenario, ct);
+
+        // Both original requests must now be stale.
+        await using (var db = CreateContext())
+        {
+            var service = CreateStockingService(
+                db, scenario.ManagerId);
+
+            var approveConflict =
+                await Assert.ThrowsAsync<AppException>(
+                    () => service.ApproveStockingSummaryAsync(
+                        scenario.LotId,
+                        draft.Id,
+                        approveRequest,
+                        ct));
+
+            Assert.Equal(409, approveConflict.StatusCode);
+
+            var rejectConflict =
+                await Assert.ThrowsAsync<AppException>(
+                    () => service.RejectStockingSummaryAsync(
+                        scenario.LotId,
+                        draft.Id,
+                        rejectRequest,
+                        ct));
+
+            Assert.Equal(409, rejectConflict.StatusCode);
+
+            Assert.Null(db.Database.CurrentTransaction);
+        }
+
+        Assert.Equal(
+            committed,
+            await CaptureSummaryStateAsync(scenario, ct));
+    }
+
 private static async Task<Scenario> PrepareCompleteAsync(
     CancellationToken ct)
 {
@@ -1177,7 +3677,7 @@ private static async Task<(
             review.AssignmentConcurrencyVersion,
 
         ExpectedSummaryVersion =
-            review.Summary!.SummaryConcurrencyVersion,
+            review.Summary?.SummaryConcurrencyVersion,
 
         ExpectedCrabVersion =
             crab.ConcurrencyVersion,
@@ -1350,6 +3850,20 @@ private static async Task<string>
                     x.Status,
                     x.Revision,
                     x.ConcurrencyVersion,
+                    x.CrabLotId,
+                    x.StockingAssignmentId,
+                    x.FarmingAreaId,
+                    x.ResponsibleManagerId,
+                    x.GeneratedByUserId,
+                    x.RegisteredCount,
+                    x.BoxCount,
+                    x.Notes,
+                    x.SubmittedByUserId,
+                    x.SubmittedAt,
+                    x.ReviewedByUserId,
+                    x.ReviewedAt,
+                    x.ReviewNotes,
+                    x.CreatedAt,
                     x.SourceFingerprint,
                     x.SnapshotJson,
                     x.TotalInitialWeightGram,
@@ -1384,6 +3898,7 @@ private static async Task<string>
                 .Select(x => new
                 {
                     x.Id,
+                    x.UserId,
                     x.Action,
                     x.Details
                 })
@@ -1430,6 +3945,19 @@ private static async Task<string>
             LocalProfile,
             LocalPort,
             LocalDatabase,
+            LocalUsername,
+            LocalClusterDirectory);
+    }
+
+    if (string.Equals(
+            configuredProfile,
+            Wf09LocalProfile,
+            StringComparison.Ordinal))
+    {
+        return new DatabaseExecutionProfile(
+            Wf09LocalProfile,
+            LocalPort,
+            Wf09LocalDatabase,
             LocalUsername,
             LocalClusterDirectory);
     }
