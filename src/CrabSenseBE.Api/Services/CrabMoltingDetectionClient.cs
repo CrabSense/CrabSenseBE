@@ -153,6 +153,46 @@ public sealed class CrabMoltingDetectionClient(
         }
     }
 
+    // 2026-12-04 13:50 (+07): kiểm tra cấu hình + /health/ready (không cần khóa); trả mô tả tiếng Việt chỉ ra chỗ nghẽn.
+    public async Task<CrabMoltingServiceStatus> CheckAsync(CancellationToken ct = default)
+    {
+        Uri serviceUri;
+        try { serviceUri = GetServiceUri(); }
+        catch (AppException)
+        {
+            return new(false, false, false, null,
+                "Chưa cấu hình CrabMoltingDetection__BaseUrl trên máy chủ BE (cần https://, hoặc http://127.0.0.1 khi chạy local).");
+        }
+        var endpoint = serviceUri.GetLeftPart(UriPartial.Authority);
+        var apiKey = configuration["CrabMoltingDetection:ApiKey"];
+        if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length < 32)
+            return new(false, false, false, endpoint, "Chưa cấu hình CrabMoltingDetection__ApiKey (tối thiểu 32 ký tự) trên máy chủ BE.");
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(serviceUri, "health/ready"));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
+            if (!response.IsSuccessStatusCode)
+                return new(true, true, false, endpoint, $"Dịch vụ AI trả HTTP {(int)response.StatusCode} ở /health/ready.");
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+            var ready = json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("ready", out var flag) && flag.ValueKind == JsonValueKind.True;
+            return ready
+                ? new(true, true, true, endpoint, "Dịch vụ AI sẵn sàng.")
+                : new(true, true, false, endpoint, "Dịch vụ AI chạy nhưng chưa sẵn sàng: thiếu model, sai SHA-256 hoặc khóa API ngắn hơn 32 ký tự.");
+        }
+        catch (JsonException)
+        {
+            return new(true, true, false, endpoint, "Địa chỉ trả về nội dung không phải dịch vụ AI cua lột.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            return new(true, false, false, endpoint, "BE không kết nối được tới dịch vụ AI. Kiểm tra dịch vụ đang chạy và địa chỉ (tunnel) truy cập được từ máy chủ BE.");
+        }
+    }
+
     private Uri GetServiceUri()
     {
         var configuredUri = configuration["CrabMoltingDetection:BaseUrl"];

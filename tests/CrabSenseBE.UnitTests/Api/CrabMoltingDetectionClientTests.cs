@@ -109,4 +109,38 @@ public sealed class CrabMoltingDetectionClientTests
 
         Assert.Equal(imageBytes, result);
     }
+
+    // 2026-12-04 13:50 (+07): kiểm tra kết nối cho trang thiết lập.
+    [Fact]
+    public async Task CheckReportsReadyWhenTheServiceAnswersReady()
+    {
+        using var http = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal("https://crab-ai.internal/health/ready", request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(JsonResponse(new { ready = true }));
+        }));
+        var status = await new CrabMoltingDetectionClient(http, Configuration()).CheckAsync();
+        Assert.True(status.Configured && status.Reachable && status.Ready);
+        Assert.Equal("https://crab-ai.internal", status.Endpoint);
+    }
+
+    [Fact]
+    public async Task CheckSeparatesNotConfiguredNotReachableAndNotReady()
+    {
+        using var down = new HttpClient(new Handler(_ => throw new HttpRequestException("refused")));
+        var offline = await new CrabMoltingDetectionClient(down, Configuration()).CheckAsync();
+        Assert.True(offline.Configured);
+        Assert.False(offline.Reachable);
+
+        using var notReady = new HttpClient(new Handler(_ => Task.FromResult(JsonResponse(new { ready = false }))));
+        var waiting = await new CrabMoltingDetectionClient(notReady, Configuration()).CheckAsync();
+        Assert.True(waiting.Reachable);
+        Assert.False(waiting.Ready);
+
+        using var unused = new HttpClient(new Handler(_ => throw new InvalidOperationException("no call expected")));
+        var empty = new ConfigurationBuilder().Build();
+        var missing = await new CrabMoltingDetectionClient(unused, empty).CheckAsync();
+        Assert.False(missing.Configured);
+        Assert.Null(missing.Endpoint);
+    }
 }
