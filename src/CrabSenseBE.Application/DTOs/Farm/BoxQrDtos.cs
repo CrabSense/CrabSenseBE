@@ -79,3 +79,15 @@ public record BoxQrQuickResultDto(
 public record BoxQrQuickAlertDto(
     string Title,
     string Severity);
+
+public record PublicBoxVisitorDto(
+    string BoxCode,
+    string AreaName,
+    IReadOnlyList<PublicBoxVisitorCrabDto> Crabs);
+
+public record PublicBoxVisitorCrabDto(
+    string? CrabLotCode,
+    DateTime StockedAt,
+    decimal? CarapaceLengthMm,
+    decimal? CarapaceWidthMm,
+    decimal? WeightGram);

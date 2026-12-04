@@ -6,6 +6,7 @@ using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Interfaces;
 using QRCoder;
 using CrabSenseBE.Domain.Enums;
+using Microsoft.Extensions.Configuration;
 
 
 namespace CrabSenseBE.Application.Services;
@@ -19,15 +20,18 @@ public class BoxQrService : IBoxQrService
     private readonly IUnitOfWork _uow;
     private readonly IFarmHistoryService _history;
     private readonly FarmAreaScope _areas;
+    private readonly string _visitorBaseUrl;
 
     public BoxQrService(
         IUnitOfWork uow,
         IFarmHistoryService history,
+        IConfiguration configuration,
         ICurrentUserService? currentUser = null)
     {
         _uow = uow;
         _history = history;
         _areas = new FarmAreaScope(uow, currentUser);
+        _visitorBaseUrl = configuration["PublicVisitor:BaseUrl"] ?? string.Empty;
     }
 
     public async Task<ApiResponse<BoxQrDto>> EnsureBoxQrAsync(Guid boxId, CancellationToken ct = default)
@@ -95,7 +99,11 @@ public class BoxQrService : IBoxQrService
 
         var ppm = Math.Clamp(pixelsPerModule, 4, 20);
         using var generator = new QRCodeGenerator();
-        using var data = generator.CreateQrCode(code, QRCodeGenerator.ECCLevel.Q);
+        var visitorUrl = $"{_visitorBaseUrl.TrimEnd('/')}/visit/box/{Uri.EscapeDataString(code)}";
+
+        using var data = generator.CreateQrCode(
+            visitorUrl,
+            QRCodeGenerator.ECCLevel.Q);
         var png = new PngByteQRCode(data);
         // quiet zone keeps sticker scannable
         return png.GetGraphic(ppm, drawQuietZones: true);
@@ -106,10 +114,8 @@ public class BoxQrService : IBoxQrService
         if (string.IsNullOrWhiteSpace(code))
             throw AppException.BadRequest("QR code is required.");
 
-        var normalized = code.Trim();
-        // Accept CRABSENSE:BOX:<code> stickers from mobile.
-        if (normalized.StartsWith("CRABSENSE:BOX:", StringComparison.OrdinalIgnoreCase))
-            normalized = normalized["CRABSENSE:BOX:".Length..].Trim();
+        // Nhận URL tham quan, mã hộp thuần hoặc mã QR dạng CRABSENSE:BOX:...
+        var normalized = NormalizeBoxQrInput(code);
 
         var qr = await _uow.QrCodes.FirstOrDefaultAsync(
             q => q.Code == normalized && q.IsActive, ct);
@@ -285,6 +291,81 @@ public class BoxQrService : IBoxQrService
             ct);
     }
 
+    public async Task<ApiResponse<PublicBoxVisitorDto>> GetVisitorInfoByQrAsync(
+    string code,
+    CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+            throw AppException.BadRequest("QR code is required.");
+
+        var normalized = NormalizeBoxQrInput(code);
+
+        var qr = await _uow.QrCodes.FirstOrDefaultAsync(
+            q => q.Code == normalized
+                 && q.EntityType == "box"
+                 && q.BoxId != null
+                 && q.IsActive
+                 && q.ApprovalStatus == QrApprovalStatus.Approved,
+            ct)
+            ?? throw AppException.NotFound("Box QR");
+
+        var box = await _uow.Boxes.GetByIdAsync(qr.BoxId!.Value, ct)
+            ?? throw AppException.NotFound("Box");
+
+        var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, ct)
+            ?? throw AppException.NotFound("FarmingRow");
+
+        var area = await _uow.FarmingAreas.GetByIdAsync(row.FarmingAreaId, ct)
+            ?? throw AppException.NotFound("FarmingArea");
+
+        var allocations = await _uow.CrabBoxAllocations.FindAsync(
+            a => a.BoxId == box.Id && a.EndTime == null,
+            ct);
+
+        var crabIds = allocations
+            .Select(a => a.CrabId)
+            .Distinct()
+            .ToHashSet();
+
+        var crabs = (await _uow.Crabs.FindAsync(
+                c => crabIds.Contains(c.Id),
+                ct))
+            .Where(c => c.Status is CrabStatus.Alive
+                or CrabStatus.Molting
+                or CrabStatus.Quarantined)
+            .ToList();
+
+        var lotIds = crabs
+            .Select(c => c.CrabLotId)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToHashSet();
+
+        var lots = lotIds.Count == 0
+            ? new Dictionary<Guid, CrabLot>()
+            : (await _uow.CrabLots.FindAsync(
+                    lot => lotIds.Contains(lot.Id),
+                    ct))
+                .ToDictionary(lot => lot.Id);
+
+        var crabDtos = crabs
+            .Select(crab =>
+            {
+                lots.TryGetValue(crab.CrabLotId, out var lot);
+
+                return new PublicBoxVisitorCrabDto(
+                    lot?.LotCode,
+                    crab.StockedAt,
+                    crab.CarapaceLengthMm,
+                    crab.CarapaceWidthMm,
+                    crab.WeightGram);
+            })
+            .ToList();
+
+        return ApiResponse<PublicBoxVisitorDto>.Ok(
+            new PublicBoxVisitorDto(box.Code, area.Name, crabDtos));
+    }
+
     private async Task<QrCode> RequireBoxQrAsync(string code, CancellationToken ct)
     {
         var qr = await _uow.QrCodes.FirstOrDefaultAsync(
@@ -309,5 +390,28 @@ public class BoxQrService : IBoxQrService
          .FirstOrDefault()?.BoxId
          ?? c.BoxId
          ?? Guid.Empty;
+
+    private static string NormalizeBoxQrInput(string input)
+    {
+        var value = input.Trim();
+
+        if (value.StartsWith("CRABSENSE:BOX:", StringComparison.OrdinalIgnoreCase))
+            return value["CRABSENSE:BOX:".Length..].Trim();
+
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri))
+            return value;
+
+        var segments = uri.AbsolutePath
+            .Split('/', StringSplitOptions.RemoveEmptyEntries);
+
+        if (segments.Length == 3
+            && string.Equals(segments[0], "visit", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(segments[1], "box", StringComparison.OrdinalIgnoreCase))
+        {
+            return Uri.UnescapeDataString(segments[2]);
+        }
+
+        throw AppException.BadRequest("QR URL không đúng định dạng.");
+    }
 }
 
