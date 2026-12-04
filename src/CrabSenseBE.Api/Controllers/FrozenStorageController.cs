@@ -230,5 +230,20 @@ public class FrozenStorageController : ControllerBase
         [FromBody] ConfirmHarvestVoucherInboundRequest request,
         CancellationToken ct)
         => Ok(await _service.ConfirmHarvestVoucherInboundAsync(request, ct));
+    /// <summary>Tạo ảnh barcode Code 128 cho mã lô cấp đông.</summary>
+    [HttpGet("{id:guid}/barcode.png")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [Produces("image/png")]
+    public async Task<IActionResult> GetFrozenLotBarcodePng(
+        Guid id,
+        CancellationToken ct)
+    {
+        var bytes = await _service.GetFrozenLotBarcodePngAsync(id, ct);
+
+        return File(
+            bytes,
+            "image/png",
+            $"frozen-lot-{id:N}-barcode.png");
+    }
 
 }

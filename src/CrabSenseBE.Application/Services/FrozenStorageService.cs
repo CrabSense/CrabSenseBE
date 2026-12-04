@@ -1437,6 +1437,39 @@ ConfirmHarvestVoucherInboundAsync(
             "Đã xác nhận và tạo phiếu nhập kho, chờ Farm Manager duyệt.");
     }
 
+    public async Task<byte[]> GetFrozenLotBarcodePngAsync(
+    Guid lotId,
+    CancellationToken ct = default)
+    {
+        if (lotId == Guid.Empty)
+            throw AppException.BadRequest("ID của lô cấp đông không được để trống.");
+
+        var lot = await _uow.FrozenLots.GetByIdAsync(lotId, ct)
+            ?? throw AppException.NotFound("Frozen lot");
+
+        await EnsureLotAreaAsync(lot, ct);
+
+        if (string.IsNullOrWhiteSpace(lot.LotCode))
+            throw AppException.BadRequest("Mã lô cấp đông không được để trống.");
+
+        var writer = new BarcodeWriter
+        {
+            Format = BarcodeFormat.CODE_128,
+            Options = new EncodingOptions
+            {
+                Width = 600,
+                Height = 160,
+                Margin = 20
+            }
+        };
+
+        using var bitmap = writer.Write(lot.LotCode);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var png = image.Encode(SKEncodedImageFormat.Png, quality: 100);
+
+        return png.ToArray();
+    }
+
     // Chuyển entity sản phẩm cua cấp đông sang DTO trả về cho API.
     private static FrozenCrabItemDto MapToFrozenCrabItemDto(FrozenCrabItem item)
     {
