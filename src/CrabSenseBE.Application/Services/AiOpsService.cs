@@ -15,18 +15,23 @@ public class AiOpsService : IAiOpsService
     private readonly MediaAssetAreaGuard _mediaAreas;
     private readonly IMediaStorageService? _mediaStorage;
     private readonly ICrabMoltingDetectionClient? _moltingDetector;
+    private readonly IAlertService? _alerts;
+
+    internal const string MoltingIncident = "crab_molting";
 
     public AiOpsService(
         IUnitOfWork uow,
         ICurrentUserService? currentUser = null,
         IMediaStorageService? mediaStorage = null,
-        ICrabMoltingDetectionClient? moltingDetector = null)
+        ICrabMoltingDetectionClient? moltingDetector = null,
+        IAlertService? alerts = null)
     {
         _uow = uow;
         _areas = new FarmAreaScope(uow, currentUser);
         _mediaAreas = new MediaAssetAreaGuard(uow, currentUser);
         _mediaStorage = mediaStorage;
         _moltingDetector = moltingDetector;
+        _alerts = alerts;
     }
 
     public async Task<ApiResponse<AiDetectionDto>> AnalyzeAsync(
@@ -171,6 +176,18 @@ public class AiOpsService : IAiOpsService
         detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
         await _uow.AiDetections.AddAsync(detection, ct);
         await _uow.SaveChangesAsync(ct);
+        if (result.Label == "molt" && _alerts is not null)
+        {
+            await _alerts.RaiseOnceAsync(
+                MoltingIncident,
+                "Box",
+                box.Id.ToString("D"),
+                "AI nhận diện cua lột tại hộp " + box.Code + ".",
+                NotificationTypeCodes.System,
+                row.FarmingAreaId,
+                new Dictionary<string, string?> { ["box"] = box.Code },
+                ct);
+        }
 
         var device = media.DeviceId is Guid deviceId
             ? await _uow.Devices.GetByIdAsync(deviceId, ct)
