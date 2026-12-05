@@ -308,6 +308,89 @@ var staffAssignmentRows =
     }
 
     [Fact]
+    public async Task Outbound_lifecycle_requires_staff_create_manager_approval_and_staff_execution()
+    {
+        _lotA.Status = FrozenLotStatus.Available;
+        _lotA.Quantity = 2;
+        _lotA.WeightKg = 0.5m;
+        var a = new FrozenCrabItem
+        {
+            Id = Guid.NewGuid(),
+            FrozenLotId = LotA,
+            WeightGram = 200,
+            StockState = "Available"
+        };
+        var b = new FrozenCrabItem
+        {
+            Id = Guid.NewGuid(),
+            FrozenLotId = LotA,
+            WeightGram = 300,
+            StockState = "Available"
+        };
+        _items.AddRange([a, b]);
+
+        var createJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            frozenLotId = LotA,
+            type = "Outbound",
+            requestedQuantity = 2,
+            requestedWeightKg = 0.5m,
+            notes = "Xuất kho giao hàng"
+        });
+        using var created = await _api.SendAsync(
+            AppRoles.FarmStaff,
+            StaffA,
+            HttpMethod.Post,
+            "/api/frozen-storage-transactions",
+            new StringContent(createJson, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(200, (int)created.StatusCode);
+        Assert.Single(_transactions);
+        var transaction = Assert.Single(_transactions);
+        Assert.Equal(FrozenStorageTransactionStatus.PendingApproval, transaction.Status);
+        Assert.False(_lotA.IsOpenForInbound);
+        Assert.Equal(2, _lotA.Quantity);
+
+        using var approved = await _api.SendAsync(
+            AppRoles.FarmManager,
+            ManagerA,
+            HttpMethod.Post,
+            $"/api/frozen-storage-transactions/{transaction.Id}/approve",
+            new StringContent("{}", Encoding.UTF8, "application/json"));
+
+        Assert.Equal(200, (int)approved.StatusCode);
+        Assert.Equal(FrozenStorageTransactionStatus.Approved, transaction.Status);
+        Assert.Equal(FrozenLotStatus.Reserved, _lotA.Status);
+        Assert.Equal(2, _lotA.Quantity);
+
+        var executeJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            actualQuantity = 2,
+            actualWeightKg = 0.5m,
+            frozenCrabItemIds = new[] { a.Id, b.Id }
+        });
+        using var executed = await _api.SendAsync(
+            AppRoles.FarmStaff,
+            StaffA,
+            HttpMethod.Post,
+            $"/api/frozen-storage-transactions/{transaction.Id}/execute",
+            new StringContent(executeJson, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(200, (int)executed.StatusCode);
+        Assert.Equal(FrozenStorageTransactionStatus.Completed, transaction.Status);
+        Assert.Equal(FrozenLotStatus.Shipped, _lotA.Status);
+        Assert.Equal(0, _lotA.Quantity);
+        Assert.Equal(0m, _lotA.WeightKg);
+        Assert.All(_items, item =>
+        {
+            Assert.Equal("Dispatched", item.StockState);
+            Assert.Equal(transaction.Id, item.OutboundTransactionId);
+            Assert.NotNull(item.DispatchedAt);
+        });
+        Assert.Single(_adjustments);
+    }
+
+    [Fact]
     public async Task Legacy_barcode_requires_manager_reconciliation_and_preserves_unknown_dispatch_date()
     {
         _lotA.Quantity = 1;

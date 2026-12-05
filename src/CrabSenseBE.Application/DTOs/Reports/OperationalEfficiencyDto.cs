@@ -25,13 +25,16 @@ public record OperationalEfficiencyDto
     int DeadCrabs,
     int UnclassifiedCrabs,
 
-    decimal? SurvivalRate,    // (Alive + Molting + Molted) / Total × 100
-    decimal? MoltingRate,     // Molting / Total × 100
-    decimal? HarvestRate,     // Harvested / Total × 100
-    decimal? MortalityRate,   // Dead / Total × 100
-    decimal? AliveRate,       // Alive / Total × 100 (chỉ cua chưa lột)
+    decimal? SurvivalRate,    // Cua còn sống cuối kỳ hoặc đã thu hoạch / cohort × 100
+    decimal? MoltingRate,     // Cua lột thành công trong kỳ / cohort × 100
+    decimal? HarvestRate,     // Cua duy nhất thu hoạch trong kỳ / cohort × 100
+    decimal? MortalityRate,   // Cua duy nhất chết trong kỳ / cohort × 100
+    decimal? AliveRate,       // Tỷ lệ cua hiện còn sống; chỉ số bổ sung, không phải SurvivalRate
 
     decimal? HealthScore,    // Unavailable without verified assessment
     Guid? FarmingAreaId,
-    string CohortBasis
+    string CohortBasis,
+    int SurvivalCrabs = 0, // Tử số của SurvivalRate
+    decimal? TotalHarvestWeightKg = null, // Tổng gram sự kiện thu hoạch / 1000
+    decimal? MoltingAmongHarvestedRate = null // cua thu hoạch đã lột thành công / cua thu hoạch
 );

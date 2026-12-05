@@ -1437,6 +1437,93 @@ ConfirmHarvestVoucherInboundAsync(
             "Đã xác nhận và tạo phiếu nhập kho, chờ Farm Manager duyệt.");
     }
 
+    public async Task<byte[]> GetFrozenLotBarcodePngAsync(
+    Guid lotId,
+    CancellationToken ct = default)
+    {
+        if (lotId == Guid.Empty)
+            throw AppException.BadRequest("ID của lô cấp đông không được để trống.");
+
+        var lot = await _uow.FrozenLots.GetByIdAsync(lotId, ct)
+            ?? throw AppException.NotFound("Frozen lot");
+
+        await EnsureLotAreaAsync(lot, ct);
+
+        if (string.IsNullOrWhiteSpace(lot.LotCode))
+            throw AppException.BadRequest("Mã lô cấp đông không được để trống.");
+
+        var writer = new BarcodeWriter
+        {
+            Format = BarcodeFormat.CODE_128,
+            Options = new EncodingOptions
+            {
+                Width = 600,
+                Height = 160,
+                Margin = 20
+            }
+        };
+
+        using var bitmap = writer.Write(lot.LotCode);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var png = image.Encode(SKEncodedImageFormat.Png, quality: 100);
+
+        return png.ToArray();
+    }
+
+    public async Task<ApiResponse<FrozenLotDto>> GetLotByBarcodeAsync(
+    string barcodeValue,
+    CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(barcodeValue))
+            throw AppException.BadRequest("Lot barcode is required.");
+
+        var barcode = barcodeValue.Trim().ToUpperInvariant();
+        if (!barcode.StartsWith("FL-", StringComparison.Ordinal))
+            throw AppException.BadRequest("Barcode không phải mã lô cấp đông.");
+
+        // Barcode FL-... chứa LotCode; truy vấn này chỉ phục vụ Staff đã đăng nhập.
+        var lotCode = barcode["FL-".Length..];
+        var lot = await _uow.FrozenLots.FirstOrDefaultAsync(
+            x => x.LotCode == lotCode,
+            ct) ?? throw AppException.NotFound("Frozen lot");
+
+        await EnsureLotAreaAsync(lot, ct);
+        return ApiResponse<FrozenLotDto>.Ok(MapToDto(lot));
+    }
+
+    public async Task<ApiResponse<PublicFrozenCrabTraceabilityDto>>
+    GetPublicCrabTraceabilityByBarcodeAsync(
+        string barcodeValue,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(barcodeValue))
+            throw AppException.BadRequest("Crab barcode is required.");
+
+        var barcode = barcodeValue.Trim().ToUpperInvariant();
+
+        var item = await _uow.FrozenCrabItems.FirstOrDefaultAsync(
+            x => x.BarcodeValue == barcode,
+            ct) ?? throw AppException.NotFound("Frozen crab item");
+        var crab = await _uow.Crabs.GetByIdAsync(item.CrabId, ct)
+        ?? throw AppException.NotFound("Crab");
+
+        var sourceLot = await _uow.CrabLots.GetByIdAsync(crab.CrabLotId, ct)
+            ?? throw AppException.NotFound("CrabLot");
+
+        // Chỉ trả snapshot nguồn gốc cần cho khách; không trả ID nội bộ,
+        // tồn kho, trạng thái dispatch hay dữ liệu giao dịch.
+        return ApiResponse<PublicFrozenCrabTraceabilityDto>.Ok(
+            new PublicFrozenCrabTraceabilityDto(
+                item.CrabCode,
+                item.LotCode,
+                sourceLot.LotCode,  // mã lô cua nhập ban đầu, lấy qua Crab.CrabLotId
+                item.HarvestVoucherCode,
+                item.HarvestDate,
+                item.FrozenDate,
+                item.WeightGram,
+                item.Grade));
+    }
+
     // Chuyển entity sản phẩm cua cấp đông sang DTO trả về cho API.
     private static FrozenCrabItemDto MapToFrozenCrabItemDto(FrozenCrabItem item)
     {

@@ -14,7 +14,10 @@ namespace CrabSenseBE.Api.Controllers;
 public class BoxQrController : ControllerBase
 {
     private readonly IBoxQrService _service;
-    public BoxQrController(IBoxQrService service) => _service = service;
+    public BoxQrController(IBoxQrService service)
+    {
+        _service = service;
+    }
 
     /// <summary>[CREATE] Ensure / create QR label for box</summary>
     [HttpPost("api/boxes/{boxId:guid}/qr")]
@@ -72,4 +75,12 @@ public class BoxQrController : ControllerBase
     public async Task<IActionResult> MoveCrab(
         string code, [FromBody] MoveCrabByScanRequest req, CancellationToken ct)
         => Ok(await _service.MoveCrabAsync(code, req, ct));
+
+    /// <summary>Thông tin giới thiệu công khai khi khách tham quan quét QR hộp.</summary>
+    [HttpGet("api/public/boxes/qr/{code}")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetVisitorInfo(
+        string code,
+        CancellationToken ct)
+        => Ok(await _service.GetVisitorInfoByQrAsync(code, ct));
 }

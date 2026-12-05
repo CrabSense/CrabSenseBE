@@ -67,6 +67,7 @@ public class InventoryReportService : IInventoryReportService
         // Lấy danh sách các lô cấp đông trong khu được phân công.
         var lots = await LimitLotsAsync(
             await _uow.FrozenLots.GetAllAsync(cancellationToken),
+            filter.FarmingAreaId,
             cancellationToken);
 
         // ============================================================
@@ -675,9 +676,10 @@ public class InventoryReportService : IInventoryReportService
 
     private async Task<IEnumerable<Domain.Entities.FrozenLot>> LimitLotsAsync(
         IEnumerable<Domain.Entities.FrozenLot> lots,
+        Guid? requestedAreaId,
         CancellationToken cancellationToken)
     {
-        var allowed = await _areas.AreasAsync(null, cancellationToken);
+        var allowed = await _areas.AreasAsync(requestedAreaId, cancellationToken);
         if (allowed is null) return lots;
         var voucherAreas = (await _uow.HarvestVouchers.GetAllAsync(cancellationToken))
             .Where(voucher => voucher.FarmingAreaId is Guid)

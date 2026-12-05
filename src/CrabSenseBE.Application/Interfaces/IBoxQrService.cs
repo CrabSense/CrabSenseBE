@@ -26,4 +26,7 @@ public interface IBoxQrService
     /// <summary>Chuyển cua sang hộp khác (TargetBoxId hoặc TargetQrCode).</summary>
     Task<ApiResponse<CrabBoxAllocationDto>> MoveCrabAsync(
         string sourceBoxQrCode, MoveCrabByScanRequest req, CancellationToken ct = default);
+    Task<ApiResponse<PublicBoxVisitorDto>> GetVisitorInfoByQrAsync(
+    string code,
+    CancellationToken ct = default);
 }

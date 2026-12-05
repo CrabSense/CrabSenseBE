@@ -7,6 +7,7 @@ using CrabSenseBE.Domain.Interfaces;
 using FluentAssertions;
 using Moq;
 using CrabSenseBE.Domain.Enums;
+using Microsoft.Extensions.Configuration;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -16,7 +17,16 @@ public class BoxQrServiceTests
     private readonly Mock<IUnitOfWork> _uow = new();
     private readonly Mock<IFarmHistoryService> _history = new();
 
-    private BoxQrService Create() => new(_uow.Object, _history.Object);
+    private BoxQrService Create() =>
+    new(
+        _uow.Object,
+        _history.Object,
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PublicVisitor:BaseUrl"] = "https://crabsense.khanhtn45.id.vn"
+            })
+            .Build());
 
     [Fact]
     public async Task EnsureBoxQr_CreatesUniqueCode()
@@ -104,7 +114,7 @@ public class BoxQrServiceTests
         _uow.Setup(u => u.CrabBoxAllocations).Returns(allocRepo.Object);
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
-        var result = await Create().ScanAsync("A01-ABCDEF12");
+        var result = await Create().ScanAsync("https://crabsense.khanhtn45.id.vn/visit/box/A01-ABCDEF12");
 
         result.Success.Should().BeTrue();
         result.Data!.AreaName.Should().Be("Khu A");
@@ -194,11 +204,17 @@ public class BoxQrServiceTests
         var lotId = Guid.NewGuid();
         var sourceQr = new QrCode
         {
-            Code = "SRC-A", EntityType = "box", BoxId = sourceBox, IsActive = true
+            Code = "SRC-A",
+            EntityType = "box",
+            BoxId = sourceBox,
+            IsActive = true
         };
         var targetQr = new QrCode
         {
-            Code = "DST-B", EntityType = "box", BoxId = targetBox, IsActive = true
+            Code = "DST-B",
+            EntityType = "box",
+            BoxId = targetBox,
+            IsActive = true
         };
         var crab = new Crab
         {
@@ -298,7 +314,10 @@ public class BoxQrServiceTests
         var boxId = Guid.NewGuid();
         var qr = new QrCode
         {
-            Code = "BOX-LIFE", EntityType = "box", BoxId = boxId, IsActive = true
+            Code = "BOX-LIFE",
+            EntityType = "box",
+            BoxId = boxId,
+            IsActive = true
         };
         var crab = new Crab
         {
@@ -337,7 +356,10 @@ public class BoxQrServiceTests
         var boxId = Guid.NewGuid();
         var qr = new QrCode
         {
-            Code = "BOX-WEIGHT", EntityType = "box", BoxId = boxId, IsActive = true
+            Code = "BOX-WEIGHT",
+            EntityType = "box",
+            BoxId = boxId,
+            IsActive = true
         };
         var crab = new Crab
         {

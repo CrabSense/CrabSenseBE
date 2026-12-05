@@ -10,16 +10,32 @@ public class DashboardService : IDashboardService
 {
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
+    private readonly KpiCalculationService _kpi;
 
     public DashboardService(IUnitOfWork uow, ICurrentUserService? currentUser = null)
     {
         _uow = uow;
         _areas = new FarmAreaScope(uow, currentUser);
+        _kpi = new KpiCalculationService(uow);
     }
 
     public async Task<ApiResponse<DashboardOverviewDto>> GetOverviewAsync(
-        Guid? farmingAreaId = null, CancellationToken ct = default)
+        Guid? farmingAreaId = null,
+        DateTimeOffset? periodStartUtc = null,
+        DateTimeOffset? periodEndUtc = null,
+        Guid? crabLotId = null,
+        CancellationToken ct = default)
     {
+        if (periodStartUtc.HasValue != periodEndUtc.HasValue
+            || (periodStartUtc.HasValue
+                && (periodEndUtc <= periodStartUtc
+                    || periodStartUtc >= DateTimeOffset.UtcNow))
+            || crabLotId == Guid.Empty)
+        {
+            throw AppException.BadRequest(
+                "Tham số lô cua hoặc khoảng thời gian KPI không hợp lệ.");
+        }
+
         var scope = await ResolveScopeAsync(farmingAreaId, ct);
         var boxes = scope.Boxes;
         var crabs = (await _uow.Crabs.GetAllAsync(ct))
@@ -40,7 +56,13 @@ public class DashboardService : IDashboardService
         // ============================================================
         // MỚI: TÍNH KPI SUMMARY
         // ============================================================
-        var kpiSummary = await CalculateKpiSummaryAsync(scope, ct);
+        var kpiSummary = (await _kpi.CalculateAsync(
+            scope.AreaIds,
+            periodStartUtc?.UtcDateTime,
+            periodEndUtc?.UtcDateTime,
+            crabLotId,
+            ct,
+            includeFrozenInventory: true)).Summary;
 
         return ApiResponse<DashboardOverviewDto>.Ok(new DashboardOverviewDto(
             totalBoxes,
@@ -270,71 +292,229 @@ public class DashboardService : IDashboardService
                 sensors, sensors.Select(s => s.Id).ToHashSet(), devices);
     }
     // ============================================================
-    // MỚI: TÍNH KPI SUMMARY CHO DASHBOARD
+    // TÍNH KPI SUMMARY CHO DASHBOARD
     // ============================================================
     private async Task<DashboardKpiSummaryDto?> CalculateKpiSummaryAsync(
-        AreaScope scope, CancellationToken ct)
+        AreaScope scope,
+        DateTime? periodStartUtc,
+        DateTime? periodEndUtc,
+        Guid? crabLotId,
+        CancellationToken ct)
     {
-        var crabs = (await _uow.Crabs.GetAllAsync(ct))
-            .Where(c => c.BoxId is Guid bid && scope.BoxIds.Contains(bid))
-            .ToList();
-
-        if (crabs.Count == 0) return null;
-
-        var total = crabs.Count;
-
-        var alive = crabs.Count(c =>
-            c.Status == CrabStatus.Alive
-            || c.Status == CrabStatus.Molting
-            || c.Status == CrabStatus.Quarantined);
-
-        var dead = crabs.Count(c => c.Status == CrabStatus.Dead);
-        var harvested = crabs.Count(c => c.Status == CrabStatus.Harvested);
-        var molting = crabs.Count(c => c.Status == CrabStatus.Molting);
-
-        var survivalRate = total > 0
-            ? decimal.Round((decimal)alive / total * 100, 2) : 0;
-        var moltingRate = total > 0
-            ? decimal.Round((decimal)molting / total * 100, 2) : 0;
-        var harvestRate = total > 0
-            ? decimal.Round((decimal)harvested / total * 100, 2) : 0;
-        var mortalityRate = total > 0
-            ? decimal.Round((decimal)dead / total * 100, 2) : 0;
-
-        // Tổng sản lượng thu hoạch (từ HarvestVouchers)
-        var harvestVouchers = (await _uow.HarvestVouchers.FindAsync(
-                v => v.Status == HarvestStatus.Completed, ct))
-            .Where(voucher => scope.AreaIds is null
-                || (voucher.FarmingAreaId is Guid areaId && scope.AreaIds.Contains(areaId)));
-        var totalHarvestWeightKg = harvestVouchers.Sum(v => v.TotalWeightKg);
-
-        // Tồn kho cấp đông
-        HashSet<Guid>? areaVoucherIds = null;
-
-        if (scope.AreaIds is not null)
-        {
-            var areaVouchers = (await _uow.HarvestVouchers.GetAllAsync(ct))
-                .Where(voucher => voucher.FarmingAreaId is Guid areaId && scope.AreaIds.Contains(areaId));
-
-            areaVoucherIds = areaVouchers
-                .Select(v => v.Id)
+        // Thời điểm hiện tại để giới hạn dữ liệu KPI, không tính sự kiện trong tương lai.
+        var nowUtc = DateTime.UtcNow;
+        // Mốc chốt dữ liệu: hết kỳ nếu kỳ đã kết thúc, nếu không thì dùng thời điểm hiện tại.
+        var asOfUtc = periodEndUtc is DateTime selectedEnd
+            && selectedEnd < nowUtc
+            ? selectedEnd
+            : nowUtc;
+        // Mốc cuối kỳ thực tế dùng để dựng lại trạng thái của cua.
+        var effectivePeriodEndUtc = periodEndUtc is DateTime periodEnd
+            ? (periodEnd < nowUtc ? periodEnd : nowUtc)
+            : nowUtc;
+        // Danh sách liên kết lô-khu để chỉ lấy lô thuộc phạm vi người dùng được phép xem.
+        var crabLotAreaLinks = await _uow.CrabLotAreas.GetAllAsync(ct);
+        var selectedLotIds = scope.AreaIds is null
+            ? null
+            : crabLotAreaLinks
+                .Where(link => scope.AreaIds.Contains(link.FarmingAreaId))
+                .Select(link => link.CrabLotId)
                 .ToHashSet();
+        if (crabLotId is Guid selectedCrabLotId)
+        {
+            var lotExists = await _uow.CrabLots.GetByIdAsync(
+                selectedCrabLotId,
+                ct);
+            if (lotExists is null
+                || (selectedLotIds is not null
+                    && !selectedLotIds.Contains(selectedCrabLotId)))
+            {
+                throw AppException.NotFound("CrabLot");
+            }
+
+            selectedLotIds = new HashSet<Guid> { selectedCrabLotId };
         }
+
+        // Tập cua đầu vào sau khi áp dụng quyền khu, lô đã chọn và mốc dữ liệu.
+        var crabs = (await _uow.Crabs.GetAllAsync(ct))
+            .Where(crab => crab.StockedAt < asOfUtc
+                && (selectedLotIds is null
+                    || selectedLotIds.Contains(crab.CrabLotId)))
+            .GroupBy(crab => crab.Id)
+            .Select(group => group.First())
+            .ToList();
+        // Tập mã cua duy nhất dùng để tra cứu lịch sử trạng thái.
+        var crabIds = crabs.Select(crab => crab.Id).ToHashSet();
+
+        // Lịch sử trạng thái dùng để dựng lại trạng thái tại đầu kỳ và cuối kỳ.
+        var statusHistory = (await _uow.CrabStatusHistories.GetAllAsync(ct))
+            .Where(history => crabIds.Contains(history.CrabId))
+            .GroupBy(history => history.CrabId)
+            .ToDictionary(
+                group => group.Key,
+                group => group
+                    .OrderBy(history => history.ChangedAt)
+                    .ThenBy(history => history.Id)
+                    .ToList());
+
+        // Trả về trạng thái của cua tại một mốc; nếu thiếu lịch sử thì mặc định là Alive.
+        CrabStatus StatusAt(Domain.Entities.Crab crab, DateTime instantUtc)
+        {
+            if (!statusHistory.TryGetValue(crab.Id, out var history))
+            {
+                // Cua mới tạo mặc định còn sống; không suy ra trạng thái
+                // lịch sử từ snapshot hiện tại nếu không có audit record.
+                return CrabStatus.Alive;
+            }
+
+            var previous = history
+                .Where(item => item.ChangedAt < instantUtc)
+                .LastOrDefault();
+            if (previous is not null)
+                return previous.NewStatus;
+
+            var next = history.FirstOrDefault(
+                item => item.ChangedAt >= instantUtc);
+            return next?.OldStatus ?? CrabStatus.Alive;
+        }
+        // Cho biết KPI có lọc theo kỳ hay đang tính toàn bộ lịch sử.
+        var ranged = periodStartUtc.HasValue;
+        // Nhóm/mẫu số gồm cua sống đầu kỳ và cua còn sống lúc được thả trong kỳ.
+        // Mỗi mã cua chỉ xuất hiện một lần để tỷ lệ không vượt 100%.
+        var cohortCrabs = ranged
+            ? crabs.Where(crab =>
+                crab.StockedAt < effectivePeriodEndUtc
+                && (crab.StockedAt < periodStartUtc!.Value
+                    ? IsLiving(StatusAt(crab, periodStartUtc.Value))
+                    : IsLiving(StatusAt(crab, crab.StockedAt))))
+                .ToList()
+            : crabs;
+        // Tập mã cua đủ điều kiện; mọi tử số sự kiện đều phải thuộc tập này.
+        var cohortCrabIds = cohortCrabs
+            .Select(crab => crab.Id)
+            .ToHashSet();
+        // Mẫu số chung của các tỷ lệ: tổng số cua trong cohort.
+        var denominator = cohortCrabs.Count;
+
+        // Tử số tỷ lệ chết: cua duy nhất trong cohort chết trong kỳ đã chọn
+        // hoặc trong toàn lịch sử nếu không lọc kỳ.
+        var deathRecords = await _uow.CrabMortalityRecords.GetAllAsync(ct);
+        var deathIds = deathRecords
+            .Where(record => cohortCrabIds.Contains(record.CrabId)
+                && IsInPeriod(
+                    record.MortalityDate,
+                    periodStartUtc,
+                    periodEndUtc,
+                    asOfUtc))
+            .Select(record => record.CrabId)
+            .ToHashSet();
+        // Đọc lịch sử thu hoạch và lột để tính sự kiện phát sinh trên cùng cohort.
+        var harvestHistory = await _uow.CrabHarvestHistories.GetAllAsync(ct);
+        var moltingRecords = await _uow.MoltingRecords.GetAllAsync(ct);
+        // Lưu các lần lột thành công theo cua; bỏ bản ghi bị hủy.
+        var successfulMoltsByCrab = moltingRecords
+            .Where(record => cohortCrabIds.Contains(record.CrabId)
+                && !record.IsVoided
+                && string.Equals(
+                    record.Result,
+                    "success",
+                    StringComparison.OrdinalIgnoreCase)
+                && IsInPeriod(
+                    record.CompletedAt ?? record.MoltTime,
+                    null,
+                    periodEndUtc,
+                    asOfUtc))
+            .GroupBy(record => record.CrabId)
+            .ToDictionary(
+                group => group.Key,
+                group => group
+                    .Select(record => record.CompletedAt ?? record.MoltTime)
+                    .ToList());
+        // Tử số tỷ lệ lột: cua duy nhất lột thành công trong kỳ đã chọn
+        // hoặc trong toàn lịch sử nếu không lọc kỳ.
+        var moltingIdsInPeriod = successfulMoltsByCrab
+            .Where(pair => pair.Value.Any(moltAt =>
+                periodStartUtc is null || moltAt >= periodStartUtc.Value))
+            .Select(pair => pair.Key)
+            .ToHashSet();
+        // Các bản ghi thu hoạch của cohort, giới hạn theo kỳ nếu người dùng đã chọn kỳ.
+        var harvestRecordsInPeriod = harvestHistory
+            .Where(record => cohortCrabIds.Contains(record.CrabId)
+                && IsInPeriod(
+                    record.HarvestedAt,
+                    periodStartUtc,
+                    periodEndUtc,
+                    asOfUtc))
+            .ToList();
+        // Tử số tỷ lệ thu hoạch: cua duy nhất được thu hoạch trong kỳ đã chọn
+        // hoặc trong toàn lịch sử nếu không lọc kỳ.
+        var harvestIds = harvestRecordsInPeriod
+            .Select(record => record.CrabId)
+            .ToHashSet();
+        // Tử số tỷ lệ sống: còn sống cuối kỳ hoặc thu hoạch trong kỳ;
+        // nếu không lọc kỳ thì đang sống hoặc từng được thu hoạch.
+        var survivorsOrHarvested = ranged
+            ? cohortCrabs.Count(crab =>
+                (IsLiving(StatusAt(crab, effectivePeriodEndUtc))
+                    || harvestIds.Contains(crab.Id)))
+            : cohortCrabs.Count(crab =>
+                IsLiving(crab.Status)
+                || harvestIds.Contains(crab.Id));
+
+        // Tổng kg thu hoạch: cộng trọng lượng các bản ghi trên, đổi từ gram sang kg.
+        var totalHarvestWeightKg = harvestRecordsInPeriod
+            .Sum(record => record.WeightGram ?? 0m) / 1000m;
+
+        // Tồn kho đông là ảnh chụp hiện tại theo khu, không lọc theo kỳ hoặc lô cua.
         var frozenLots = await _uow.FrozenLots.GetAllAsync(ct);
         var frozenWeightKg = frozenLots
-            .Where(l =>
-                (l.Status == FrozenLotStatus.Available ||
-                l.Status == FrozenLotStatus.Reserved) &&
-                (areaVoucherIds is null ||
-                (l.HarvestVoucherId.HasValue &&
-                areaVoucherIds.Contains(l.HarvestVoucherId.Value))))
-            .Sum(l => l.WeightKg);
+            .Where(lot =>
+                lot.Status is FrozenLotStatus.Available
+                    or FrozenLotStatus.Reserved)
+            .Where(lot =>
+                scope.AreaIds is null
+                || (lot.FarmingAreaId is Guid areaId
+                    && scope.AreaIds.Contains(areaId)))
+            .Sum(lot => lot.WeightKg);
+
+        // Công thức tỷ lệ: tử số / mẫu số * 100, làm tròn hai chữ số; mẫu số 0 thì chưa có tỷ lệ.
+        decimal? Rate(int numerator, int divisor) =>
+            divisor == 0
+                ? null
+                : decimal.Round(numerator * 100m / divisor, 2);
+
+        // Số cua thu hoạch có ít nhất một lần lột thành công trước hoặc đúng lúc thu hoạch.
+        var moltedAndHarvested = harvestRecordsInPeriod
+            .Where(harvest => successfulMoltsByCrab.TryGetValue(
+                harvest.CrabId,
+                out var moltTimes)
+                && moltTimes.Any(moltAt => moltAt <= harvest.HarvestedAt))
+            .Select(harvest => harvest.CrabId)
+            .Distinct()
+            .Count();
+
         return new DashboardKpiSummaryDto(
-            SurvivalRate: survivalRate,
-            MoltingRate: moltingRate,
-            HarvestRate: harvestRate,
-            MortalityRate: mortalityRate,
+            SurvivalRate: Rate(survivorsOrHarvested, denominator),
+            MoltingRate: Rate(moltingIdsInPeriod.Count, denominator),
+            HarvestRate: Rate(harvestIds.Count, denominator),
+            MortalityRate: Rate(deathIds.Count, denominator),
             TotalHarvestWeightKg: totalHarvestWeightKg,
-            FrozenInventoryWeightKg: frozenWeightKg);
+            FrozenInventoryWeightKg: frozenWeightKg,
+            MoltingAmongHarvestedRate:
+                Rate(moltedAndHarvested, harvestIds.Count));
     }
+
+    private static bool IsLiving(CrabStatus status) =>
+        status is CrabStatus.Alive
+            or CrabStatus.Molting
+            or CrabStatus.Quarantined;
+
+    private static bool IsInPeriod(
+        DateTime eventAtUtc,
+        DateTime? periodStartUtc,
+        DateTime? periodEndUtc,
+        DateTime asOfUtc) =>
+        eventAtUtc <= asOfUtc
+        && (periodStartUtc is null || eventAtUtc >= periodStartUtc.Value)
+        && (periodEndUtc is null || eventAtUtc < periodEndUtc.Value);
 }

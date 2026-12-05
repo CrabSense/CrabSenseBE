@@ -5,7 +5,12 @@ namespace CrabSenseBE.Application.Interfaces;
 
 public interface IDashboardService
 {
-    Task<ApiResponse<DashboardOverviewDto>> GetOverviewAsync(Guid? farmingAreaId = null, CancellationToken ct = default);
+    Task<ApiResponse<DashboardOverviewDto>> GetOverviewAsync(
+        Guid? farmingAreaId = null,
+        DateTimeOffset? periodStartUtc = null,
+        DateTimeOffset? periodEndUtc = null,
+        Guid? crabLotId = null,
+        CancellationToken ct = default);
     Task<ApiResponse<DashboardMetricsDto>> GetMetricsAsync(Guid? farmingAreaId = null, CancellationToken ct = default);
     Task<ApiResponse<List<AiRecommendationDto>>> GetRecommendationsAsync(Guid? farmingAreaId = null, CancellationToken ct = default);
 }

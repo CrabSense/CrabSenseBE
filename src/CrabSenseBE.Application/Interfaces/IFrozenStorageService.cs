@@ -95,4 +95,16 @@ public interface IFrozenStorageService
     Task<ApiResponse<FrozenStorageTransactionDto>> ConfirmHarvestVoucherInboundAsync(
     ConfirmHarvestVoucherInboundRequest request,
     CancellationToken ct = default);
+
+    Task<byte[]> GetFrozenLotBarcodePngAsync(
+    Guid lotId,
+    CancellationToken ct = default);
+    Task<ApiResponse<FrozenLotDto>> GetLotByBarcodeAsync(
+    string barcodeValue,
+    CancellationToken ct = default);
+
+    Task<ApiResponse<PublicFrozenCrabTraceabilityDto>>
+        GetPublicCrabTraceabilityByBarcodeAsync(
+            string barcodeValue,
+            CancellationToken ct = default);
 }

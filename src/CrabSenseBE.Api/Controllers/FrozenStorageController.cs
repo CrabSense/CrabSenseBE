@@ -230,5 +230,37 @@ public class FrozenStorageController : ControllerBase
         [FromBody] ConfirmHarvestVoucherInboundRequest request,
         CancellationToken ct)
         => Ok(await _service.ConfirmHarvestVoucherInboundAsync(request, ct));
+    /// <summary>Tạo ảnh barcode Code 128 cho mã lô cấp đông.</summary>
+    [HttpGet("{id:guid}/barcode.png")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [Produces("image/png")]
+    public async Task<IActionResult> GetFrozenLotBarcodePng(
+        Guid id,
+        CancellationToken ct)
+    {
+        var bytes = await _service.GetFrozenLotBarcodePngAsync(id, ct);
+
+        return File(
+            bytes,
+            "image/png",
+            $"frozen-lot-{id:N}-barcode.png");
+    }
+
+    /// <summary>Staff tra cứu lô cấp đông sau khi quét barcode FL-...</summary>
+    [HttpGet("barcode/{barcodeValue}")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> GetLotByBarcode(
+        string barcodeValue,
+        CancellationToken ct)
+        => Ok(await _service.GetLotByBarcodeAsync(barcodeValue, ct));
+
+    /// <summary>Tra cứu nguồn gốc công khai của cua đông bằng barcode FC-...</summary>
+    [HttpGet("~/api/public/frozen-crabs/barcode/{barcodeValue}")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetPublicCrabTraceability(
+        string barcodeValue,
+        CancellationToken ct)
+        => Ok(await _service.GetPublicCrabTraceabilityByBarcodeAsync(
+            barcodeValue, ct));
 
 }

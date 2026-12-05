@@ -55,10 +55,11 @@ public record RecentActivityDto(
 
 /// <summary>KPI tóm tắt cho dashboard.</summary>
 public record DashboardKpiSummaryDto(
-    decimal SurvivalRate,
-    decimal MoltingRate,
-    decimal HarvestRate,
-    decimal MortalityRate,
+    decimal? SurvivalRate,
+    decimal? MoltingRate,
+    decimal? HarvestRate,
+    decimal? MortalityRate,
     decimal TotalHarvestWeightKg,
-    decimal FrozenInventoryWeightKg
+    decimal FrozenInventoryWeightKg,
+    decimal? MoltingAmongHarvestedRate
 );
