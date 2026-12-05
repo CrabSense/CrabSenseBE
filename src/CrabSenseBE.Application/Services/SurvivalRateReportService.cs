@@ -43,6 +43,44 @@ public class SurvivalRateReportService : ISurvivalRateReportService
         var kpi = await _kpi.CalculateAsync(
             areaIds, start, end, filter.CrabLotId, cancellationToken);
 
+        if (filter.CrabLotId is Guid selectedLotId
+    && !filter.AreaId.HasValue
+    && !filter.FromDate.HasValue
+    && !filter.ToDate.HasValue)
+        {
+            var lot = await _uow.CrabLots.GetByIdAsync(
+                selectedLotId, cancellationToken);
+
+            if (lot?.ClosedAt is not null
+                && lot.RegisteredCountAtClose is int total
+                && lot.AliveCountAtClose is int alive
+                && lot.DeadCountAtClose is int dead
+                && lot.HarvestedCountAtClose is int harvested)
+            {
+                var missing = lot.MissingCountAtClose ?? 0;
+                var survived = alive + harvested;
+
+                decimal Rate(int numerator) =>
+                    total == 0
+                        ? 0m
+                        : decimal.Round(numerator * 100m / total, 2);
+
+                return new SurvivalRateReportDto(
+                    TotalCrabs: total,
+                    AliveCrabs: alive,
+                    DeadCrabs: dead,
+                    HarvestedCrabs: harvested,
+                    SurvivalRate: Rate(survived),
+                    MortalityRate: Rate(dead),
+                    HarvestRate: Rate(harvested),
+                    ByAreas: [],
+                    Trend: [],
+                    MissingCrabs: missing,
+                    MissingRate: Rate(missing),
+                    SurvivalCrabs: survived);
+            }
+        }
+
         // Tổng theo khu cũng lấy cùng cohort/event, không suy khu từ box cuối cùng.
         var reportAreaIds = areaIds
             ?? (await _uow.FarmingAreas.GetAllAsync(cancellationToken))

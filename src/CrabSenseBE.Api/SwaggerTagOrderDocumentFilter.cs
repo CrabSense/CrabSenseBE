@@ -86,7 +86,8 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
         if ((Is("api/areas") && (Contains("/water-analysis") || Contains("/water-bench"))) || Is("api/edge/water-bench"))
             return "24. Water - Chemical Analysis";
         if (Is("api/areas") && Contains("/ras-flow")) return "23. IoT - RAS & Water Systems";
-        if (Is("api/box-qr") || Is("api/traceability") || Is("api/traceability-qrs")
+        if (Is("api/box-qr") || Is("api/traceability") || Is("api/traceability-qrs") || Is("api/public/boxes/qr")
+            || Is("api/public/frozen-crabs/barcode")
             || (Is("api/boxes") && Contains("/qr"))
             || ((Is("api/frozen-lots") || Is("api/harvest-vouchers")) && Contains("/qr")))
             return "15. Farm - QR & Traceability";

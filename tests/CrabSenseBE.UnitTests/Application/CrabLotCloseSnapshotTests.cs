@@ -263,36 +263,36 @@ public sealed class CrabLotCloseSnapshotTests
         moltingRecords ??= Array.Empty<MoltingRecord>();
         var uow = new Mock<IUnitOfWork>();
 
-// Existing closure snapshot scenarios operate on
-// legacy lots without canonical inspection assignments.
-var inspectionAssignments =
-    new Mock<IRepository<CrabLotInspectionAssignment>>();
+        // Existing closure snapshot scenarios operate on
+        // legacy lots without canonical inspection assignments.
+        var inspectionAssignments =
+            new Mock<IRepository<CrabLotInspectionAssignment>>();
 
-inspectionAssignments
-    .Setup(repository => repository.AnyAsync(
-        It.IsAny<Expression<
-            Func<CrabLotInspectionAssignment, bool>>>(),
-        It.IsAny<CancellationToken>()))
-    .ReturnsAsync(false);
+        inspectionAssignments
+            .Setup(repository => repository.AnyAsync(
+                It.IsAny<Expression<
+                    Func<CrabLotInspectionAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
 
-uow.Setup(unit => unit.CrabLotInspectionAssignments)
-    .Returns(inspectionAssignments.Object);
+        uow.Setup(unit => unit.CrabLotInspectionAssignments)
+            .Returns(inspectionAssignments.Object);
 
-// Legacy closure scenarios do not contain
-// canonical stocking assignments.
-var stockingAssignments =
-    new Mock<IRepository<CrabLotStockingAssignment>>();
+        // Legacy closure scenarios do not contain
+        // canonical stocking assignments.
+        var stockingAssignments =
+            new Mock<IRepository<CrabLotStockingAssignment>>();
 
-stockingAssignments
-    .Setup(repository => repository.FindAsync(
-        It.IsAny<Expression<
-            Func<CrabLotStockingAssignment, bool>>>(),
-        It.IsAny<CancellationToken>()))
-    .ReturnsAsync(
-        Array.Empty<CrabLotStockingAssignment>());
+        stockingAssignments
+            .Setup(repository => repository.FindAsync(
+                It.IsAny<Expression<
+                    Func<CrabLotStockingAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+                Array.Empty<CrabLotStockingAssignment>());
 
-uow.Setup(unit => unit.CrabLotStockingAssignments)
-    .Returns(stockingAssignments.Object);
+        uow.Setup(unit => unit.CrabLotStockingAssignments)
+            .Returns(stockingAssignments.Object);
 
         var lots = new Mock<IRepository<CrabLot>>();
         lots.Setup(repo => repo.GetByIdAsync(lot.Id, It.IsAny<CancellationToken>()))
@@ -315,6 +315,12 @@ uow.Setup(unit => unit.CrabLotStockingAssignments)
             .ReturnsAsync(Array.Empty<HarvestLine>());
         uow.Setup(unit => unit.HarvestLines).Returns(harvestLines.Object);
         uow.Setup(unit => unit.MoltingRecords).Returns(Repo(moltingRecords.ToArray()).Object);
+        uow.Setup(unit => unit.CrabStatusHistories)
+    .Returns(Repo<CrabStatusHistory>().Object);
+        uow.Setup(unit => unit.CrabMortalityRecords)
+            .Returns(Repo<CrabMortalityRecord>().Object);
+        uow.Setup(unit => unit.CrabHarvestHistories)
+            .Returns(Repo<CrabHarvestHistory>().Object);
         var saves = 0;
         uow.Setup(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Callback(() => saves++)
