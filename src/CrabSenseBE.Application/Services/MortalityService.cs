@@ -110,12 +110,11 @@ public class MortalityService : IMortalityService
     {
         var record = await _uow.CrabMortalityRecords.GetByIdAsync(id, cancellationToken)
             ?? throw AppException.NotFound("Mortality record");
-        if (!string.Equals(record.ConfirmationStatus, "Pending", StringComparison.OrdinalIgnoreCase))
-            throw AppException.Conflict("Bản ghi tử vong đã được xử lý.");
         var crab = await _uow.GetCrabWithDetailsAsync(record.CrabId, cancellationToken)
             ?? throw AppException.NotFoundMessage("Không tìm thấy cá thể cua.");
         if (crab.Status != CrabStatus.PendingDeath)
             throw AppException.Conflict("Cua không còn trạng thái chờ xác nhận chết.");
+        // Cột DB default Confirmed; cua PendingDeath mới là nguồn chờ xác nhận.
         var boxId = record.BoxId ?? ResolveBoxId(crab);
         if (boxId != Guid.Empty)
             await _areas.EnsureBoxAsync(boxId, manage: false, cancellationToken);
@@ -136,12 +135,17 @@ public class MortalityService : IMortalityService
         ConfirmMortalityRequest request,
         CancellationToken cancellationToken = default)
     {
-        var rows = await _uow.CrabMortalityRecords.FindAsync(
-            r => r.CrabId == crabId, cancellationToken);
+        var crab = await _uow.GetCrabWithDetailsAsync(crabId, cancellationToken)
+            ?? throw AppException.NotFoundMessage("Không tìm thấy cá thể cua.");
+        if (crab.Status != CrabStatus.PendingDeath)
+            throw AppException.Conflict("Cua không còn trạng thái chờ xác nhận chết.");
+        var rows = (await _uow.CrabMortalityRecords.FindAsync(
+            r => r.CrabId == crabId, cancellationToken)).ToList();
         var pending = rows
             .Where(r => string.Equals(r.ConfirmationStatus, "Pending", StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(r => r.MortalityDate)
             .FirstOrDefault()
+            ?? rows.OrderByDescending(r => r.MortalityDate).FirstOrDefault()
             ?? throw AppException.NotFoundMessage("Không có báo cáo chết đang chờ.");
         return await ConfirmMortalityAsync(pending.Id, confirmedBy, request, cancellationToken);
     }

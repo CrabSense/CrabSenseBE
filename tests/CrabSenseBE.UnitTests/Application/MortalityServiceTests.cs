@@ -317,6 +317,29 @@ public class MortalityServiceTests
     }
 
     [Fact]
+    public async Task Manager_confirm_by_crab_when_column_defaulted_confirmed()
+    {
+        var crab = GivenCrab();
+        var dto = await Create().RecordMortalityAsync(
+            Guid.NewGuid(), new RecordMortalityRequest(crab.Id, null, MortalityCause.Unknown, null));
+        _saved!.ConfirmationStatus = "Confirmed";
+        crab.Status.Should().Be(CrabStatus.PendingDeath);
+        _records.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<CrabMortalityRecord, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new[] { _saved! });
+        _records.Setup(r => r.GetByIdAsync(dto.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(_saved);
+
+        var confirmed = await Create().ConfirmPendingByCrabAsync(
+            crab.Id, Guid.NewGuid(), new ConfirmMortalityRequest(true));
+
+        confirmed.ConfirmationStatus.Should().Be("Confirmed");
+        crab.Status.Should().Be(CrabStatus.Dead);
+        crab.BoxId.Should().BeNull();
+    }
+
+    [Fact]
     public async Task Manager_confirm_no_keeps_crab_in_box()
     {
         var crab = GivenCrab();
