@@ -203,6 +203,7 @@ public class AppDbContext : DbContext
     public DbSet<ControllerPort> ControllerPorts => Set<ControllerPort>();
     public DbSet<ControllerEvent> ControllerEvents => Set<ControllerEvent>();
     public DbSet<WaterMeasurement> WaterMeasurements => Set<WaterMeasurement>();
+    public DbSet<WaterBenchSensorDiagnostic> WaterBenchSensorDiagnostics => Set<WaterBenchSensorDiagnostic>();
     public DbSet<WaterBenchStation> WaterBenchStations => Set<WaterBenchStation>();
     public DbSet<WaterBenchEvidence> WaterBenchEvidence => Set<WaterBenchEvidence>();
     public DbSet<WaterBenchResultAssessment> WaterBenchResultAssessments => Set<WaterBenchResultAssessment>();

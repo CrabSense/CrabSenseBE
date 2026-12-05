@@ -7,6 +7,13 @@ internal static class WaterBenchModel
 {
     internal static void Configure(ModelBuilder model)
     {
+        model.Entity<WaterBenchSensorDiagnostic>(b =>
+        {
+            b.ToTable("WaterBenchSensorDiagnostics",t=>t.HasCheckConstraint("CK_WaterBenchSensorDiagnostic_Raw","\"Boot\" BETWEEN 1 AND 4294967295 AND \"Sequence\" BETWEEN 1 AND 4294967295 AND \"AgeMs\" BETWEEN 0 AND 2999 AND (\"PhPinMv\" IS NULL OR \"PhPinMv\" BETWEEN 0 AND 2999) AND (\"TdsPinMv\" IS NULL OR \"TdsPinMv\" BETWEEN 0 AND 2999) AND ((\"RtdRaw\" IS NULL AND \"RtdFault\" IS NULL) OR (\"RtdRaw\" IS NOT NULL AND \"RtdFault\" IS NOT NULL AND \"RtdRaw\" BETWEEN 0 AND 32767 AND \"RtdFault\" BETWEEN 0 AND 255))"));
+            b.HasKey(x=>new{x.StationId,x.Boot});
+            b.HasOne<WaterBenchStation>().WithMany().HasForeignKey(x=>x.StationId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(x=>new{x.StationId,x.ReceivedAt});
+        });
         model.Entity<WaterBenchStation>(b =>
         {
             b.ToTable("WaterBenchStations",t =>
