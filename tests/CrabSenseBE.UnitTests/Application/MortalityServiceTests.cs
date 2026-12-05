@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CrabSenseBE.Application.DTOs.Mortality;
+using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
@@ -24,6 +25,7 @@ public class MortalityServiceTests
     private readonly Mock<IRepository<BoxStatusHistory>> _boxHistories = new();
     private readonly Mock<IRepository<FarmingRow>> _rows = new();
     private readonly Mock<IRepository<FarmingArea>> _areas = new();
+    private readonly Mock<INotificationService> _notify = new();
 
     private CrabMortalityRecord? _saved;
 
@@ -54,9 +56,14 @@ public class MortalityServiceTests
         _uow.Setup(u => u.FarmingRows).Returns(_rows.Object);
         _uow.Setup(u => u.FarmingAreas).Returns(_areas.Object);
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        _notify.Setup(n => n.NotifyAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<Guid?>(),
+                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, string?>?>(),
+                It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyCollection<Guid>?>()))
+            .Returns(Task.CompletedTask);
     }
 
-    private MortalityService Create() => new(_uow.Object, currentUser: null);
+    private MortalityService Create() => new(_uow.Object, currentUser: null, _notify.Object);
 
     private Crab GivenCrab(decimal? weight = 85m, decimal? width = 62m, decimal? length = 55m)
     {
@@ -97,6 +104,10 @@ public class MortalityServiceTests
         crab.Status.Should().Be(CrabStatus.PendingDeath);
         crab.BoxId.Should().NotBeNull();
         crab.WeightGram.Should().Be(85m, "chưa xác nhận thì chưa ghi cân lúc chết lên cua");
+        _notify.Verify(n => n.NotifyAsync(
+            NotificationTypeCodes.MortalityPending, It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<Guid?>(),
+            It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, string?>?>(),
+            It.IsAny<CancellationToken>(), It.IsAny<IReadOnlyCollection<Guid>?>()), Times.Once);
     }
 
     [Fact]

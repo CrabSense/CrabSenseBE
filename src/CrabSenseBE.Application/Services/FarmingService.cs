@@ -3602,7 +3602,8 @@ if (crab.InitialRegistrationDataVersion == 1 &&
     private static bool IsCrabAlive(Crab c) =>
     c.Status == CrabStatus.Alive
     || c.Status == CrabStatus.Molting
-    || c.Status == CrabStatus.Quarantined;
+    || c.Status == CrabStatus.Quarantined
+    || c.Status == CrabStatus.PendingDeath;
 
     private static Guid GetCrabBoxId(Crab c) => ResolveCurrentBoxId(c);
 

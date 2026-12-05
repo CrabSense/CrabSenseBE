@@ -17,12 +17,17 @@ public class MortalityService : IMortalityService
 {
     private readonly IUnitOfWork _uow;
     private readonly ICurrentUserService? _currentUser;
+    private readonly INotificationService? _notifications;
     private readonly FarmAreaScope _areas;
 
-    public MortalityService(IUnitOfWork uow, ICurrentUserService? currentUser)
+    public MortalityService(
+        IUnitOfWork uow,
+        ICurrentUserService? currentUser,
+        INotificationService? notifications = null)
     {
         _uow = uow;
         _currentUser = currentUser;
+        _notifications = notifications;
         _areas = new FarmAreaScope(uow, currentUser);
     }
 
@@ -92,6 +97,7 @@ public class MortalityService : IMortalityService
 
         await _uow.CrabMortalityRecords.AddAsync(mortalityRecord, cancellationToken);
         await _uow.SaveChangesAsync(cancellationToken);
+        await NotifyPendingAsync(mortalityRecord, crab, boxId, cancellationToken);
         return await ToDtoAsync(mortalityRecord, crab, boxId, cancellationToken);
     }
 
@@ -297,6 +303,37 @@ public class MortalityService : IMortalityService
             ? await _uow.FarmingAreas.GetByIdAsync(row.FarmingAreaId, cancellationToken)
             : null;
         return MapDto(record, crab.Tag, box, row, area);
+    }
+
+    private async Task NotifyPendingAsync(
+        CrabMortalityRecord record, Crab crab, Guid boxId, CancellationToken cancellationToken)
+    {
+        if (_notifications is null)
+            return;
+        if (!string.Equals(record.ConfirmationStatus, "Pending", StringComparison.OrdinalIgnoreCase))
+            return;
+        var box = boxId != Guid.Empty
+            ? await _uow.Boxes.GetByIdAsync(boxId, cancellationToken)
+            : null;
+        Guid? areaId = null;
+        if (box is not null)
+        {
+            var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, cancellationToken);
+            if (row is not null && row.FarmingAreaId != Guid.Empty)
+                areaId = row.FarmingAreaId;
+        }
+        var boxCode = box?.Code ?? "—";
+        var crabLabel = string.IsNullOrWhiteSpace(crab.Tag) ? crab.Code : crab.Tag;
+        await _notifications.NotifyAsync(
+            NotificationTypeCodes.MortalityPending,
+            $"Nhân viên báo cua chết tại hộp {boxCode}. Cần xác nhận.",
+            areaId: areaId,
+            tokens: new Dictionary<string, string?>
+            {
+                ["boxCode"] = boxCode,
+                ["crabTag"] = crabLabel
+            },
+            ct: cancellationToken);
     }
 
     private static MortalityRecordDto MapDto(

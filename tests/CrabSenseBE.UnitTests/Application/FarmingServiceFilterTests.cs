@@ -197,6 +197,61 @@ public class FarmingServiceFilterTests
     }
 
     [Fact]
+    public async Task GetBoxes_TreatsPendingDeathCrabAsOccupied()
+    {
+        var areaId = Guid.NewGuid();
+        var rowId = Guid.NewGuid();
+        var boxId = Guid.NewGuid();
+        var crabId = Guid.NewGuid();
+        var boxes = new[]
+        {
+            new Box { Id = boxId, FarmingRowId = rowId, Code = "BOX-0002", Status = "active", IsOccupied = true }
+        };
+        var boxRepo = new Mock<IRepository<Box>>();
+        boxRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(boxes);
+        var rowRepo = new Mock<IRepository<FarmingRow>>();
+        rowRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new FarmingRow { Id = rowId, FarmingAreaId = areaId, Name = "Dãy 01", Code = "DAY-A01" }
+            });
+        var areaRepo = new Mock<IRepository<FarmingArea>>();
+        areaRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new FarmingArea { Id = areaId, Name = "Khu A", Code = "AREA-A01" }
+            });
+        var crabRepo = new Mock<IRepository<Crab>>();
+        crabRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new Crab
+                {
+                    Id = crabId,
+                    BoxId = boxId,
+                    Tag = "CRAB-PENDING",
+                    Status = CrabSenseBE.Domain.Enums.CrabStatus.PendingDeath,
+                    Condition = CrabSenseBE.Domain.Enums.CrabCondition.Problem
+                }
+            });
+        var alertRepo = new Mock<IRepository<Alert>>();
+        alertRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Alert>());
+
+        _uow.Setup(u => u.Boxes).Returns(boxRepo.Object);
+        _uow.Setup(u => u.FarmingRows).Returns(rowRepo.Object);
+        _uow.Setup(u => u.FarmingAreas).Returns(areaRepo.Object);
+        _uow.Setup(u => u.Crabs).Returns(crabRepo.Object);
+        _uow.Setup(u => u.Alerts).Returns(alertRepo.Object);
+
+        var result = await Create().GetBoxesAsync(new BoxFilter());
+        var dto = result.Data!.Items.Should().ContainSingle().Subject;
+        dto.IsOccupied.Should().BeTrue();
+        dto.CrabId.Should().Be(crabId);
+        dto.CrabTag.Should().Be("CRAB-PENDING");
+    }
+
+    [Fact]
     public async Task BoxStatus_cannot_mark_allocated_box_empty()
     {
         var box = new Box { Id = Guid.NewGuid(), FarmingRowId = Guid.NewGuid(), Code = "A01", Status = "active", IsOccupied = true };
