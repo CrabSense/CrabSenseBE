@@ -41,6 +41,111 @@ public sealed class FrozenStorageLifecycleTests
         uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Fact]
+    public async Task Public_crab_traceability_returns_frozen_and_source_lot_codes()
+    {
+        var crabId = Guid.NewGuid();
+        var crabLotId = Guid.NewGuid();
+
+        var item = new FrozenCrabItem
+        {
+            CrabId = crabId,
+            BarcodeValue = "FC-ABC123",
+            LotCode = "FROZEN-LOT-01",
+            CrabCode = "CRAB-0001",
+            HarvestVoucherCode = "HAR-001",
+            HarvestDate = new DateTime(2026, 11, 10, 0, 0, 0, DateTimeKind.Utc),
+            FrozenDate = new DateTime(2026, 11, 11, 0, 0, 0, DateTimeKind.Utc),
+            ExpiryDate = new DateTime(2027, 5, 11, 0, 0, 0, DateTimeKind.Utc),
+            WeightGram = 250m,
+            Grade = "M"
+        };
+
+        var crab = new Crab
+        {
+            Id = crabId,
+            CrabLotId = crabLotId
+        };
+
+        var sourceLot = new CrabLot
+        {
+            Id = crabLotId,
+            LotCode = "IMPORTED-LOT-09"
+        };
+
+        var items = new Mock<IRepository<FrozenCrabItem>>();
+        items.Setup(repo => repo.FirstOrDefaultAsync(
+                It.IsAny<Expression<Func<FrozenCrabItem, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(item);
+
+        var crabs = new Mock<IRepository<Crab>>();
+        crabs.Setup(repo => repo.GetByIdAsync(
+                crabId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(crab);
+
+        var crabLots = new Mock<IRepository<CrabLot>>();
+        crabLots.Setup(repo => repo.GetByIdAsync(
+                crabLotId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(sourceLot);
+
+        var uow = new Mock<IUnitOfWork>();
+        uow.Setup(unit => unit.FrozenCrabItems).Returns(items.Object);
+        uow.Setup(unit => unit.Crabs).Returns(crabs.Object);
+        uow.Setup(unit => unit.CrabLots).Returns(crabLots.Object);
+
+        var currentUser = new Mock<ICurrentUserService>();
+        var service = new FrozenStorageService(uow.Object, currentUser.Object);
+
+        var result = await service.GetPublicCrabTraceabilityByBarcodeAsync("fc-abc123");
+
+        result.Success.Should().BeTrue();
+        result.Data!.CrabCode.Should().Be("CRAB-0001");
+        result.Data.FrozenLotCode.Should().Be("FROZEN-LOT-01");
+        result.Data.SourceCrabLotCode.Should().Be("IMPORTED-LOT-09");
+        result.Data.HarvestVoucherCode.Should().Be("HAR-001");
+        result.Data.WeightGram.Should().Be(250m);
+        result.Data.Grade.Should().Be("M");
+    }
+
+    [Fact]
+    public async Task Staff_lot_barcode_lookup_returns_lot_in_assigned_area()
+    {
+        var staffId = Guid.NewGuid();
+        var areaId = Guid.NewGuid();
+        var lot = new FrozenLot
+        {
+            LotCode = "FROZEN-LOT-02",
+            FarmingAreaId = areaId,
+            Quantity = 20,
+            WeightKg = 5m,
+            Status = FrozenLotStatus.Available
+        };
+
+        var lots = new Mock<IRepository<FrozenLot>>();
+        lots.Setup(repo => repo.FirstOrDefaultAsync(
+                It.IsAny<Expression<Func<FrozenLot, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Expression<Func<FrozenLot, bool>> predicate, CancellationToken _) =>
+                predicate.Compile()(lot) ? lot : null);
+
+        var uow = new Mock<IUnitOfWork>();
+        uow.Setup(unit => unit.FrozenLots).Returns(lots.Object);
+        uow.SetupSingleAreaStaff(staffId, areaId);
+
+        var currentUser = new Mock<ICurrentUserService>();
+        currentUser.SetupGet(user => user.IsAuthenticated).Returns(true);
+        currentUser.SetupGet(user => user.UserId).Returns(staffId);
+
+        var service = new FrozenStorageService(uow.Object, currentUser.Object);
+
+        var result = await service.GetLotByBarcodeAsync("fl-frozen-lot-02");
+
+        result.Success.Should().BeTrue();
+        result.Data!.LotCode.Should().Be("FROZEN-LOT-02");
+        result.Data.Quantity.Should().Be(20);
+    }
+
     private static (
         FrozenStorageService Service,
         Mock<IUnitOfWork> Uow,
