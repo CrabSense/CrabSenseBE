@@ -19,15 +19,15 @@ internal static class SensorDiagnosticPolicy
 {
     internal static bool Valid(SensorDiagnosticRequest r,DateTime now)=>
         r.Schema==1&&!r.Calibrated&&r.StationId!=Guid.Empty&&WaterBenchConfiguration.HardwareId(r.Peer)&&
-        r.Boot is >0 and <=uint.MaxValue&&r.Sequence is >0 and <=uint.MaxValue&&r.AgeMs is >=0 and <3000&&
+        r.Boot is >0 and <=uint.MaxValue&&r.Sequence is >0 and <=uint.MaxValue&&r.AgeMs is >=0 and <5000&&
         r.PhPinMv is null or >=0 and <3000&&r.TdsPinMv is null or >=0 and <3000&&
         ((r.RtdRaw is null&&r.RtdFault is null)||(r.RtdRaw is >=0 and <=32767&&r.RtdFault is >=0 and <=255))&&
         r.ObservedAt.UtcDateTime<=now.AddMilliseconds(500)&&
-        (now-r.ObservedAt.UtcDateTime).TotalMilliseconds+r.AgeMs<3000;
+        (now-r.ObservedAt.UtcDateTime).TotalMilliseconds+r.AgeMs<5000;
     internal static object View(WaterBenchSensorDiagnostic? row,DateTime now)
     {
         double age=row is null?double.MaxValue:row.AgeMs+Math.Max(0,(now-row.ObservedAt).TotalMilliseconds);
-        bool fresh=row is not null&&age<3000;
+        bool fresh=row is not null&&age<5000;
         return new{schema=1,source="slave_adc1",quality="uncalibrated_diagnostic",calibrated=false,
             fresh,observedAt=row?.ObservedAt,receivedAt=row?.ReceivedAt,boot=row?.Boot,sequence=row?.Sequence,
             ageMs=fresh?(int?)Math.Ceiling(age):null,
