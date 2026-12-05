@@ -25,11 +25,16 @@ public class FrozenStorageService : IFrozenStorageService
     private readonly IUnitOfWork _uow;
     private readonly ICurrentUserService _currentUser;
     private readonly FarmAreaScope _areas;
+    private readonly INotificationService _notifications;
 
-    public FrozenStorageService(IUnitOfWork uow, ICurrentUserService currentUser)
+    public FrozenStorageService(
+        IUnitOfWork uow,
+        ICurrentUserService currentUser,
+        INotificationService notifications)
     {
         _uow = uow;
         _currentUser = currentUser;
+        _notifications = notifications;
         _areas = new FarmAreaScope(uow, currentUser);
     }
 
@@ -536,6 +541,15 @@ public class FrozenStorageService : IFrozenStorageService
         };
         await _uow.FrozenStorageTransactions.AddAsync(transaction, ct);
         await _uow.SaveChangesAsync(ct);
+        // Gửi thông báo cho Farm Manager duyệt phiếu xuất kho.
+        if (type == FrozenStorageTransactionType.Outbound)
+        {
+            await _notifications.NotifyAsync(
+                NotificationTypeCodes.OutboundPendingApproval,
+                $"Phiếu xuất kho {transaction.TransactionCode} của Frozen Lot {lot.LotCode} đang chờ phê duyệt.",
+                areaId: transaction.FarmingAreaId,
+                ct: ct);
+        }
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction), "Đã lập phiếu nhập/xuất kho, chờ Farm Manager duyệt.");
     }
@@ -604,8 +618,19 @@ public class FrozenStorageService : IFrozenStorageService
         transaction.ConcurrencyVersion++;
         _uow.FrozenStorageTransactions.Update(transaction);
         await SaveInventoryChangesAsync(ct);
+        // Gửi thông báo cho người lập phiếu về việc từ chối.
+        if (transaction.Type == FrozenStorageTransactionType.Outbound)
+        {
+            await _notifications.NotifyAsync(
+        NotificationTypeCodes.OutboundRejected,
+        $"Phiếu {transaction.TransactionCode} đã bị từ chối. Lý do: {reason}",
+        areaId: transaction.FarmingAreaId,
+        ct: ct,
+        recipientUserIds: [transaction.CreatedByUserId]);
+        }
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction), "Đã từ chối phiếu nhập/xuất kho.");
+
     }
 
     public async Task<ApiResponse<FrozenStorageTransactionDto>> ExecuteTransactionAsync(
@@ -790,6 +815,25 @@ public class FrozenStorageService : IFrozenStorageService
         _uow.FrozenStorageTransactions.Update(transaction);
         await _uow.FrozenInventoryAdjustments.AddAsync(adjustment, ct);
         await SaveInventoryChangesAsync(ct);
+        // Gửi thông báo cho Farm Manager và người lập phiếu về việc hoàn tất.
+        if (transaction.Type == FrozenStorageTransactionType.Outbound)
+        {
+            await _notifications.NotifyAsync(
+                NotificationTypeCodes.OutboundCompletedManager,
+                $"Phiếu xuất kho {transaction.TransactionCode} đã hoàn tất. Frozen Lot {lot.LotCode} còn tồn {lot.WeightKg:0.###} kg.",
+                areaId: transaction.FarmingAreaId,
+                ct: ct);
+
+            if (transaction.PerformedByUserId is Guid performerId)
+            {
+                await _notifications.NotifyAsync(
+                    NotificationTypeCodes.OutboundCompletedStaff,
+                    $"Phiếu xuất kho {transaction.TransactionCode} đã hoàn tất thành công.",
+                    areaId: transaction.FarmingAreaId,
+                    ct: ct,
+                    recipientUserIds: [performerId]);
+            }
+        }
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction), "Đã thực hiện giao dịch và cập nhật tồn kho.");
     }
@@ -1431,7 +1475,12 @@ ConfirmHarvestVoucherInboundAsync(
             transaction, ct);
 
         await SaveInventoryChangesAsync(ct);
-
+        // Gửi thông báo cho Farm Manager duyệt phiếu nhập kho.
+        await _notifications.NotifyAsync(
+    NotificationTypeCodes.HarvestInboundPending,
+    $"Harvest Voucher {voucher.VoucherCode} đã được gửi yêu cầu nhập kho, vui lòng kiểm tra và phê duyệt.",
+    areaId: lot.FarmingAreaId,
+    ct: ct);
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction),
             "Đã xác nhận và tạo phiếu nhập kho, chờ Farm Manager duyệt.");
@@ -1899,6 +1948,13 @@ ConfirmHarvestVoucherInboundAsync(
         _uow.FrozenStorageTransactions.Update(transaction);
 
         await SaveInventoryChangesAsync(ct);
+        // Gửi thông báo cho Staff đã tạo phiếu xuất kho về kết quả duyệt.
+        await _notifications.NotifyAsync(
+    NotificationTypeCodes.OutboundApproved,
+    $"Phiếu xuất kho {transaction.TransactionCode} đã được phê duyệt. Bạn có thể tiến hành xuất Frozen Lot {lot.LotCode}.",
+    areaId: transaction.FarmingAreaId,
+    ct: ct,
+    recipientUserIds: [transaction.CreatedByUserId]);
 
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction),
@@ -2013,7 +2069,13 @@ ConfirmHarvestVoucherInboundAsync(
         _uow.FrozenStorageTransactions.Update(transaction);
         await _uow.FrozenInventoryAdjustments.AddAsync(adjustment, ct);
         await SaveInventoryChangesAsync(ct);
-
+        // Gửi thông báo cho Staff đã tạo phiếu nhập kho về kết quả duyệt.
+        await _notifications.NotifyAsync(
+    NotificationTypeCodes.HarvestInboundApproved,
+    $"Phiếu nhập kho {transaction.TransactionCode} đã được phê duyệt; cua đã được cập nhật vào Frozen Lot {lot.LotCode}.",
+    areaId: transaction.FarmingAreaId,
+    ct: ct,
+    recipientUserIds: [transaction.CreatedByUserId]);
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction),
             "Đã duyệt phiếu nhập và cập nhật tồn kho.");

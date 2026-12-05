@@ -113,7 +113,7 @@ public sealed class FrozenOpeningBalanceServiceTests
         current.SetupGet(x => x.UserId).Returns(administratorId);
 
         var result = await new FrozenStorageService(
-                uow.Object, current.Object)
+                uow.Object, current.Object, Mock.Of<INotificationService>())
             .GetOpeningBalancesAsync();
 
         result.Data.Should().BeEmpty();
@@ -176,7 +176,7 @@ public sealed class FrozenOpeningBalanceServiceTests
         current.SetupGet(x => x.UserId).Returns(administratorId);
 
         var result = await new FrozenStorageService(
-                uow.Object, current.Object)
+                uow.Object, current.Object, Mock.Of<INotificationService>())
             .GetOpeningBalancesAsync();
 
         result.Data.Should().BeEmpty();
@@ -240,7 +240,8 @@ public sealed class FrozenOpeningBalanceServiceTests
         var current = new Mock<ICurrentUserService>();
         current.SetupGet(x => x.IsAuthenticated).Returns(true);
         current.SetupGet(x => x.UserId).Returns(managerId);
-        var service = new FrozenStorageService(uow.Object, current.Object);
+        var notificationService = Mock.Of<INotificationService>();
+        var service = new FrozenStorageService(uow.Object, current.Object, notificationService);
 
         await service.AssignOpeningBalanceAreaAsync(
             balance.Id,
@@ -319,7 +320,7 @@ public sealed class FrozenOpeningBalanceServiceTests
         current.SetupGet(service => service.UserId).Returns(managerId);
 
         return new OpeningFixture(
-            new FrozenStorageService(uow.Object, current.Object),
+            new FrozenStorageService(uow.Object, current.Object, Mock.Of<INotificationService>()),
             uow,
             lot,
             balance,

@@ -56,5 +56,6 @@ public interface INotificationService
         Guid? areaId = null,
         string? severity = null,
         IReadOnlyDictionary<string, string?>? tokens = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        IReadOnlyCollection<Guid>? recipientUserIds = null); // Gửi notification cho 1 user cụ thể 
 }

@@ -13,6 +13,16 @@ public static class NotificationTypeCodes
     public const string RasRelayOff = "ras_relay_off";
     public const string TankOverflow = "tank_overflow";
     public const string TankEmpty = "tank_empty";
+    public const string AssignmentAssigned = "assignment_assigned";                 // Staff có nhiệm vụ mới
+    public const string AssignmentChanged = "assignment_changed";                   // Staff có nhiệm vụ bị thay đổi
+    public const string AssignmentCompleted = "assignment_completed";               // Manager nhận thông báo Staff đã hoàn thành nhiệm vụ
+    public const string HarvestInboundPending = "harvest_inbound_pending";           // Manager duyệt nhập kho
+    public const string OutboundPendingApproval = "outbound_pending_approval";       // Manager duyệt xuất kho
+    public const string HarvestInboundApproved = "harvest_inbound_approved";         // Staff nhận thông báo Manager đã duyệt nhập kho
+    public const string OutboundApproved = "outbound_approved";                      // Staff nhận thông báo Manager đã duyệt xuất kho
+    public const string OutboundRejected = "outbound_rejected";                      // Staff nhận thông báo Manager đã từ chối xuất kho
+    public const string OutboundCompletedManager = "outbound_completed_manager";     // Manager nhận thông báo Staff đã hoàn thành xuất kho
+    public const string OutboundCompletedStaff = "outbound_completed_staff";         // Staff nhận thông báo Manager đã hoàn thành xuất kho
 
     /// <summary>Loại mặc định khi caller không truyền mã.</summary>
     public const string System = "system";

@@ -550,7 +550,8 @@ uow.SetupAuthorizationGraph(
                 LotCode = "FL-OTHER",
                 FarmingAreaId = Guid.NewGuid()
             }).Object);
-        var service = new FrozenStorageService(uow.Object, current.Object);
+        var notificationService = Mock.Of<INotificationService>();
+        var service = new FrozenStorageService(uow.Object, current.Object, notificationService);
 
         var response = await service.GetAllAsync();
 
