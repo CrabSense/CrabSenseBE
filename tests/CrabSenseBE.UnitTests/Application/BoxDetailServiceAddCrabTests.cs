@@ -110,6 +110,9 @@ public class BoxDetailServiceAddCrabTests
 
         var allocations = new Mock<IRepository<CrabBoxAllocation>>();
         allocations.Setup(r => r.AnyAsync(It.IsAny<Expression<Func<CrabBoxAllocation, bool>>>(), It.IsAny<CancellationToken>())).ReturnsAsync(existingAllocation);
+        allocations.Setup(r => r.FindAsync(
+                It.IsAny<Expression<Func<CrabBoxAllocation, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CrabBoxAllocation>());
         allocations.Setup(r => r.AddAsync(
                 It.IsAny<CrabBoxAllocation>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
@@ -666,5 +669,26 @@ public class BoxDetailServiceAddCrabTests
         await Create(boxId).AddCrabAsync(boxId, Minimal());
 
         _saved!.Tag.Should().Be(_saved.Code);
+    }
+
+    [Fact]
+    public async Task GetCrabs_IncludesPendingDeathStillInBox()
+    {
+        var boxId = Guid.NewGuid();
+        var crabId = Guid.NewGuid();
+        var svc = Create(boxId);
+        _table.Add(new Crab
+        {
+            Id = crabId,
+            BoxId = boxId,
+            Status = CrabStatus.PendingDeath,
+            Condition = CrabCondition.Problem,
+            CrabLotId = LotId,
+            Tag = "CRAB-PENDING"
+        });
+
+        var result = await svc.GetCrabsAsync(boxId);
+
+        result.Data.Should().ContainSingle(c => c.Id == crabId);
     }
 }

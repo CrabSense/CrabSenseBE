@@ -582,7 +582,8 @@ public class BoxDetailService : IBoxDetailService
     {
         var crabs = (await _uow.Crabs.GetAllAsync(ct) ?? Enumerable.Empty<Crab>())
             .Where(c =>
-                c.Status is CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined)
+                c.Status is CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined
+                    or CrabStatus.PendingDeath)
             .ToList();
         var ids = crabs.Select(c => c.Id).ToHashSet();
         var allocRepo = _uow.CrabBoxAllocations;
