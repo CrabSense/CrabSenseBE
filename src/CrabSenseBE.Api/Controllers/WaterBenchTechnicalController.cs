@@ -53,6 +53,8 @@ public sealed class WaterBenchTechnicalController(AppDbContext db):ControllerBas
                 expiredRunningLeases24h=g.Count(x=>x.State=="running"&&x.LeaseUntil<=now),
                 activeRunningLeases24h=g.Count(x=>x.State=="running"&&x.LeaseUntil>now)
             }).ToListAsync(ct);
+        var diagnosticReceipts=await db.WaterBenchSensorDiagnostics.AsNoTracking().Where(x=>ids.Contains(x.StationId))
+            .GroupBy(x=>x.StationId).Select(g=>new{stationId=g.Key,last=g.Max(x=>x.ReceivedAt)}).ToDictionaryAsync(x=>x.stationId,x=>x.last,ct);
         var byEvidence=evidence.ToDictionary(x=>x.stationId);
         var byAttempts=attempts.ToDictionary(x=>x.stationId);
         var items=stations.Select(s=>{
@@ -64,6 +66,7 @@ public sealed class WaterBenchTechnicalController(AppDbContext db):ControllerBas
                 s.MasterHardwareId,s.SlaveHardwareId,s.ConfigurationVersion,stationRevoked=s.RevokedAt!=null,
                 lastTechnicalReceiptAt=e?.lastTechnicalReceiptAt,
                 technicalReceiptFreshness=e==null?"unobserved":now-e.lastTechnicalReceiptAt>TimeSpan.FromMinutes(2)?"stale":"recent",
+                sensorDiagnosticLastReceiptAt=diagnosticReceipts.TryGetValue(s.id,out var last)?(DateTime?)last:null,
                 technicalReceipts24h=e?.technicalReceipts24h??0,
                 cameraErrors24h=e?.cameraErrors24h??0,
                 clockObservations24h=e?.clockObservations24h??0,
