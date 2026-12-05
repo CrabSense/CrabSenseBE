@@ -28,6 +28,12 @@ public interface IMortalityService
         ConfirmMortalityRequest request,
         CancellationToken cancellationToken = default);
 
+    Task<MortalityRecordDto> ConfirmPendingByCrabAsync(
+        Guid crabId,
+        Guid confirmedBy,
+        ConfirmMortalityRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<MortalityRecordDto> CorrectMortalityAsync(
         Guid id,
         Guid correctedBy,

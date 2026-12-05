@@ -130,6 +130,22 @@ public class MortalityService : IMortalityService
         return await ToDtoAsync(record, crab, boxId, cancellationToken);
     }
 
+    public async Task<MortalityRecordDto> ConfirmPendingByCrabAsync(
+        Guid crabId,
+        Guid confirmedBy,
+        ConfirmMortalityRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await _uow.CrabMortalityRecords.FindAsync(
+            r => r.CrabId == crabId, cancellationToken);
+        var pending = rows
+            .Where(r => string.Equals(r.ConfirmationStatus, "Pending", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(r => r.MortalityDate)
+            .FirstOrDefault()
+            ?? throw AppException.NotFoundMessage("Không có báo cáo chết đang chờ.");
+        return await ConfirmMortalityAsync(pending.Id, confirmedBy, request, cancellationToken);
+    }
+
     /// <summary>
     /// Lấy toàn bộ lịch sử cua chết, mới nhất trước.
     /// </summary>

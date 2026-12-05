@@ -78,6 +78,25 @@ public class MortalityController : ControllerBase
         });
     }
 
+    [HttpPost("by-crab/{crabId:guid}/confirm")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [HarvestMutation]
+    public async Task<IActionResult> ConfirmPendingByCrab(
+        Guid crabId,
+        [FromBody] ConfirmMortalityRequest request,
+        CancellationToken cancellationToken)
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!Guid.TryParse(userIdClaim, out var userId))
+            return Unauthorized();
+        return Ok(new
+        {
+            success = true,
+            data = await _service.ConfirmPendingByCrabAsync(
+                crabId, userId, request, cancellationToken)
+        });
+    }
+
     [HttpPost("{id:guid}/confirm")]
     [Authorize(Roles = AppRoles.FarmManager)]
     [HarvestMutation]
