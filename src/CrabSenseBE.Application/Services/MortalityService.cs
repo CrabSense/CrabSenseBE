@@ -97,8 +97,9 @@ public class MortalityService : IMortalityService
 
         await _uow.CrabMortalityRecords.AddAsync(mortalityRecord, cancellationToken);
         await _uow.SaveChangesAsync(cancellationToken);
-        await NotifyPendingAsync(mortalityRecord, crab, boxId, cancellationToken);
-        return await ToDtoAsync(mortalityRecord, crab, boxId, cancellationToken);
+        var dto = await ToDtoAsync(mortalityRecord, crab, boxId, cancellationToken);
+        await NotifyPendingAsync(mortalityRecord, crab, dto, cancellationToken);
+        return dto;
     }
 
     public async Task<MortalityRecordDto> ConfirmMortalityAsync(
@@ -306,23 +307,26 @@ public class MortalityService : IMortalityService
     }
 
     private async Task NotifyPendingAsync(
-        CrabMortalityRecord record, Crab crab, Guid boxId, CancellationToken cancellationToken)
+        CrabMortalityRecord record,
+        Crab crab,
+        MortalityRecordDto dto,
+        CancellationToken cancellationToken)
     {
         if (_notifications is null)
             return;
         if (!string.Equals(record.ConfirmationStatus, "Pending", StringComparison.OrdinalIgnoreCase))
             return;
-        var box = boxId != Guid.Empty
-            ? await _uow.Boxes.GetByIdAsync(boxId, cancellationToken)
-            : null;
-        Guid? areaId = null;
-        if (box is not null)
+        Guid? areaId = dto.FarmingAreaId == Guid.Empty ? null : dto.FarmingAreaId;
+        IReadOnlyCollection<Guid>? recipientIds = null;
+        if (areaId is Guid aid && _uow.FarmManagerAssignments is not null)
         {
-            var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, cancellationToken);
-            if (row is not null && row.FarmingAreaId != Guid.Empty)
-                areaId = row.FarmingAreaId;
+            var managers = await _uow.FarmManagerAssignments.FindAsync(
+                a => a.FarmingAreaId == aid, cancellationToken);
+            var ids = managers.Select(a => a.ManagerUserId).Distinct().ToList();
+            if (ids.Count > 0)
+                recipientIds = ids;
         }
-        var boxCode = box?.Code ?? "—";
+        var boxCode = string.IsNullOrWhiteSpace(dto.BoxCode) ? "—" : dto.BoxCode;
         var crabLabel = string.IsNullOrWhiteSpace(crab.Tag) ? crab.Code : crab.Tag;
         await _notifications.NotifyAsync(
             NotificationTypeCodes.MortalityPending,
@@ -333,7 +337,8 @@ public class MortalityService : IMortalityService
                 ["boxCode"] = boxCode,
                 ["crabTag"] = crabLabel
             },
-            ct: cancellationToken);
+            ct: cancellationToken,
+            recipientUserIds: recipientIds);
     }
 
     private static MortalityRecordDto MapDto(
