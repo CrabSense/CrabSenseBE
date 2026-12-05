@@ -1389,6 +1389,175 @@ createdCrabItems
 
         return ApiResponse<IEnumerable<HarvestAssignmentStaffDto>>.Ok(result);
     }
+    // Danh sách cua được AI gợi ý thu hoạch, chưa có trong bất kỳ Assignment nào đang mở, statusCrab = Alive
+    public async Task<ApiResponse<IEnumerable<AiHarvestCandidateDto>>> GetAiCandidatesAsync(
+    Guid farmingAreaId,
+    Guid? boxId = null,
+    int take = 100,
+    CancellationToken ct = default)
+    {
+        if (farmingAreaId == Guid.Empty)
+            throw AppException.BadRequest("Cần chọn khu nuôi.");
+
+        var caller = await _areas.CurrentUserAsync(ct)
+            ?? throw AppException.Unauthorized();
+
+        if (caller.Role != UserRole.FarmManager)
+            throw AppException.Forbidden("Chỉ Farm Manager được xem ứng viên thu hoạch.");
+
+        await _areas.EnsureAsync(farmingAreaId, manage: false, ct);
+
+        if (boxId == Guid.Empty)
+            throw AppException.BadRequest("BoxId không hợp lệ.");
+
+        if (boxId is Guid requestedBoxId)
+        {
+            var requestedBox = await _uow.Boxes.GetByIdAsync(requestedBoxId, ct)
+                ?? throw AppException.NotFound("Box");
+
+            var requestedRow = await _uow.FarmingRows.GetByIdAsync(
+                requestedBox.FarmingRowId, ct)
+                ?? throw AppException.NotFound("Farming row");
+
+            if (requestedRow.FarmingAreaId != farmingAreaId)
+                throw AppException.BadRequest("Box không thuộc khu được chọn.");
+        }
+
+        take = Math.Clamp(take, 1, 200);
+
+        var latestDetections = (await _uow.AiDetections.FindAsync(
+                detection => detection.FarmingAreaId == farmingAreaId
+                    && detection.CrabId != null
+                    && detection.Status == "completed",
+                ct))
+            .Where(detection =>
+                detection.InferenceJobId.HasValue
+                || !string.Equals(
+                    detection.ModelVersion,
+                    "crabsense-heuristic-v1",
+                    StringComparison.OrdinalIgnoreCase))
+            .GroupBy(detection => detection.CrabId!.Value)
+            .Select(group => group
+                .OrderByDescending(detection => detection.DetectedAt)
+                .ThenByDescending(detection => detection.CreatedAt)
+                .First())
+            // Chọn detection mới nhất trước khi loại no_detection, để một phát hiện
+            // no_detection mới không làm cua tiếp tục xuất hiện từ kết quả cũ hơn.
+            .Where(detection => !string.Equals(
+                detection.DetectionType,
+                "no_detection",
+                StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (latestDetections.Count == 0)
+        {
+            return ApiResponse<IEnumerable<AiHarvestCandidateDto>>.Ok(
+                Array.Empty<AiHarvestCandidateDto>());
+        }
+
+        var crabIds = latestDetections
+            .Select(detection => detection.CrabId!.Value)
+            .Distinct()
+            .ToList();
+
+        var crabs = (await _uow.Crabs.FindAsync(
+                crab => crabIds.Contains(crab.Id)
+                    && crab.Status == CrabStatus.Alive // Chỉ chọn cua còn sống
+                    && crab.BoxId != null,
+                ct))
+            .Where(crab => boxId == null || crab.BoxId == boxId)
+            .ToList();
+
+        if (crabs.Count == 0)
+        {
+            return ApiResponse<IEnumerable<AiHarvestCandidateDto>>.Ok(
+                Array.Empty<AiHarvestCandidateDto>());
+        }
+
+        var candidateCrabIds = crabs.Select(crab => crab.Id).ToList();
+        var openLines = await _uow.HarvestAssignmentLines.FindAsync(
+            line => candidateCrabIds.Contains(line.CrabId)
+                && (line.Status == HarvestAssignmentLineStatus.Assigned
+                    || line.Status == HarvestAssignmentLineStatus.Eligible
+                    || line.Status == HarvestAssignmentLineStatus.InProgress),
+            ct);
+
+        var assignedCrabIds = openLines
+            .Select(line => line.CrabId)
+            .ToHashSet();
+
+        crabs = crabs
+            .Where(crab => !assignedCrabIds.Contains(crab.Id))
+            .ToList();
+
+        if (crabs.Count == 0)
+        {
+            return ApiResponse<IEnumerable<AiHarvestCandidateDto>>.Ok(
+                Array.Empty<AiHarvestCandidateDto>());
+        }
+
+        var currentBoxIds = crabs
+            .Where(crab => crab.BoxId.HasValue)
+            .Select(crab => crab.BoxId!.Value)
+            .Distinct()
+            .ToList();
+
+        var boxes = (await _uow.Boxes.FindAsync(
+                box => currentBoxIds.Contains(box.Id),
+                ct))
+            .ToDictionary(box => box.Id);
+
+        var rowIds = boxes.Values
+            .Select(box => box.FarmingRowId)
+            .Distinct()
+            .ToList();
+
+        var rows = (await _uow.FarmingRows.FindAsync(
+                row => rowIds.Contains(row.Id)
+                    && row.FarmingAreaId == farmingAreaId,
+                ct))
+            .ToDictionary(row => row.Id);
+
+        var detectionByCrab = latestDetections
+            .ToDictionary(detection => detection.CrabId!.Value);
+
+        var result = crabs
+            .Where(crab =>
+                crab.BoxId.HasValue
+                && boxes.TryGetValue(crab.BoxId.Value, out var currentBox)
+                && rows.ContainsKey(currentBox.FarmingRowId)
+                && detectionByCrab.ContainsKey(crab.Id))
+            .Select(crab =>
+            {
+                var currentBox = boxes[crab.BoxId!.Value];
+                var detection = detectionByCrab[crab.Id];
+
+                return new AiHarvestCandidateDto(
+                    crab.Id,
+                    crab.Code,
+                    crab.Tag,
+                    currentBox.Id,
+                    currentBox.Code,
+                    crab.WeightGram,
+                    CrabConditions.ToApi(crab.Condition),
+                    crab.MoltingStage,
+                    detection.Id,
+                    detection.DetectionType,
+                    detection.Confidence,
+                    detection.DetectedAt,
+                    detection.ModelVersion,
+                    detection.MediaId,
+                    detection.MediaId is Guid mediaId
+                        ? $"/api/media/{mediaId}/content"
+                        : null,
+                    detection.ResultJson);
+            })
+            .OrderByDescending(candidate => candidate.DetectedAt)
+            .Take(take)
+            .ToList();
+
+        return ApiResponse<IEnumerable<AiHarvestCandidateDto>>.Ok(result);
+    }
     private static string? NormalizeNullable(string? value)
     => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 

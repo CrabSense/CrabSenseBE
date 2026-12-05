@@ -385,3 +385,21 @@ public record ReviewHarvestAssignmentRequest(string? Notes = null);
 public record HarvestAssignmentAuditDto(DateTime At, Guid ActorId, string Action, string? Reason = null, Guid? LineId = null, Guid? PreviousStaffId = null, Guid? NewStaffId = null);
 public record ReassignHarvestAssignmentRequest(Guid AssignedToUserId, string? Reason = null);
 public record SkipHarvestAssignmentLineRequest(string? Reason = null);
+// Hiển thị cua do AI đề xuất thu hoạch
+public sealed record AiHarvestCandidateDto(
+    Guid CrabId,
+    string CrabCode,
+    string? CrabTag,
+    Guid BoxId,
+    string BoxCode,
+    decimal? WeightGram,
+    string? Condition,
+    string? MoltingStage,
+    Guid DetectionId,
+    string DetectionType,
+    decimal Confidence,
+    DateTime DetectedAt,
+    string ModelVersion,
+    Guid? MediaId,
+    string? ImageContentUrl,
+    string? ResultJson);

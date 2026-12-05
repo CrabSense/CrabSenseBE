@@ -38,4 +38,9 @@ public interface IHarvestAssignmentService
     Task<ApiResponse<IEnumerable<HarvestAssignmentStaffDto>>> GetStaffForAreaAsync(
     Guid farmingAreaId,
     CancellationToken ct = default);
+    Task<ApiResponse<IEnumerable<AiHarvestCandidateDto>>> GetAiCandidatesAsync(
+    Guid farmingAreaId,
+    Guid? boxId = null,
+    int take = 100,
+    CancellationToken ct = default);
 }

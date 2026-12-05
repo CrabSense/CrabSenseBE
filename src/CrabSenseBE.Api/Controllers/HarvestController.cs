@@ -351,6 +351,18 @@ public class HarvestController : ControllerBase
         [FromQuery] Guid farmingAreaId,
         CancellationToken ct)
         => Ok(await _assignmentService.GetStaffForAreaAsync(farmingAreaId, ct));
+    /// <summary>
+    /// Manager lấy danh sách cua được AI gợi ý thu hoạch, chưa có trong bất kỳ Assignment nào đang mở, statusCrab = Alive.
+    /// </summary>
+    [HttpGet("~/api/harvest-assignments/ai-candidates")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> GetAiHarvestCandidates(
+    [FromQuery] Guid farmingAreaId,
+    [FromQuery] Guid? boxId = null,
+    [FromQuery] int take = 100,
+    CancellationToken ct = default)
+    => Ok(await _assignmentService.GetAiCandidatesAsync(
+        farmingAreaId, boxId, take, ct));
 
     private static IReadOnlyList<CrabImageFile> ToImageFiles(List<IFormFile>? files, IFormFile? file)
     {
