@@ -118,7 +118,7 @@ public class MortalityService : IMortalityService
             throw AppException.Conflict("Cua không còn trạng thái chờ xác nhận chết.");
         var boxId = record.BoxId ?? ResolveBoxId(crab);
         if (boxId != Guid.Empty)
-            await _areas.EnsureBoxAsync(boxId, manage: true, cancellationToken);
+            await _areas.EnsureBoxAsync(boxId, manage: false, cancellationToken);
 
         if (request.Confirmed)
             await MarkDeadAsync(crab, record, record.RecordedBy, record.Notes, confirmedBy, cancellationToken);
