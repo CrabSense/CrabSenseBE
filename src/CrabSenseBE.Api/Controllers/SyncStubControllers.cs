@@ -918,7 +918,7 @@ private async Task ValidateSyncCommitAsync()
             var oldStatus = box.Status;
             var nextStatus = BoxStatuses.Normalize(status);
             var hasCrab = await _db.CrabBoxAllocations.AnyAsync(x => x.BoxId == box.Id && x.EndTime == null, HttpContext.RequestAborted)
-                || await _db.Crabs.AnyAsync(x => x.BoxId == box.Id && (x.Status == CrabStatus.Alive || x.Status == CrabStatus.Molting || x.Status == CrabStatus.Quarantined), HttpContext.RequestAborted);
+                || await _db.Crabs.AnyAsync(x => x.BoxId == box.Id && (x.Status == CrabStatus.Alive || x.Status == CrabStatus.Molting || x.Status == CrabStatus.Quarantined || x.Status == CrabStatus.PendingDeath), HttpContext.RequestAborted);
             if (!SyncMutationPolicy.IsBoxStatusConsistent(nextStatus, hasCrab) || box.IsOccupied != hasCrab)
             {
                 Fail(inbox, failed, item, "Trạng thái hộp không khớp phân bổ cua; dùng luồng chuyển hộp/thu hoạch.");

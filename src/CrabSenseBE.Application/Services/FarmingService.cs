@@ -1013,7 +1013,7 @@ private async Task EnsureAreaCanBeDeletedAsync(
     {
         return await _uow.CrabBoxAllocations.AnyAsync(x => x.BoxId == boxId && x.EndTime == null, ct)
             || await _uow.Crabs.AnyAsync(x => x.BoxId == boxId &&
-                (x.Status == CrabStatus.Alive || x.Status == CrabStatus.Molting || x.Status == CrabStatus.Quarantined), ct);
+                (x.Status == CrabStatus.Alive || x.Status == CrabStatus.Molting || x.Status == CrabStatus.Quarantined || x.Status == CrabStatus.PendingDeath), ct);
     }
 
     private static string NormalizeBoxOperationalStatus(string? status, bool occupied)

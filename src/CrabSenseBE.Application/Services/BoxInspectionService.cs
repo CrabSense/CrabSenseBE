@@ -206,7 +206,7 @@ public sealed class BoxInspectionService : IBoxInspectionService
         var crabs = (await _uow.Crabs.FindAsync(
                 x => x.BoxId != null && boxIds.Contains(x.BoxId.Value)
                     && (x.Status == CrabStatus.Alive || x.Status == CrabStatus.Molting
-                        || x.Status == CrabStatus.Quarantined), ct))
+                        || x.Status == CrabStatus.Quarantined || x.Status == CrabStatus.PendingDeath), ct))
             .ToLookup(x => x.BoxId!.Value, x => x.Code);
 
         string Name(Guid id) => users.TryGetValue(id, out var user) ? user.FullName : "Không rõ";

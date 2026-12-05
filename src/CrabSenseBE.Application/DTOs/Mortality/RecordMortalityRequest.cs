@@ -44,6 +44,8 @@ public record RecordMortalityRequest
     decimal? CarapaceLengthMm = null
 );
 
+public record ConfirmMortalityRequest(bool Confirmed);
+
 public record CorrectMortalityRequest(
     DateTime? MortalityDate,
     MortalityCause? Cause,

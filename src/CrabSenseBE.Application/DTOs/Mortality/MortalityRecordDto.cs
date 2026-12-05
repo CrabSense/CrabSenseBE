@@ -38,5 +38,7 @@ public record MortalityRecordDto
 
     decimal? CarapaceWidthMm = null,
 
-    decimal? CarapaceLengthMm = null
+    decimal? CarapaceLengthMm = null,
+
+    string ConfirmationStatus = "Pending"
 );

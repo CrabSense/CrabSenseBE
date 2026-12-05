@@ -126,7 +126,9 @@ public enum CrabStatus
     /// <summary>Không xác định được tình trạng/vị trí cua.</summary>
     Missing = 5,
     /// <summary>Cua đã bán — không gán lúc thu hoạch.</summary>
-    Sold = 6
+    Sold = 6,
+    /// <summary>Nhân viên báo chết, chờ quản lý xác nhận.</summary>
+    PendingDeath = 7
 }
 
 /// <summary>Trạng thái Owner trên card cua — 1 trường chính.</summary>
@@ -164,6 +166,7 @@ public static class CrabConditions
     public static CrabCondition FromMoltingAndStatus(string? moltingStage, CrabStatus status)
     {
         if (status == CrabStatus.Dead) return CrabCondition.Dead;
+        if (status == CrabStatus.PendingDeath) return CrabCondition.Problem;
         if (status == CrabStatus.Sold) return CrabCondition.Sold;
         if (status == CrabStatus.Harvested) return CrabCondition.Harvested;
         if (status is CrabStatus.Quarantined or CrabStatus.Missing) return CrabCondition.Problem;
@@ -197,7 +200,7 @@ public static class CrabConditions
     // health problem does not terminate an ongoing molt or imply quarantine.
     public static CrabStatus ApplyCondition(CrabStatus current, CrabCondition condition)
     {
-        if (current is CrabStatus.Dead or CrabStatus.Harvested or CrabStatus.Sold or CrabStatus.Missing or CrabStatus.Quarantined)
+        if (current is CrabStatus.Dead or CrabStatus.PendingDeath or CrabStatus.Harvested or CrabStatus.Sold or CrabStatus.Missing or CrabStatus.Quarantined)
             return current;
         if (condition is CrabCondition.Problem or CrabCondition.Weak)
             return current == CrabStatus.Molting ? CrabStatus.Molting : CrabStatus.Alive;

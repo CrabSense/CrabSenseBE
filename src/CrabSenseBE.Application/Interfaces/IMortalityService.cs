@@ -22,6 +22,12 @@ public interface IMortalityService
         GetMortalityRecordsAsync(
             CancellationToken cancellationToken = default);
 
+    Task<MortalityRecordDto> ConfirmMortalityAsync(
+        Guid id,
+        Guid confirmedBy,
+        ConfirmMortalityRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<MortalityRecordDto> CorrectMortalityAsync(
         Guid id,
         Guid correctedBy,

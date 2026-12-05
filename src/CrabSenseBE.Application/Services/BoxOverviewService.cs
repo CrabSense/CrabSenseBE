@@ -430,28 +430,15 @@ public class BoxOverviewService : IBoxOverviewService
         return result;
     }
 
-    private static int CountRelevantAlerts(Box box, List<Alert> alerts)
-    {
-        // Alerts are sensor-scoped; surface area alerts on occupied / warning boxes.
-        if (alerts.Count == 0) return 0;
-        var mentioning = alerts.Count(a =>
-            !string.IsNullOrWhiteSpace(a.Message) &&
-            a.Message.Contains(box.Code, StringComparison.OrdinalIgnoreCase));
-        if (mentioning > 0) return mentioning;
-        if (string.Equals(box.Status, BoxStatuses.Quarantine, StringComparison.OrdinalIgnoreCase))
-            return Math.Min(alerts.Count, 3);
-        if (string.Equals(box.Status, BoxStatuses.Molting, StringComparison.OrdinalIgnoreCase))
-            return Math.Min(alerts.Count(a => a.Severity >= AlertSeverity.Warning), 2);
-        return alerts.Count(a => a.Severity == AlertSeverity.Critical) > 0 && box.IsOccupied ? 1 : 0;
-    }
+    private static bool MentionsBox(Box box, Alert alert) =>
+        !string.IsNullOrWhiteSpace(alert.Message) &&
+        !string.IsNullOrWhiteSpace(box.Code) &&
+        alert.Message.Contains(box.Code, StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsAlertRelevant(Box box, Alert alert)
-    {
-        if (!string.IsNullOrWhiteSpace(alert.Message) &&
-            alert.Message.Contains(box.Code, StringComparison.OrdinalIgnoreCase))
-            return true;
-        return box.IsOccupied && alert.Severity >= AlertSeverity.Warning;
-    }
+    private static int CountRelevantAlerts(Box box, List<Alert> alerts) =>
+        alerts.Count(a => MentionsBox(box, a));
+
+    private static bool IsAlertRelevant(Box box, Alert alert) => MentionsBox(box, alert);
 
     private static DateTime? MaxDate(DateTime? a, DateTime? b)
     {
@@ -461,5 +448,6 @@ public class BoxOverviewService : IBoxOverviewService
     }
 
     private static bool IsLiveCrab(Crab c) =>
-        c.Status is CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined;
+        c.Status is CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined
+            or CrabStatus.PendingDeath;
 }

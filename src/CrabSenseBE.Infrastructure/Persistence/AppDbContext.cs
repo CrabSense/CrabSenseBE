@@ -1835,6 +1835,7 @@ modelBuilder.Entity<CrabBoxAllocation>()
             b.Property(r => r.WeightGram).HasPrecision(10, 2);
             b.Property(r => r.CarapaceWidthMm).HasPrecision(10, 2);
             b.Property(r => r.CarapaceLengthMm).HasPrecision(10, 2);
+            b.Property(r => r.ConfirmationStatus).HasMaxLength(20);
         });
 
         modelBuilder.Entity<HarvestVoucher>()

@@ -93,7 +93,10 @@ public class MortalityServiceTests
         dto.WeightGram.Should().Be(70.5m);
         _saved!.WeightGram.Should().Be(70.5m);
         _saved.CarapaceWidthMm.Should().Be(62m, "không gửi thì lấy số đo hiện tại của cua");
-        crab.WeightGram.Should().Be(70.5m, "cân mới nhất là cân lúc chết");
+        _saved.ConfirmationStatus.Should().Be("Pending");
+        crab.Status.Should().Be(CrabStatus.PendingDeath);
+        crab.BoxId.Should().NotBeNull();
+        crab.WeightGram.Should().Be(85m, "chưa xác nhận thì chưa ghi cân lúc chết lên cua");
     }
 
     [Fact]
@@ -122,7 +125,9 @@ public class MortalityServiceTests
         _saved!.BoxId.Should().NotBeNull();
         dto.BoxId.Should().Be(_saved.BoxId!.Value);
         dto.BoxCode.Should().Be("BOX-0001");
-        crab.BoxId.Should().BeNull("cua chết phải được gỡ khỏi hộp");
+        dto.ConfirmationStatus.Should().Be("Pending");
+        crab.Status.Should().Be(CrabStatus.PendingDeath);
+        crab.BoxId.Should().NotBeNull("chờ xác nhận thì cua còn trong hộp");
     }
 
     [Fact]
@@ -192,6 +197,7 @@ public class MortalityServiceTests
         {
             await Create().RecordMortalityAsync(Guid.NewGuid(), request);
             crab.Status.Should().Be(CrabStatus.Dead);
+            _saved!.ConfirmationStatus.Should().Be("Confirmed");
         }
     }
 
@@ -254,6 +260,63 @@ public class MortalityServiceTests
             .Which.StatusCode.Should().Be(409);
         crab.Status.Should().Be(CrabStatus.Alive);
         _saved.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Manager_confirm_yes_marks_dead_and_frees_box()
+    {
+        var crab = GivenCrab();
+        var staff = Guid.NewGuid();
+        var dto = await Create().RecordMortalityAsync(
+            staff, new RecordMortalityRequest(crab.Id, null, MortalityCause.Unknown, null));
+        crab.Status.Should().Be(CrabStatus.PendingDeath);
+        _records.Setup(r => r.GetByIdAsync(dto.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(_saved);
+        _statusHistories.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<CrabStatusHistory, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<CrabStatusHistory>());
+
+        var confirmed = await Create().ConfirmMortalityAsync(
+            dto.Id, Guid.NewGuid(), new ConfirmMortalityRequest(true));
+
+        confirmed.ConfirmationStatus.Should().Be("Confirmed");
+        crab.Status.Should().Be(CrabStatus.Dead);
+        crab.BoxId.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Manager_confirm_no_keeps_crab_in_box()
+    {
+        var crab = GivenCrab();
+        var dto = await Create().RecordMortalityAsync(
+            Guid.NewGuid(), new RecordMortalityRequest(crab.Id, null, MortalityCause.Unknown, null));
+        var previous = CrabStatus.Alive;
+        crab.Status.Should().Be(CrabStatus.PendingDeath);
+        _records.Setup(r => r.GetByIdAsync(dto.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(_saved);
+        _statusHistories.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<CrabStatusHistory, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new CrabStatusHistory
+                {
+                    CrabId = crab.Id,
+                    OldStatus = previous,
+                    NewStatus = CrabStatus.PendingDeath,
+                    OldCondition = CrabCondition.Normal,
+                    NewCondition = CrabCondition.Problem,
+                    Source = "mortality",
+                    ChangedAt = DateTime.UtcNow
+                }
+            });
+
+        await Create().ConfirmMortalityAsync(dto.Id, Guid.NewGuid(), new ConfirmMortalityRequest(false));
+
+        _saved!.ConfirmationStatus.Should().Be("Rejected");
+        crab.Status.Should().Be(previous);
+        crab.BoxId.Should().NotBeNull();
     }
 
     [Fact]

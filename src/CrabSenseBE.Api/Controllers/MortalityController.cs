@@ -78,6 +78,25 @@ public class MortalityController : ControllerBase
         });
     }
 
+    [HttpPost("{id:guid}/confirm")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [HarvestMutation]
+    public async Task<IActionResult> ConfirmMortality(
+        Guid id,
+        [FromBody] ConfirmMortalityRequest request,
+        CancellationToken cancellationToken)
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!Guid.TryParse(userIdClaim, out var userId))
+            return Unauthorized();
+        return Ok(new
+        {
+            success = true,
+            data = await _service.ConfirmMortalityAsync(
+                id, userId, request, cancellationToken)
+        });
+    }
+
     /// <summary>FM sửa sai bản ghi tử vong; thay đổi được lưu vào lịch sử correction.</summary>
     [HttpPost("{id:guid}/correct")]
     [Authorize(Roles = AppRoles.FarmManager)]
