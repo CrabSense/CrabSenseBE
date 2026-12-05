@@ -16,6 +16,41 @@ namespace CrabSenseBE.UnitTests.Application;
 public sealed class HarvestAssignmentServiceTests
 {
     [Fact]
+    public async Task GetAiCandidates_ReturnsOnlyAliveCrabs()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 2);
+        fixture.UseManager();
+        foreach (var line in fixture.Lines)
+            line.Status = HarvestAssignmentLineStatus.Harvested;
+
+        var aliveCrab = fixture.Crabs[0];
+        var moltingCrab = fixture.Crabs[1];
+        moltingCrab.Status = CrabStatus.Molting;
+
+        foreach (var crab in fixture.Crabs)
+        {
+            fixture.AiDetections.Add(new AiDetection
+            {
+                CrabId = crab.Id,
+                FarmingAreaId = fixture.Assignment.FarmingAreaId,
+                InferenceJobId = Guid.NewGuid(),
+                DetectionType = "molting",
+                Confidence = 0.9m,
+                ModelVersion = "model-v1",
+                Status = "completed",
+                DetectedAt = DateTime.UtcNow
+            });
+        }
+
+        var result = await fixture.Service.GetAiCandidatesAsync(
+            fixture.Assignment.FarmingAreaId);
+
+        Assert.True(result.Success);
+        var candidate = Assert.Single(result.Data!);
+        Assert.Equal(aliveCrab.Id, candidate.CrabId);
+    }
+
+    [Fact]
     public async Task AcceptAssignment_MovesAssignmentAndLinesToInProgress()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.Assigned, lineCount: 1);
@@ -1501,6 +1536,7 @@ public sealed class HarvestAssignmentServiceTests
         public List<HarvestVoucher> Vouchers { get; }
         public List<MoltingRecord> MoltingRecords { get; }
         public List<CrabMortalityRecord> MortalityRecords { get; }
+        public List<AiDetection> AiDetections { get; } = new();
 
         public Mock<INotificationService> Notifications { get; } = new();
 
@@ -1751,6 +1787,8 @@ public sealed class HarvestAssignmentServiceTests
                 .Returns(CreateRepository(Lines).Object);
             UnitOfWork.Setup(x => x.Crabs)
                 .Returns(CreateRepository(Crabs).Object);
+            UnitOfWork.Setup(x => x.AiDetections)
+                .Returns(CreateRepository(AiDetections).Object);
             UnitOfWork.Setup(x => x.FrozenLots)
                 .Returns(CreateRepository(FrozenLots).Object);
             UnitOfWork.Setup(x => x.FrozenCrabItems)
