@@ -32,4 +32,8 @@
     <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="CrabSenseBE.UnitTests" />
+  </ItemGroup>
+
 </Project>
