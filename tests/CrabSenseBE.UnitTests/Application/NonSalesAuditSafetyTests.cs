@@ -22,7 +22,7 @@ public sealed class NonSalesAuditSafetyTests
     public async Task Frozen_transaction_rejects_noncanonical_type_before_database(string type)
     {
         var uow = new Mock<IUnitOfWork>(MockBehavior.Strict);
-        var service = new FrozenStorageService(uow.Object, Mock.Of<ICurrentUserService>());
+        var service = new FrozenStorageService(uow.Object, Mock.Of<ICurrentUserService>(), Mock.Of<INotificationService>());
         var request = new CreateFrozenStorageTransactionRequest(Guid.NewGuid(), type, 1, 0.1m, null);
         Func<Task> act = () => service.CreateTransactionAsync(request);
         (await act.Should().ThrowAsync<AppException>())

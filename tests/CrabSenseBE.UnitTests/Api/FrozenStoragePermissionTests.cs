@@ -36,59 +36,70 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
     public Task InitializeAsync()
     {
 
-    var manager = new AppUser
-    {
-        Id = ManagerA,
-        Role = UserRole.FarmManager,
-        Username = "fm-a",
-        IsActive = true,
-        OwningFarmAdministratorId = AdminA
-    };
+        var manager = new AppUser
+        {
+            Id = ManagerA,
+            Role = UserRole.FarmManager,
+            Username = "fm-a",
+            IsActive = true,
+            OwningFarmAdministratorId = AdminA
+        };
 
-    var staff = new AppUser
-    {
-        Id = StaffA,
-        Role = UserRole.FarmStaff,
-        Username = "fs-a",
-        IsActive = true,
-        OwningFarmAdministratorId = AdminA
-    };
+        var staff = new AppUser
+        {
+            Id = StaffA,
+            Role = UserRole.FarmStaff,
+            Username = "fs-a",
+            IsActive = true,
+            OwningFarmAdministratorId = AdminA
+        };
 
-    var admin = new AppUser
-    {
-        Id = AdminA,
-        Role = UserRole.FarmAdministrator,
-        Username = "fa-a",
-        IsActive = true
-    };
+        var admin = new AppUser
+        {
+            Id = AdminA,
+            Role = UserRole.FarmAdministrator,
+            Username = "fa-a",
+            IsActive = true
+        };
 
         var users = new Dictionary<Guid, AppUser>
         {
-            [ManagerA] = manager, [StaffA] = staff, [AdminA] = admin
+            [ManagerA] = manager,
+            [StaffA] = staff,
+            [AdminA] = admin
         };
         var areaA = new FarmingArea
         {
-            Id = AreaA, Code = "AREA-A", Name = "Khu A", Administrators = { admin }
+            Id = AreaA,
+            Code = "AREA-A",
+            Name = "Khu A",
+            Administrators = { admin }
         };
         var areaB = new FarmingArea { Id = AreaB, Code = "AREA-B", Name = "Khu B" };
         _lotA = new FrozenLot
         {
-            Id = LotA, LotCode = "FZ-A", FarmingAreaId = AreaA,
-            FrozenDate = DateTime.UtcNow, ExpiryDate = DateTime.UtcNow.AddMonths(6)
+            Id = LotA,
+            LotCode = "FZ-A",
+            FarmingAreaId = AreaA,
+            FrozenDate = DateTime.UtcNow,
+            ExpiryDate = DateTime.UtcNow.AddMonths(6)
         };
         var lotB = new FrozenLot
         {
-            Id = LotB, LotCode = "FZ-B", FarmingAreaId = AreaB,
-            FrozenDate = DateTime.UtcNow, ExpiryDate = DateTime.UtcNow.AddMonths(6)
+            Id = LotB,
+            LotCode = "FZ-B",
+            FarmingAreaId = AreaB,
+            FrozenDate = DateTime.UtcNow,
+            ExpiryDate = DateTime.UtcNow.AddMonths(6)
         };
 
         var userRepo = new Mock<IRepository<AppUser>>();
         userRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) => users.GetValueOrDefault(id));
 
-var managerAssignmentRows =
-    new List<FarmManagerAssignment>
-    {
+        var managerAssignmentRows =
+            new List<FarmManagerAssignment>
+            {
         new()
         {
             Id = Guid.NewGuid(),
@@ -96,44 +107,44 @@ var managerAssignmentRows =
             FarmingAreaId = AreaA,
             AssignedByUserId = AdminA
         }
-    };
+            };
 
-    var managers =
-        new Mock<IRepository<FarmManagerAssignment>>();
+        var managers =
+            new Mock<IRepository<FarmManagerAssignment>>();
 
-    managers.Setup(r => r.FindAsync(
-            It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync((
-            Expression<Func<FarmManagerAssignment, bool>> predicate,
-            CancellationToken _) =>
-            managerAssignmentRows
-                .Where(predicate.Compile())
-                .ToList());
+        managers.Setup(r => r.FindAsync(
+                It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                Expression<Func<FarmManagerAssignment, bool>> predicate,
+                CancellationToken _) =>
+                managerAssignmentRows
+                    .Where(predicate.Compile())
+                    .ToList());
 
-    managers.Setup(r => r.AnyAsync(
-            It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync((
-            Expression<Func<FarmManagerAssignment, bool>> predicate,
-            CancellationToken _) =>
-            managerAssignmentRows.Any(predicate.Compile()));
+        managers.Setup(r => r.AnyAsync(
+                It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                Expression<Func<FarmManagerAssignment, bool>> predicate,
+                CancellationToken _) =>
+                managerAssignmentRows.Any(predicate.Compile()));
 
-    managers.Setup(r => r.FirstOrDefaultAsync(
-            It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync((
-            Expression<Func<FarmManagerAssignment, bool>> predicate,
-            CancellationToken _) =>
-            managerAssignmentRows.FirstOrDefault(predicate.Compile()));
+        managers.Setup(r => r.FirstOrDefaultAsync(
+                It.IsAny<Expression<Func<FarmManagerAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                Expression<Func<FarmManagerAssignment, bool>> predicate,
+                CancellationToken _) =>
+                managerAssignmentRows.FirstOrDefault(predicate.Compile()));
 
-    managers.Setup(r => r.Query())
-        .Returns(() => managerAssignmentRows.AsQueryable());
+        managers.Setup(r => r.Query())
+            .Returns(() => managerAssignmentRows.AsQueryable());
 
 
-var staffAssignmentRows =
-    new List<FarmStaffAssignment>
-    {
+        var staffAssignmentRows =
+            new List<FarmStaffAssignment>
+            {
         new()
         {
             Id = Guid.NewGuid(),
@@ -142,39 +153,39 @@ var staffAssignmentRows =
             FarmingAreaId = AreaA,
             AssignedByUserId = AdminA
         }
-    };
+            };
 
-    var staffAssignments =
-        new Mock<IRepository<FarmStaffAssignment>>();
+        var staffAssignments =
+            new Mock<IRepository<FarmStaffAssignment>>();
 
-    staffAssignments.Setup(r => r.FindAsync(
-            It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync((
-            Expression<Func<FarmStaffAssignment, bool>> predicate,
-            CancellationToken _) =>
-            staffAssignmentRows
-                .Where(predicate.Compile())
-                .ToList());
+        staffAssignments.Setup(r => r.FindAsync(
+                It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                Expression<Func<FarmStaffAssignment, bool>> predicate,
+                CancellationToken _) =>
+                staffAssignmentRows
+                    .Where(predicate.Compile())
+                    .ToList());
 
-    staffAssignments.Setup(r => r.FirstOrDefaultAsync(
-            It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync((
-            Expression<Func<FarmStaffAssignment, bool>> predicate,
-            CancellationToken _) =>
-            staffAssignmentRows.FirstOrDefault(predicate.Compile()));
+        staffAssignments.Setup(r => r.FirstOrDefaultAsync(
+                It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                Expression<Func<FarmStaffAssignment, bool>> predicate,
+                CancellationToken _) =>
+                staffAssignmentRows.FirstOrDefault(predicate.Compile()));
 
-    staffAssignments.Setup(r => r.AnyAsync(
-            It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
-            It.IsAny<CancellationToken>()))
-        .ReturnsAsync((
-            Expression<Func<FarmStaffAssignment, bool>> predicate,
-            CancellationToken _) =>
-            staffAssignmentRows.Any(predicate.Compile()));
+        staffAssignments.Setup(r => r.AnyAsync(
+                It.IsAny<Expression<Func<FarmStaffAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                Expression<Func<FarmStaffAssignment, bool>> predicate,
+                CancellationToken _) =>
+                staffAssignmentRows.Any(predicate.Compile()));
 
-    staffAssignments.Setup(r => r.Query())
-        .Returns(() => staffAssignmentRows.AsQueryable());
+        staffAssignments.Setup(r => r.Query())
+            .Returns(() => staffAssignmentRows.AsQueryable());
 
 
         var transactionRepo = Repo(_transactions, item => item.Id);
@@ -246,10 +257,11 @@ var staffAssignmentRows =
             });
 
         _api = PermissionApiFactory.Create(services =>
-        {
-            services.AddSingleton(uow.Object);
-            services.AddScoped<IFrozenStorageService, FrozenStorageService>();
-        });
+{
+    services.AddSingleton(uow.Object);
+    services.AddSingleton(new Mock<INotificationService>().Object);
+    services.AddScoped<IFrozenStorageService, FrozenStorageService>();
+});
         return Task.CompletedTask;
     }
 
@@ -258,8 +270,14 @@ var staffAssignmentRows =
     [Fact]
     public async Task Linked_inbound_cannot_exceed_confirmed_harvest_even_after_outbound()
     {
-        var voucher = new HarvestVoucher { Id = Guid.NewGuid(), FarmingAreaId = AreaA,
-            Status = HarvestStatus.Completed, TotalQuantity = 3, TotalWeightKg = 0.6m };
+        var voucher = new HarvestVoucher
+        {
+            Id = Guid.NewGuid(),
+            FarmingAreaId = AreaA,
+            Status = HarvestStatus.Completed,
+            TotalQuantity = 3,
+            TotalWeightKg = 0.6m
+        };
         _vouchers.Add(voucher);
         _lotA.HarvestVoucherId = voucher.Id;
         _lotA.Quantity = 1; _lotA.WeightKg = 0.2m;
@@ -465,10 +483,13 @@ var staffAssignmentRows =
 
         var pending = new FrozenStorageTransaction
         {
-            Id = Guid.NewGuid(), FrozenLotId = LotA, FarmingAreaId = AreaA,
+            Id = Guid.NewGuid(),
+            FrozenLotId = LotA,
+            FarmingAreaId = AreaA,
             Type = FrozenStorageTransactionType.Inbound,
             Status = FrozenStorageTransactionStatus.PendingApproval,
-            RequestedQuantity = 2, RequestedWeightKg = 0.5m,
+            RequestedQuantity = 2,
+            RequestedWeightKg = 0.5m,
             CreatedByUserId = StaffA
         };
         _transactions.Add(pending);
@@ -492,10 +513,13 @@ var staffAssignmentRows =
 
         var selfApproval = new FrozenStorageTransaction
         {
-            Id = Guid.NewGuid(), FrozenLotId = LotA, FarmingAreaId = AreaA,
+            Id = Guid.NewGuid(),
+            FrozenLotId = LotA,
+            FarmingAreaId = AreaA,
             Type = FrozenStorageTransactionType.Inbound,
             Status = FrozenStorageTransactionStatus.PendingApproval,
-            RequestedQuantity = 1, RequestedWeightKg = 0.2m,
+            RequestedQuantity = 1,
+            RequestedWeightKg = 0.2m,
             CreatedByUserId = ManagerA
         };
         _transactions.Add(selfApproval);
@@ -508,10 +532,13 @@ var staffAssignmentRows =
 
         var foreign = new FrozenStorageTransaction
         {
-            Id = Guid.NewGuid(), FrozenLotId = LotB, FarmingAreaId = AreaB,
+            Id = Guid.NewGuid(),
+            FrozenLotId = LotB,
+            FarmingAreaId = AreaB,
             Type = FrozenStorageTransactionType.Inbound,
             Status = FrozenStorageTransactionStatus.PendingApproval,
-            RequestedQuantity = 1, RequestedWeightKg = 0.2m,
+            RequestedQuantity = 1,
+            RequestedWeightKg = 0.2m,
             CreatedByUserId = Guid.NewGuid()
         };
         _transactions.Add(foreign);
@@ -684,20 +711,20 @@ var staffAssignmentRows =
         FrozenStorageTransactionType type,
         int quantity,
         decimal weight) => new()
-    {
-        Id = Guid.NewGuid(),
-        FrozenLotId = LotA,
-        FarmingAreaId = AreaA,
-        Type = type,
-        Status = FrozenStorageTransactionStatus.Approved,
-        RequestedQuantity = quantity,
-        RequestedWeightKg = weight,
-        ApprovedQuantity = quantity,
-        ApprovedWeightKg = weight,
-        CreatedByUserId = Guid.NewGuid(),
-        ApprovedByUserId = ManagerA,
-        ApprovedAt = DateTime.UtcNow
-    };
+        {
+            Id = Guid.NewGuid(),
+            FrozenLotId = LotA,
+            FarmingAreaId = AreaA,
+            Type = type,
+            Status = FrozenStorageTransactionStatus.Approved,
+            RequestedQuantity = quantity,
+            RequestedWeightKg = weight,
+            ApprovedQuantity = quantity,
+            ApprovedWeightKg = weight,
+            CreatedByUserId = Guid.NewGuid(),
+            ApprovedByUserId = ManagerA,
+            ApprovedAt = DateTime.UtcNow
+        };
 
     private static Mock<IRepository<T>> Repo<T>(IList<T> items, Func<T, Guid> id) where T : class
     {

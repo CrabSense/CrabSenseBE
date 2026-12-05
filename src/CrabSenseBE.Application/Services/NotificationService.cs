@@ -326,11 +326,16 @@ public class NotificationService : INotificationService
         var isNew = rule is null;
         rule ??= new NotificationRule
         {
-            FarmingAreaId = req.FarmingAreaId, TypeCode = defaults.TypeCode,
-            DisplayName = defaults.DisplayName, IsEnabled = defaults.IsEnabled,
-            MinSeverity = defaults.MinSeverity, RecipientRoles = defaults.RecipientRoles,
-            ScopeByArea = true, ChannelCodes = defaults.ChannelCodes,
-            TitleTemplate = defaults.TitleTemplate, BodyTemplate = defaults.BodyTemplate
+            FarmingAreaId = req.FarmingAreaId,
+            TypeCode = defaults.TypeCode,
+            DisplayName = defaults.DisplayName,
+            IsEnabled = defaults.IsEnabled,
+            MinSeverity = defaults.MinSeverity,
+            RecipientRoles = defaults.RecipientRoles,
+            ScopeByArea = true,
+            ChannelCodes = defaults.ChannelCodes,
+            TitleTemplate = defaults.TitleTemplate,
+            BodyTemplate = defaults.BodyTemplate
         };
 
         if (req.MinSeverity is not null && !string.IsNullOrWhiteSpace(req.MinSeverity)
@@ -416,7 +421,8 @@ public class NotificationService : INotificationService
         Guid? areaId = null,
         string? severity = null,
         IReadOnlyDictionary<string, string?>? tokens = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyCollection<Guid>? recipientUserIds = null)
     {
         await EnsureDefaultChannelsAsync(ct);
 
@@ -448,6 +454,17 @@ public class NotificationService : INotificationService
 
         var recipients = (await _uow.Users.FindAsync(u => u.IsActive && roles.Contains(u.Role), ct)).ToList();
         recipients = await FilterByAreaAsync(recipients, scoped, areaId, ct);
+        // Lọc theo userID
+        if (recipientUserIds is not null)
+        {
+            var targetIds = recipientUserIds
+                .Where(id => id != Guid.Empty)
+                .ToHashSet();
+
+            recipients = recipients
+                .Where(user => targetIds.Contains(user.Id))
+                .ToList();
+        }
 
         var values = BuildTokens(code, message, severity, tokens);
         var title = Render(defaults?.TitleTemplate ?? "CrabSense Alert", values);
@@ -759,12 +776,15 @@ public class NotificationService : INotificationService
         var sent = 0;
         foreach (var token in tokens)
         {
-            var payload = new { message = new
+            var payload = new
             {
-                token = token.Token,
-                notification = new { title, body },
-                data = new { title, body, userId = userId.ToString() }
-            } };
+                message = new
+                {
+                    token = token.Token,
+                    notification = new { title, body },
+                    data = new { title, body, userId = userId.ToString() }
+                }
+            };
             using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
             using var res = await client.SendAsync(req, ct);

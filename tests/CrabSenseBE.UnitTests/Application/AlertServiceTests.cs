@@ -47,7 +47,7 @@ public class AlertServiceTests
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
         _notify.Setup(n => n.NotifyAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<Guid?>(),
-                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, string?>?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string?>(), It.IsAny<IReadOnlyDictionary<string, string?>?>(), It.IsAny<CancellationToken>(),It.IsAny<IReadOnlyCollection<Guid>?>()))
             .Returns(Task.CompletedTask);
 
         await Create().EvaluateMeasurementAsync(sensor, 35m);
@@ -56,7 +56,7 @@ public class AlertServiceTests
             a.TriggerValue == 35m && a.Status == AlertStatus.Active), It.IsAny<CancellationToken>()), Times.Once);
         _notify.Verify(n => n.NotifyAsync(
             NotificationTypeCodes.SensorThreshold, It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<Guid?>(),
-            nameof(AlertSeverity.Warning), It.IsAny<IReadOnlyDictionary<string, string?>?>(), It.IsAny<CancellationToken>()),
+            nameof(AlertSeverity.Warning), It.IsAny<IReadOnlyDictionary<string, string?>?>(), It.IsAny<CancellationToken>(),It.IsAny<IReadOnlyCollection<Guid>?>()),
             Times.Once);
     }
 
@@ -186,7 +186,8 @@ public class AlertServiceTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(),
                 It.IsAny<Guid?>(), It.IsAny<string?>(),
                 It.IsAny<IReadOnlyDictionary<string, string?>?>(),
-                It.IsAny<CancellationToken>()))
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyCollection<Guid>?>()))
             .Returns(Task.CompletedTask);
 
         await Create().EvaluateMeasurementAsync(new Sensor
@@ -242,7 +243,8 @@ public class AlertServiceTests
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<Guid?>(),
             It.IsAny<Guid?>(), It.IsAny<string?>(),
             It.IsAny<IReadOnlyDictionary<string, string?>?>(),
-            It.IsAny<CancellationToken>()), Times.Never);
+            It.IsAny<CancellationToken>(),
+            It.IsAny<IReadOnlyCollection<Guid>?>()), Times.Never);
     }
 
     [Fact]

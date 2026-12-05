@@ -297,7 +297,11 @@ public class NotificationServiceTests
             NotificationTypeCodes.SensorThreshold, "pH cao: 9 > 8.5", areaId: area.Id, severity: "Warning",
             tokens: new Dictionary<string, string?>
             {
-                ["sensor"] = "pH", ["value"] = "9", ["unit"] = "", ["min"] = "7", ["max"] = "8.5"
+                ["sensor"] = "pH",
+                ["value"] = "9",
+                ["unit"] = "",
+                ["min"] = "7",
+                ["max"] = "8.5"
             });
 
         h.Created.Should().ContainSingle();
@@ -359,8 +363,13 @@ public class NotificationServiceTests
         var h = new Harness();
         var a = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmAdministrator, IsActive = true };
         var b = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmAdministrator, IsActive = true };
-        var global = new NotificationRule { TypeCode = NotificationTypeCodes.TankOverflow,
-            IsEnabled = true, RecipientRoles = "FarmAdministrator", ChannelCodes = "in_app" };
+        var global = new NotificationRule
+        {
+            TypeCode = NotificationTypeCodes.TankOverflow,
+            IsEnabled = true,
+            RecipientRoles = "FarmAdministrator",
+            ChannelCodes = "in_app"
+        };
         var engine = WithRule(h, global, a, b);
         var areaB = new FarmingArea { Id = Guid.NewGuid(), Administrators = { b } };
         var areaA = SetupArea(a, areaB);
@@ -396,8 +405,10 @@ public class NotificationServiceTests
         var a = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmAdministrator, IsActive = true };
         var service = WithRule(h, new NotificationRule
         {
-            TypeCode = NotificationTypeCodes.TankOverflow, IsEnabled = false,
-            RecipientRoles = "SystemAdministrator", ChannelCodes = "email"
+            TypeCode = NotificationTypeCodes.TankOverflow,
+            IsEnabled = false,
+            RecipientRoles = "SystemAdministrator",
+            ChannelCodes = "email"
         }, a);
         var area = SetupArea(a);
         await service.NotifyAsync(NotificationTypeCodes.TankOverflow, "overflow", areaId: area.Id, severity: "Critical");
@@ -412,8 +423,10 @@ public class NotificationServiceTests
         var user = new AppUser { Id = Guid.NewGuid(), Role = UserRole.SystemAdministrator, IsActive = true };
         var service = WithRule(h, new NotificationRule
         {
-            TypeCode = NotificationTypeCodes.System, IsEnabled = true,
-            RecipientRoles = "SystemAdministrator", ChannelCodes = "email"
+            TypeCode = NotificationTypeCodes.System,
+            IsEnabled = true,
+            RecipientRoles = "SystemAdministrator",
+            ChannelCodes = "email"
         }, user);
         h.Channels.Add(new NotificationChannel { ChannelCode = "email", IsEnabled = true });
         await service.NotifyAsync(NotificationTypeCodes.System, "test");
@@ -482,5 +495,74 @@ public class NotificationServiceTests
 
         result.Success.Should().BeTrue();
         stored.Should().ContainSingle(t => t.Token == "fcm-token-abc" && t.IsActive);
+    }
+    [Fact]
+    public async Task Notify_WithRecipientUserIds_SendsOnlyToRequestedStaffInArea()
+    {
+        var areaId = Guid.NewGuid();
+        var assignedStaff = new AppUser
+        {
+            Id = Guid.NewGuid(),
+            Role = UserRole.FarmStaff,
+            IsActive = true
+        };
+        var anotherStaffInSameArea = new AppUser
+        {
+            Id = Guid.NewGuid(),
+            Role = UserRole.FarmStaff,
+            IsActive = true
+        };
+
+        var h = new Harness();
+        var service = WithRule(h, new NotificationRule
+        {
+            TypeCode = NotificationTypeCodes.AssignmentAssigned,
+            IsEnabled = true,
+            ScopeByArea = true,
+            RecipientRoles = "FarmStaff",
+            ChannelCodes = "in_app",
+            BodyTemplate = "{message}"
+        }, assignedStaff, anotherStaffInSameArea);
+
+        var areas = new Mock<IRepository<FarmingArea>>();
+        areas.Setup(r => r.Query())
+            .Returns(Array.Empty<FarmingArea>().AsQueryable());
+
+        var managers = new Mock<IRepository<FarmManagerAssignment>>();
+        managers.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<FarmManagerAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<FarmManagerAssignment>());
+
+        var staffAssignments = new Mock<IRepository<FarmStaffAssignment>>();
+        staffAssignments.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<FarmStaffAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+            new FarmStaffAssignment
+            {
+                StaffUserId = assignedStaff.Id,
+                FarmingAreaId = areaId
+            },
+            new FarmStaffAssignment
+            {
+                StaffUserId = anotherStaffInSameArea.Id,
+                FarmingAreaId = areaId
+            }
+            });
+
+        _uow.Setup(u => u.FarmingAreas).Returns(areas.Object);
+        _uow.Setup(u => u.FarmManagerAssignments).Returns(managers.Object);
+        _uow.Setup(u => u.FarmStaffAssignments).Returns(staffAssignments.Object);
+
+        await service.NotifyAsync(
+            NotificationTypeCodes.AssignmentAssigned,
+            "Bạn được giao Assignment HA-001.",
+            areaId: areaId,
+            recipientUserIds: [assignedStaff.Id]);
+
+        h.Created.Should().ContainSingle();
+        h.Created[0].UserId.Should().Be(assignedStaff.Id);
     }
 }

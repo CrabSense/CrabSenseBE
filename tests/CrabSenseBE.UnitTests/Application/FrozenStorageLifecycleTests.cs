@@ -95,7 +95,7 @@ public sealed class FrozenStorageLifecycleTests
         uow.Setup(unit => unit.CrabLots).Returns(crabLots.Object);
 
         var currentUser = new Mock<ICurrentUserService>();
-        var service = new FrozenStorageService(uow.Object, currentUser.Object);
+        var service = new FrozenStorageService(uow.Object, currentUser.Object, new Mock<INotificationService>().Object);
 
         var result = await service.GetPublicCrabTraceabilityByBarcodeAsync("fc-abc123");
 
@@ -136,8 +136,9 @@ public sealed class FrozenStorageLifecycleTests
         var currentUser = new Mock<ICurrentUserService>();
         currentUser.SetupGet(user => user.IsAuthenticated).Returns(true);
         currentUser.SetupGet(user => user.UserId).Returns(staffId);
+        
 
-        var service = new FrozenStorageService(uow.Object, currentUser.Object);
+        var service = new FrozenStorageService(uow.Object, currentUser.Object, new Mock<INotificationService>().Object);
 
         var result = await service.GetLotByBarcodeAsync("fl-frozen-lot-02");
 
@@ -195,7 +196,7 @@ public sealed class FrozenStorageLifecycleTests
             "Kho A",
             areaId);
         return (
-            new FrozenStorageService(uow.Object, current.Object),
+            new FrozenStorageService(uow.Object, current.Object, new Mock<INotificationService>().Object),
             uow,
             request);
     }

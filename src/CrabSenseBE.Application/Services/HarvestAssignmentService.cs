@@ -13,18 +13,20 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
     private readonly IUnitOfWork _uow;
     private readonly ICurrentUserService _currentUser;
     private readonly FarmAreaScope _areas;
-
     private readonly HarvestRecorder _harvestRecorder;
+    private readonly INotificationService _notifications;
 
     public HarvestAssignmentService(
         IUnitOfWork uow,
         ICurrentUserService currentUser,
-        HarvestRecorder harvestRecorder)
+        HarvestRecorder harvestRecorder,
+        INotificationService notifications)
     {
         _uow = uow;
         _currentUser = currentUser;
         _harvestRecorder = harvestRecorder;
         _areas = new FarmAreaScope(uow, currentUser);
+        _notifications = notifications;
     }
 
     //--------------------------------
@@ -151,6 +153,18 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
 
         await _uow.HarvestAssignments.AddAsync(assignment, ct);
         await _uow.SaveChangesAsync(ct);
+        // Gửi notification cho Staff được giao task.
+        await _notifications.NotifyAsync(
+    NotificationTypeCodes.AssignmentAssigned,
+    $"Bạn được giao Assignment {assignment.AssignmentCode}, gồm {assignment.Lines.Count} cua cần kiểm tra và xử lý.",
+    areaId: assignment.FarmingAreaId,
+    tokens: new Dictionary<string, string?>
+    {
+        ["assignmentCode"] = assignment.AssignmentCode,
+        ["crabCount"] = assignment.Lines.Count.ToString()
+    },
+    ct: ct,
+    recipientUserIds: [assignment.AssignedToUserId]);
 
         var response = new HarvestAssignmentDto(
             assignment.Id,
@@ -1020,6 +1034,13 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
 
         _uow.HarvestAssignments.Update(assignment);
         await _uow.SaveChangesAsync(ct);
+        // Gửi thông báo cho Manager nhiệm vụ đã hoàn tất.
+        await _notifications.NotifyAsync(
+    NotificationTypeCodes.AssignmentCompleted,
+    $"Staff đã hoàn tất Assignment {assignment.AssignmentCode}: " +
+    $"{harvestedLines.Count} cua thu hoạch, {deferredLines.Count} cua tiếp tục nuôi, {diedLines.Count} cua tử vong.",
+    areaId: assignment.FarmingAreaId,
+    ct: ct);
 
         return ApiResponse<HarvestAssignmentResultDto>.Ok(
             new HarvestAssignmentResultDto(
@@ -1105,6 +1126,13 @@ createdCrabItems
         AppendAudit(assignment, "cancelled", reason);
         _uow.HarvestAssignments.Update(assignment);
         await _uow.SaveChangesAsync(ct);
+        // Gửi thông báo cho Staff nhiệm vụ đã hủy.
+        await _notifications.NotifyAsync(
+    NotificationTypeCodes.AssignmentChanged,
+    $"Assignment {assignment.AssignmentCode} đã bị hủy. Lý do: {reason}",
+    areaId: assignment.FarmingAreaId,
+    ct: ct,
+    recipientUserIds: [assignment.AssignedToUserId]);
         return OperationResult(assignment, "Đã hủy nhiệm vụ, không thay đổi cua hoặc hộp.");
     }
 
@@ -1143,6 +1171,20 @@ createdCrabItems
         AppendAudit(assignment, "reassigned", reason, previousStaffId: previous, newStaffId: staff.Id);
         _uow.HarvestAssignments.Update(assignment);
         await _uow.SaveChangesAsync(ct);
+        // Gửi thông báo cho Staff cũ và Staff mới về việc giao lại nhiệm vụ.
+        await _notifications.NotifyAsync(
+    NotificationTypeCodes.AssignmentChanged,
+    $"Assignment {assignment.AssignmentCode} đã được giao lại cho nhân viên khác.",
+    areaId: assignment.FarmingAreaId,
+    ct: ct,
+    recipientUserIds: [previous]);
+
+        await _notifications.NotifyAsync(
+            NotificationTypeCodes.AssignmentAssigned,
+            $"Bạn được giao Assignment {assignment.AssignmentCode}.",
+            areaId: assignment.FarmingAreaId,
+            ct: ct,
+            recipientUserIds: [staff.Id]);
         return OperationResult(assignment, "Đã giao lại nhiệm vụ.");
     }
 

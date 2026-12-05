@@ -32,72 +32,72 @@ public sealed class HarvestAssignmentServiceTests
     }
 
 
-[Fact]
-public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
-{
-    var managerId = Guid.NewGuid();
-    var staffId = Guid.NewGuid();
-    var areaId = Guid.NewGuid();
-
-    var administrator =
-        CreateAdministrator(Guid.NewGuid());
-
-    var manager = new AppUser
+    [Fact]
+    public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
     {
-        Id = managerId,
-        Role = UserRole.FarmManager,
-        IsActive = true,
-        FullName = "Manager",
-        OwningFarmAdministratorId = administrator.Id
-    };
+        var managerId = Guid.NewGuid();
+        var staffId = Guid.NewGuid();
+        var areaId = Guid.NewGuid();
 
-    var staff = new AppUser
-    {
-        Id = staffId,
-        Role = UserRole.FarmStaff,
-        IsActive = true,
-        FullName = "Staff",
-        OwningFarmAdministratorId = administrator.Id
-    };
+        var administrator =
+            CreateAdministrator(Guid.NewGuid());
 
-    var crab = new Crab
-    {
-        Id = Guid.NewGuid(),
-        Code = "CRAB-MOLT",
-        Status = CrabStatus.Molting,
-        StockedAt = DateTime.UtcNow.AddDays(-10)
-    };
-
-    var currentUser = new Mock<ICurrentUserService>();
-
-    currentUser.Setup(x => x.UserId)
-        .Returns(managerId);
-
-    currentUser.Setup(x => x.IsAuthenticated)
-        .Returns(true);
-
-    var unitOfWork = new Mock<IUnitOfWork>();
-
-    unitOfWork.SetupAuthorizationGraph(
-        users: new[]
+        var manager = new AppUser
         {
+            Id = managerId,
+            Role = UserRole.FarmManager,
+            IsActive = true,
+            FullName = "Manager",
+            OwningFarmAdministratorId = administrator.Id
+        };
+
+        var staff = new AppUser
+        {
+            Id = staffId,
+            Role = UserRole.FarmStaff,
+            IsActive = true,
+            FullName = "Staff",
+            OwningFarmAdministratorId = administrator.Id
+        };
+
+        var crab = new Crab
+        {
+            Id = Guid.NewGuid(),
+            Code = "CRAB-MOLT",
+            Status = CrabStatus.Molting,
+            StockedAt = DateTime.UtcNow.AddDays(-10)
+        };
+
+        var currentUser = new Mock<ICurrentUserService>();
+
+        currentUser.Setup(x => x.UserId)
+            .Returns(managerId);
+
+        currentUser.Setup(x => x.IsAuthenticated)
+            .Returns(true);
+
+        var unitOfWork = new Mock<IUnitOfWork>();
+
+        unitOfWork.SetupAuthorizationGraph(
+            users: new[]
+            {
             administrator,
             manager,
             staff
-        },
-        areas: new[]
-        {
+            },
+            areas: new[]
+            {
             CreateOwnedArea(areaId, administrator)
-        },
-        managers: new[]
-        {
+            },
+            managers: new[]
+            {
             CreateManagerAssignment(
                 managerId,
                 areaId,
                 administrator.Id)
-        },
-        staff: new[]
-        {
+            },
+            staff: new[]
+            {
             new FarmStaffAssignment
             {
                 Id = Guid.NewGuid(),
@@ -106,27 +106,28 @@ public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
                 FarmingAreaId = areaId,
                 AssignedByUserId = administrator.Id
             }
-        });
+            });
 
-    unitOfWork.Setup(x => x.Crabs)
-        .Returns(CreateRepository(
-            new List<Crab> { crab }).Object);
+        unitOfWork.Setup(x => x.Crabs)
+            .Returns(CreateRepository(
+                new List<Crab> { crab }).Object);
 
-    var service = new HarvestAssignmentService(
+        var service = new HarvestAssignmentService(
         unitOfWork.Object,
         currentUser.Object,
         new HarvestRecorder(
             unitOfWork.Object,
-            currentUser.Object));
+            currentUser.Object),
+        Mock.Of<INotificationService>());
 
-    var request = new CreateHarvestAssignmentRequest(
-        areaId,
-        staffId,
-        [crab.Id]);
+        var request = new CreateHarvestAssignmentRequest(
+            areaId,
+            staffId,
+            [crab.Id]);
 
-    await Assert.ThrowsAsync<AppException>(() =>
-        service.CreateAssignmentAsync(request));
-}
+        await Assert.ThrowsAsync<AppException>(() =>
+            service.CreateAssignmentAsync(request));
+    }
 
 
     [Fact]
@@ -703,8 +704,20 @@ public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
         fixture.Lines[1].EligibilityReason = "Chưa đủ kích thước";
 
         var result = await fixture.Service.CompleteAssignmentAsync(
-            fixture.Assignment.Id,
-            new CompleteHarvestAssignmentRequest("Thu hoạch theo task"));
+    fixture.Assignment.Id,
+    new CompleteHarvestAssignmentRequest("Thu hoạch theo task"));
+
+        fixture.Notifications.Verify(n => n.NotifyAsync(
+                NotificationTypeCodes.AssignmentCompleted,
+                It.IsAny<string>(),
+                It.IsAny<Guid?>(),
+                fixture.Assignment.FarmingAreaId,
+                It.IsAny<string?>(),
+                It.IsAny<IReadOnlyDictionary<string, string?>?>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyCollection<Guid>?>()),
+            Times.Once);
+
         Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
         Assert.NotNull(fixture.Assignment.CompletedAt);
 
@@ -796,167 +809,167 @@ public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
     }
 
 
-[Theory]
-[InlineData(HarvestAssignmentStatus.Assigned)]
-[InlineData(HarvestAssignmentStatus.InProgress)]
-[InlineData(HarvestAssignmentStatus.PendingReview)]
-public async Task StaffReassignment_ListExcludesOldAreaTasks(
-    HarvestAssignmentStatus status)
-{
-    var fixture = new Fixture(status, lineCount: 1);
+    [Theory]
+    [InlineData(HarvestAssignmentStatus.Assigned)]
+    [InlineData(HarvestAssignmentStatus.InProgress)]
+    [InlineData(HarvestAssignmentStatus.PendingReview)]
+    public async Task StaffReassignment_ListExcludesOldAreaTasks(
+        HarvestAssignmentStatus status)
+    {
+        var fixture = new Fixture(status, lineCount: 1);
 
-    var before = await fixture.Service.GetAssignmentsAsync();
+        var before = await fixture.Service.GetAssignmentsAsync();
 
-    Assert.Contains(
-        before.Data!,
-        task => task.Id == fixture.Assignment.Id);
+        Assert.Contains(
+            before.Data!,
+            task => task.Id == fixture.Assignment.Id);
 
-    fixture.SimulateStaffReassignment();
+        fixture.SimulateStaffReassignment();
 
-    var after = await fixture.Service.GetAssignmentsAsync();
+        var after = await fixture.Service.GetAssignmentsAsync();
 
-    Assert.DoesNotContain(
-        after.Data!,
-        task => task.Id == fixture.Assignment.Id);
+        Assert.DoesNotContain(
+            after.Data!,
+            task => task.Id == fixture.Assignment.Id);
 
-    Assert.Equal(
-        fixture.StaffAccount.Id,
-        fixture.Assignment.AssignedToUserId);
-
-    Assert.Equal(status, fixture.Assignment.Status);
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
-
-
-
-[Fact]
-public async Task StaffReassignment_RejectsExplicitOldAreaTaskFilter()
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.Assigned,
-        lineCount: 1);
-
-    var oldAreaId = fixture.Assignment.FarmingAreaId;
-
-    fixture.SimulateStaffReassignment();
-
-    var exception = await Assert.ThrowsAsync<AppException>(
-        () => fixture.Service.GetAssignmentsAsync(
-            oldAreaId));
-
-    Assert.Equal(403, exception.StatusCode);
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
-
-
-
-[Theory]
-[InlineData(HarvestAssignmentStatus.Assigned)]
-[InlineData(HarvestAssignmentStatus.InProgress)]
-[InlineData(HarvestAssignmentStatus.PendingReview)]
-public async Task StaffReassignment_RejectsOldTaskDetail(
-    HarvestAssignmentStatus status)
-{
-    var fixture = new Fixture(status, lineCount: 1);
-
-    fixture.SimulateStaffReassignment();
-
-    var exception = await Assert.ThrowsAsync<AppException>(
-        () => fixture.Service.GetAssignmentByIdAsync(
-            fixture.Assignment.Id));
-
-    Assert.Equal(403, exception.StatusCode);
-
-    Assert.Equal(
-        fixture.StaffAccount.Id,
-        fixture.Assignment.AssignedToUserId);
-
-    Assert.Equal(status, fixture.Assignment.Status);
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
-
-
-
-[Fact]
-public async Task StaffReassignment_RejectsAcceptingOldTask()
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.Assigned,
-        lineCount: 1);
-
-    var originalStartedAt = fixture.Assignment.StartedAt;
-    var originalUpdatedAt = fixture.Assignment.UpdatedAt;
-    var originalAudit = fixture.Assignment.WorkflowAuditJson;
-
-    fixture.SimulateStaffReassignment();
-
-    var exception = await Assert.ThrowsAsync<AppException>(
-        () => fixture.Service.AcceptAssignmentAsync(
-            fixture.Assignment.Id));
-
-    Assert.Equal(403, exception.StatusCode);
-
-    Assert.Equal(
-        HarvestAssignmentStatus.Assigned,
-        fixture.Assignment.Status);
-
-    Assert.Equal(
-        originalStartedAt,
-        fixture.Assignment.StartedAt);
-
-    Assert.Equal(
-        originalUpdatedAt,
-        fixture.Assignment.UpdatedAt);
-
-    Assert.Equal(
-        originalAudit,
-        fixture.Assignment.WorkflowAuditJson);
-
-    Assert.All(fixture.Lines, line =>
         Assert.Equal(
-            HarvestAssignmentLineStatus.Assigned,
-            line.Status));
+            fixture.StaffAccount.Id,
+            fixture.Assignment.AssignedToUserId);
 
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
+        Assert.Equal(status, fixture.Assignment.Status);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
 
 
 
-[Fact]
-public async Task StaffReassignment_RejectsSubmittingOldTask()
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.InProgress,
-        lineCount: 1);
+    [Fact]
+    public async Task StaffReassignment_RejectsExplicitOldAreaTaskFilter()
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.Assigned,
+            lineCount: 1);
 
-    var line = fixture.Lines[0];
+        var oldAreaId = fixture.Assignment.FarmingAreaId;
 
-    var originalOutcome = line.Outcome;
-    var originalWeight = line.HarvestWeightGram;
-    var originalPhotos = line.HarvestPhotoUrlsJson;
-    var originalCheckedAt = line.CheckedAt;
-    var originalSubmittedAt = fixture.Assignment.SubmittedAt;
+        fixture.SimulateStaffReassignment();
 
-    fixture.SimulateStaffReassignment();
+        var exception = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.GetAssignmentsAsync(
+                oldAreaId));
 
-    var request = new SubmitHarvestAssignmentResultsRequest(
-    [
-        new HarvestAssignmentResultRequest(
+        Assert.Equal(403, exception.StatusCode);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+
+    [Theory]
+    [InlineData(HarvestAssignmentStatus.Assigned)]
+    [InlineData(HarvestAssignmentStatus.InProgress)]
+    [InlineData(HarvestAssignmentStatus.PendingReview)]
+    public async Task StaffReassignment_RejectsOldTaskDetail(
+        HarvestAssignmentStatus status)
+    {
+        var fixture = new Fixture(status, lineCount: 1);
+
+        fixture.SimulateStaffReassignment();
+
+        var exception = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.GetAssignmentByIdAsync(
+                fixture.Assignment.Id));
+
+        Assert.Equal(403, exception.StatusCode);
+
+        Assert.Equal(
+            fixture.StaffAccount.Id,
+            fixture.Assignment.AssignedToUserId);
+
+        Assert.Equal(status, fixture.Assignment.Status);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+
+    [Fact]
+    public async Task StaffReassignment_RejectsAcceptingOldTask()
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.Assigned,
+            lineCount: 1);
+
+        var originalStartedAt = fixture.Assignment.StartedAt;
+        var originalUpdatedAt = fixture.Assignment.UpdatedAt;
+        var originalAudit = fixture.Assignment.WorkflowAuditJson;
+
+        fixture.SimulateStaffReassignment();
+
+        var exception = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.AcceptAssignmentAsync(
+                fixture.Assignment.Id));
+
+        Assert.Equal(403, exception.StatusCode);
+
+        Assert.Equal(
+            HarvestAssignmentStatus.Assigned,
+            fixture.Assignment.Status);
+
+        Assert.Equal(
+            originalStartedAt,
+            fixture.Assignment.StartedAt);
+
+        Assert.Equal(
+            originalUpdatedAt,
+            fixture.Assignment.UpdatedAt);
+
+        Assert.Equal(
+            originalAudit,
+            fixture.Assignment.WorkflowAuditJson);
+
+        Assert.All(fixture.Lines, line =>
+            Assert.Equal(
+                HarvestAssignmentLineStatus.Assigned,
+                line.Status));
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+
+    [Fact]
+    public async Task StaffReassignment_RejectsSubmittingOldTask()
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.InProgress,
+            lineCount: 1);
+
+        var line = fixture.Lines[0];
+
+        var originalOutcome = line.Outcome;
+        var originalWeight = line.HarvestWeightGram;
+        var originalPhotos = line.HarvestPhotoUrlsJson;
+        var originalCheckedAt = line.CheckedAt;
+        var originalSubmittedAt = fixture.Assignment.SubmittedAt;
+
+        fixture.SimulateStaffReassignment();
+
+        var request = new SubmitHarvestAssignmentResultsRequest(
+        [
+            new HarvestAssignmentResultRequest(
             AssignmentLineId: line.Id,
             Outcome: HarvestAssignmentOutcome.Harvested,
             WeightGram: 350,
@@ -965,492 +978,492 @@ public async Task StaffReassignment_RejectsSubmittingOldTask()
             CarapaceWidthMm: 85,
             HarvestedAt: DateTimeOffset.UtcNow,
             PhotoUrls: ["https://example.test/crab.jpg"])
-    ]);
+        ]);
 
-    var exception = await Assert.ThrowsAsync<AppException>(
-        () => fixture.Service.SubmitAssignmentResultsAsync(
-            fixture.Assignment.Id,
-            request));
+        var exception = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.SubmitAssignmentResultsAsync(
+                fixture.Assignment.Id,
+                request));
 
-    Assert.Equal(403, exception.StatusCode);
+        Assert.Equal(403, exception.StatusCode);
 
-    Assert.Equal(
-        HarvestAssignmentStatus.InProgress,
-        fixture.Assignment.Status);
+        Assert.Equal(
+            HarvestAssignmentStatus.InProgress,
+            fixture.Assignment.Status);
 
-    Assert.Equal(originalOutcome, line.Outcome);
-    Assert.Equal(originalWeight, line.HarvestWeightGram);
-    Assert.Equal(originalPhotos, line.HarvestPhotoUrlsJson);
-    Assert.Equal(originalCheckedAt, line.CheckedAt);
+        Assert.Equal(originalOutcome, line.Outcome);
+        Assert.Equal(originalWeight, line.HarvestWeightGram);
+        Assert.Equal(originalPhotos, line.HarvestPhotoUrlsJson);
+        Assert.Equal(originalCheckedAt, line.CheckedAt);
 
-    Assert.Equal(
-        originalSubmittedAt,
-        fixture.Assignment.SubmittedAt);
+        Assert.Equal(
+            originalSubmittedAt,
+            fixture.Assignment.SubmittedAt);
 
-    Assert.Empty(fixture.Vouchers);
+        Assert.Empty(fixture.Vouchers);
 
-    Assert.All(fixture.Crabs, crab =>
-        Assert.Equal(CrabStatus.Alive, crab.Status));
+        Assert.All(fixture.Crabs, crab =>
+            Assert.Equal(CrabStatus.Alive, crab.Status));
 
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-
-    fixture.VoucherRepository.Verify(
-        x => x.AddAsync(
-            It.IsAny<HarvestVoucher>(),
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
-
-
-
-[Theory]
-[InlineData(HarvestAssignmentStatus.InProgress)]
-[InlineData(HarvestAssignmentStatus.PendingReview)]
-public async Task StaffReassignment_RejectsCompletingOldTaskAndPreservesEvidence(
-    HarvestAssignmentStatus status)
-{
-    var fixture = new Fixture(status, lineCount: 1);
-
-    var line = fixture.Lines[0];
-    var crab = fixture.Crabs[0];
-
-    line.Outcome = HarvestAssignmentOutcome.Harvested;
-    line.HarvestWeightGram = 350;
-    line.HarvestGrade = "M";
-    line.HarvestIsSoftshell = true;
-    line.HarvestCarapaceLengthMm = 72;
-    line.HarvestCarapaceWidthMm = 85;
-    line.PendingHarvestedAt = DateTime.UtcNow;
-    line.CheckedAt = DateTime.UtcNow;
-    line.CheckedByUserId = fixture.StaffAccount.Id;
-    line.HarvestPhotoUrlsJson =
-        "[\"https://example.test/existing-evidence.jpg\"]";
-
-    var originalArea = fixture.Assignment.FarmingAreaId;
-    var originalActor = fixture.Assignment.AssignedByUserId;
-    var originalStaff = fixture.Assignment.AssignedToUserId;
-    var originalCompletedAt = fixture.Assignment.CompletedAt;
-    var originalAudit = fixture.Assignment.WorkflowAuditJson;
-    var originalLineStatus = line.Status;
-    var originalHarvestedAt = line.PendingHarvestedAt;
-    var originalCheckedAt = line.CheckedAt;
-    var originalPhotos = line.HarvestPhotoUrlsJson;
-    var originalBoxId = crab.BoxId;
-
-    fixture.SimulateStaffReassignment();
-
-    var exception = await Assert.ThrowsAsync<AppException>(
-        () => fixture.Service.CompleteAssignmentAsync(
-            fixture.Assignment.Id,
-            new CompleteHarvestAssignmentRequest()));
-
-    Assert.Equal(403, exception.StatusCode);
-
-    Assert.Equal(status, fixture.Assignment.Status);
-    Assert.Equal(originalArea, fixture.Assignment.FarmingAreaId);
-    Assert.Equal(originalActor, fixture.Assignment.AssignedByUserId);
-    Assert.Equal(originalStaff, fixture.Assignment.AssignedToUserId);
-    Assert.Equal(originalCompletedAt, fixture.Assignment.CompletedAt);
-    Assert.Equal(originalAudit, fixture.Assignment.WorkflowAuditJson);
-
-    Assert.Equal(originalLineStatus, line.Status);
-    Assert.Equal(HarvestAssignmentOutcome.Harvested, line.Outcome);
-    Assert.Equal(350m, line.HarvestWeightGram);
-    Assert.Equal("M", line.HarvestGrade);
-    Assert.Equal(originalHarvestedAt, line.PendingHarvestedAt);
-    Assert.Equal(originalCheckedAt, line.CheckedAt);
-    Assert.Equal(originalPhotos, line.HarvestPhotoUrlsJson);
-
-    Assert.Equal(CrabStatus.Alive, crab.Status);
-    Assert.Equal(originalBoxId, crab.BoxId);
-
-    Assert.Empty(fixture.Vouchers);
-    Assert.Empty(fixture.FrozenCrabItems);
-    Assert.Empty(fixture.MoltingRecords);
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-
-    fixture.VoucherRepository.Verify(
-        x => x.AddAsync(
-            It.IsAny<HarvestVoucher>(),
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
-
-
-
-[Fact]
-public async Task StaffReassignment_ManagerOnlyPreservesTaskVisibility()
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.Assigned,
-        lineCount: 1);
-
-    var historicalManagerId =
-        fixture.Assignment.AssignedByUserId;
-
-    fixture.SimulateStaffReassignment(
-        changeArea: false,
-        changeManager: true);
-
-    var result = await fixture.Service.GetAssignmentsAsync();
-
-    Assert.Contains(
-        result.Data!,
-        task => task.Id == fixture.Assignment.Id);
-
-    Assert.Equal(
-        fixture.DestinationManagerId,
-        fixture.StaffMembership.ManagerUserId);
-
-    Assert.Equal(
-        historicalManagerId,
-        fixture.Assignment.AssignedByUserId);
-
-    Assert.Equal(
-        fixture.Assignment.FarmingAreaId,
-        fixture.StaffMembership.FarmingAreaId);
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
-
-
-
-[Fact]
-public async Task StaffReassignment_ManagerOnlyPreservesTaskExecution()
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.Assigned,
-        lineCount: 1);
-
-    var historicalManagerId =
-        fixture.Assignment.AssignedByUserId;
-
-    fixture.SimulateStaffReassignment(
-        changeArea: false,
-        changeManager: true);
-
-    await fixture.Service.AcceptAssignmentAsync(
-        fixture.Assignment.Id);
-
-    Assert.Equal(
-        HarvestAssignmentStatus.InProgress,
-        fixture.Assignment.Status);
-
-    Assert.NotNull(fixture.Assignment.StartedAt);
-
-    Assert.Equal(
-        historicalManagerId,
-        fixture.Assignment.AssignedByUserId);
-
-    Assert.Equal(
-        fixture.StaffAccount.Id,
-        fixture.Assignment.AssignedToUserId);
-
-    Assert.Equal(
-        fixture.DestinationManagerId,
-        fixture.StaffMembership.ManagerUserId);
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Once);
-}
-
-
-
-[Theory]
-[InlineData(true, false)]
-[InlineData(false, true)]
-[InlineData(true, true)]
-public async Task StaffReassignment_FormerManagerCannotSelectMovedStaff(
-    bool changeArea,
-    bool changeManager)
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.Assigned,
-        lineCount: 1);
-
-    var oldAreaId = fixture.Assignment.FarmingAreaId;
-
-    fixture.UseManager();
-
-    var before = await fixture.Service.GetStaffForAreaAsync(
-        oldAreaId);
-
-    Assert.Contains(
-        before.Data!,
-        staff => staff.Id == fixture.StaffAccount.Id);
-
-    fixture.SimulateStaffReassignment(
-        changeArea,
-        changeManager);
-
-    var after = await fixture.Service.GetStaffForAreaAsync(
-        oldAreaId);
-
-    Assert.DoesNotContain(
-        after.Data!,
-        staff => staff.Id == fixture.StaffAccount.Id);
-
-    Assert.Contains(
-        after.Data!,
-        staff => staff.Id == fixture.AddReplacementStaff());
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
-
-
-
-[Theory]
-[InlineData(true, false)]
-[InlineData(false, true)]
-[InlineData(true, true)]
-public async Task StaffReassignment_FormerManagerCannotCreateTaskForMovedStaff(
-    bool changeArea,
-    bool changeManager)
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.Assigned,
-        lineCount: 1);
-
-    fixture.SimulateStaffReassignment(
-        changeArea,
-        changeManager);
-
-    fixture.UseManager();
-
-    var request = new CreateHarvestAssignmentRequest(
-        fixture.Assignment.FarmingAreaId,
-        fixture.StaffAccount.Id,
-        [fixture.Crabs[0].Id]);
-
-    var exception = await Assert.ThrowsAsync<AppException>(
-        () => fixture.Service.CreateAssignmentAsync(
-            request));
-
-    Assert.Equal(403, exception.StatusCode);
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-
-    Mock.Get(fixture.UnitOfWork.Object.HarvestAssignments)
-        .Verify(
-            x => x.AddAsync(
-                It.IsAny<HarvestAssignment>(),
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
                 It.IsAny<CancellationToken>()),
             Times.Never);
-}
+
+        fixture.VoucherRepository.Verify(
+            x => x.AddAsync(
+                It.IsAny<HarvestVoucher>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
 
 
 
-[Theory]
-[InlineData(true, false)]
-[InlineData(false, true)]
-[InlineData(true, true)]
-public async Task StaffReassignment_ManagerCannotReassignTaskToOutOfScopeStaff(
-    bool changeArea,
-    bool changeManager)
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.InProgress,
-        lineCount: 1);
+    [Theory]
+    [InlineData(HarvestAssignmentStatus.InProgress)]
+    [InlineData(HarvestAssignmentStatus.PendingReview)]
+    public async Task StaffReassignment_RejectsCompletingOldTaskAndPreservesEvidence(
+        HarvestAssignmentStatus status)
+    {
+        var fixture = new Fixture(status, lineCount: 1);
 
-    var replacementId = fixture.AddReplacementStaff();
+        var line = fixture.Lines[0];
+        var crab = fixture.Crabs[0];
 
-    var replacementMembership =
-        await fixture.UnitOfWork.Object.FarmStaffAssignments
-            .FirstOrDefaultAsync(
-                membership =>
-                    membership.StaffUserId == replacementId,
-                CancellationToken.None);
+        line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestWeightGram = 350;
+        line.HarvestGrade = "M";
+        line.HarvestIsSoftshell = true;
+        line.HarvestCarapaceLengthMm = 72;
+        line.HarvestCarapaceWidthMm = 85;
+        line.PendingHarvestedAt = DateTime.UtcNow;
+        line.CheckedAt = DateTime.UtcNow;
+        line.CheckedByUserId = fixture.StaffAccount.Id;
+        line.HarvestPhotoUrlsJson =
+            "[\"https://example.test/existing-evidence.jpg\"]";
 
-    Assert.NotNull(replacementMembership);
+        var originalArea = fixture.Assignment.FarmingAreaId;
+        var originalActor = fixture.Assignment.AssignedByUserId;
+        var originalStaff = fixture.Assignment.AssignedToUserId;
+        var originalCompletedAt = fixture.Assignment.CompletedAt;
+        var originalAudit = fixture.Assignment.WorkflowAuditJson;
+        var originalLineStatus = line.Status;
+        var originalHarvestedAt = line.PendingHarvestedAt;
+        var originalCheckedAt = line.CheckedAt;
+        var originalPhotos = line.HarvestPhotoUrlsJson;
+        var originalBoxId = crab.BoxId;
 
-    var originalAssignee =
-        fixture.Assignment.AssignedToUserId;
+        fixture.SimulateStaffReassignment();
 
-    var originalStatus = fixture.Assignment.Status;
-    var originalAudit = fixture.Assignment.WorkflowAuditJson;
+        var exception = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.CompleteAssignmentAsync(
+                fixture.Assignment.Id,
+                new CompleteHarvestAssignmentRequest()));
 
-    replacementMembership!.Reassign(
-        changeArea
-            ? fixture.DestinationAreaId
-            : replacementMembership.FarmingAreaId,
+        Assert.Equal(403, exception.StatusCode);
 
-        changeManager
-            ? fixture.DestinationManagerId
-            : replacementMembership.ManagerUserId,
+        Assert.Equal(status, fixture.Assignment.Status);
+        Assert.Equal(originalArea, fixture.Assignment.FarmingAreaId);
+        Assert.Equal(originalActor, fixture.Assignment.AssignedByUserId);
+        Assert.Equal(originalStaff, fixture.Assignment.AssignedToUserId);
+        Assert.Equal(originalCompletedAt, fixture.Assignment.CompletedAt);
+        Assert.Equal(originalAudit, fixture.Assignment.WorkflowAuditJson);
 
-        replacementMembership.AssignedByUserId,
-        DateTime.UtcNow);
+        Assert.Equal(originalLineStatus, line.Status);
+        Assert.Equal(HarvestAssignmentOutcome.Harvested, line.Outcome);
+        Assert.Equal(350m, line.HarvestWeightGram);
+        Assert.Equal("M", line.HarvestGrade);
+        Assert.Equal(originalHarvestedAt, line.PendingHarvestedAt);
+        Assert.Equal(originalCheckedAt, line.CheckedAt);
+        Assert.Equal(originalPhotos, line.HarvestPhotoUrlsJson);
 
-    fixture.UseManager();
+        Assert.Equal(CrabStatus.Alive, crab.Status);
+        Assert.Equal(originalBoxId, crab.BoxId);
 
-    var exception = await Assert.ThrowsAsync<AppException>(
-        () => fixture.Service.ReassignAssignmentAsync(
+        Assert.Empty(fixture.Vouchers);
+        Assert.Empty(fixture.FrozenCrabItems);
+        Assert.Empty(fixture.MoltingRecords);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        fixture.VoucherRepository.Verify(
+            x => x.AddAsync(
+                It.IsAny<HarvestVoucher>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+
+    [Fact]
+    public async Task StaffReassignment_ManagerOnlyPreservesTaskVisibility()
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.Assigned,
+            lineCount: 1);
+
+        var historicalManagerId =
+            fixture.Assignment.AssignedByUserId;
+
+        fixture.SimulateStaffReassignment(
+            changeArea: false,
+            changeManager: true);
+
+        var result = await fixture.Service.GetAssignmentsAsync();
+
+        Assert.Contains(
+            result.Data!,
+            task => task.Id == fixture.Assignment.Id);
+
+        Assert.Equal(
+            fixture.DestinationManagerId,
+            fixture.StaffMembership.ManagerUserId);
+
+        Assert.Equal(
+            historicalManagerId,
+            fixture.Assignment.AssignedByUserId);
+
+        Assert.Equal(
+            fixture.Assignment.FarmingAreaId,
+            fixture.StaffMembership.FarmingAreaId);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+
+    [Fact]
+    public async Task StaffReassignment_ManagerOnlyPreservesTaskExecution()
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.Assigned,
+            lineCount: 1);
+
+        var historicalManagerId =
+            fixture.Assignment.AssignedByUserId;
+
+        fixture.SimulateStaffReassignment(
+            changeArea: false,
+            changeManager: true);
+
+        await fixture.Service.AcceptAssignmentAsync(
+            fixture.Assignment.Id);
+
+        Assert.Equal(
+            HarvestAssignmentStatus.InProgress,
+            fixture.Assignment.Status);
+
+        Assert.NotNull(fixture.Assignment.StartedAt);
+
+        Assert.Equal(
+            historicalManagerId,
+            fixture.Assignment.AssignedByUserId);
+
+        Assert.Equal(
+            fixture.StaffAccount.Id,
+            fixture.Assignment.AssignedToUserId);
+
+        Assert.Equal(
+            fixture.DestinationManagerId,
+            fixture.StaffMembership.ManagerUserId);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StaffReassignment_FormerManagerCannotSelectMovedStaff(
+        bool changeArea,
+        bool changeManager)
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.Assigned,
+            lineCount: 1);
+
+        var oldAreaId = fixture.Assignment.FarmingAreaId;
+
+        fixture.UseManager();
+
+        var before = await fixture.Service.GetStaffForAreaAsync(
+            oldAreaId);
+
+        Assert.Contains(
+            before.Data!,
+            staff => staff.Id == fixture.StaffAccount.Id);
+
+        fixture.SimulateStaffReassignment(
+            changeArea,
+            changeManager);
+
+        var after = await fixture.Service.GetStaffForAreaAsync(
+            oldAreaId);
+
+        Assert.DoesNotContain(
+            after.Data!,
+            staff => staff.Id == fixture.StaffAccount.Id);
+
+        Assert.Contains(
+            after.Data!,
+            staff => staff.Id == fixture.AddReplacementStaff());
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StaffReassignment_FormerManagerCannotCreateTaskForMovedStaff(
+        bool changeArea,
+        bool changeManager)
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.Assigned,
+            lineCount: 1);
+
+        fixture.SimulateStaffReassignment(
+            changeArea,
+            changeManager);
+
+        fixture.UseManager();
+
+        var request = new CreateHarvestAssignmentRequest(
+            fixture.Assignment.FarmingAreaId,
+            fixture.StaffAccount.Id,
+            [fixture.Crabs[0].Id]);
+
+        var exception = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.CreateAssignmentAsync(
+                request));
+
+        Assert.Equal(403, exception.StatusCode);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        Mock.Get(fixture.UnitOfWork.Object.HarvestAssignments)
+            .Verify(
+                x => x.AddAsync(
+                    It.IsAny<HarvestAssignment>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
+    }
+
+
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task StaffReassignment_ManagerCannotReassignTaskToOutOfScopeStaff(
+        bool changeArea,
+        bool changeManager)
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.InProgress,
+            lineCount: 1);
+
+        var replacementId = fixture.AddReplacementStaff();
+
+        var replacementMembership =
+            await fixture.UnitOfWork.Object.FarmStaffAssignments
+                .FirstOrDefaultAsync(
+                    membership =>
+                        membership.StaffUserId == replacementId,
+                    CancellationToken.None);
+
+        Assert.NotNull(replacementMembership);
+
+        var originalAssignee =
+            fixture.Assignment.AssignedToUserId;
+
+        var originalStatus = fixture.Assignment.Status;
+        var originalAudit = fixture.Assignment.WorkflowAuditJson;
+
+        replacementMembership!.Reassign(
+            changeArea
+                ? fixture.DestinationAreaId
+                : replacementMembership.FarmingAreaId,
+
+            changeManager
+                ? fixture.DestinationManagerId
+                : replacementMembership.ManagerUserId,
+
+            replacementMembership.AssignedByUserId,
+            DateTime.UtcNow);
+
+        fixture.UseManager();
+
+        var exception = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.ReassignAssignmentAsync(
+                fixture.Assignment.Id,
+                new ReassignHarvestAssignmentRequest(
+                    replacementId,
+                    "Change shift")));
+
+        Assert.Equal(403, exception.StatusCode);
+
+        Assert.Equal(
+            originalAssignee,
+            fixture.Assignment.AssignedToUserId);
+
+        Assert.Equal(
+            originalStatus,
+            fixture.Assignment.Status);
+
+        Assert.Equal(
+            originalAudit,
+            fixture.Assignment.WorkflowAuditJson);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+
+
+    [Fact]
+    public async Task StaffReassignment_ManagerCanSeparatelyReassignUnworkedTask()
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.InProgress,
+            lineCount: 1);
+
+        var oldStaffId = fixture.StaffAccount.Id;
+        var oldAreaId = fixture.Assignment.FarmingAreaId;
+        var replacementId = fixture.AddReplacementStaff();
+
+        fixture.SimulateStaffReassignment();
+
+        Assert.Equal(
+            oldStaffId,
+            fixture.Assignment.AssignedToUserId);
+
+        Assert.Equal(
+            HarvestAssignmentStatus.InProgress,
+            fixture.Assignment.Status);
+
+        fixture.UseManager();
+
+        await fixture.Service.ReassignAssignmentAsync(
             fixture.Assignment.Id,
             new ReassignHarvestAssignmentRequest(
                 replacementId,
-                "Change shift")));
+                "Staff moved to another farming area."));
 
-    Assert.Equal(403, exception.StatusCode);
-
-    Assert.Equal(
-        originalAssignee,
-        fixture.Assignment.AssignedToUserId);
-
-    Assert.Equal(
-        originalStatus,
-        fixture.Assignment.Status);
-
-    Assert.Equal(
-        originalAudit,
-        fixture.Assignment.WorkflowAuditJson);
-
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
-
-
-
-[Fact]
-public async Task StaffReassignment_ManagerCanSeparatelyReassignUnworkedTask()
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.InProgress,
-        lineCount: 1);
-
-    var oldStaffId = fixture.StaffAccount.Id;
-    var oldAreaId = fixture.Assignment.FarmingAreaId;
-    var replacementId = fixture.AddReplacementStaff();
-
-    fixture.SimulateStaffReassignment();
-
-    Assert.Equal(
-        oldStaffId,
-        fixture.Assignment.AssignedToUserId);
-
-    Assert.Equal(
-        HarvestAssignmentStatus.InProgress,
-        fixture.Assignment.Status);
-
-    fixture.UseManager();
-
-    await fixture.Service.ReassignAssignmentAsync(
-        fixture.Assignment.Id,
-        new ReassignHarvestAssignmentRequest(
-            replacementId,
-            "Staff moved to another farming area."));
-
-    Assert.Equal(
-        replacementId,
-        fixture.Assignment.AssignedToUserId);
-
-    Assert.Equal(
-        oldAreaId,
-        fixture.Assignment.FarmingAreaId);
-
-    Assert.Equal(
-        HarvestAssignmentStatus.Assigned,
-        fixture.Assignment.Status);
-
-    Assert.Null(fixture.Assignment.StartedAt);
-
-    Assert.All(fixture.Lines, line =>
         Assert.Equal(
-            HarvestAssignmentLineStatus.Assigned,
-            line.Status));
+            replacementId,
+            fixture.Assignment.AssignedToUserId);
 
-    Assert.Equal(
-        fixture.DestinationAreaId,
-        fixture.StaffMembership.FarmingAreaId);
+        Assert.Equal(
+            oldAreaId,
+            fixture.Assignment.FarmingAreaId);
 
-    Assert.Equal(
-        oldStaffId,
-        fixture.StaffMembership.StaffUserId);
+        Assert.Equal(
+            HarvestAssignmentStatus.Assigned,
+            fixture.Assignment.Status);
 
-    Assert.Empty(fixture.Vouchers);
+        Assert.Null(fixture.Assignment.StartedAt);
 
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Once);
-}
+        Assert.All(fixture.Lines, line =>
+            Assert.Equal(
+                HarvestAssignmentLineStatus.Assigned,
+                line.Status));
+
+        Assert.Equal(
+            fixture.DestinationAreaId,
+            fixture.StaffMembership.FarmingAreaId);
+
+        Assert.Equal(
+            oldStaffId,
+            fixture.StaffMembership.StaffUserId);
+
+        Assert.Empty(fixture.Vouchers);
+
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
 
 
 
-[Fact]
-public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome()
-{
-    var fixture = new Fixture(
-        HarvestAssignmentStatus.InProgress,
-        lineCount: 1);
+    [Fact]
+    public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome()
+    {
+        var fixture = new Fixture(
+            HarvestAssignmentStatus.InProgress,
+            lineCount: 1);
 
-    var line = fixture.Lines[0];
+        var line = fixture.Lines[0];
 
-    line.Outcome = HarvestAssignmentOutcome.Harvested;
-    line.HarvestWeightGram = 350;
-    line.HarvestPhotoUrlsJson =
-        "[\"https://example.test/existing-evidence.jpg\"]";
+        line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestWeightGram = 350;
+        line.HarvestPhotoUrlsJson =
+            "[\"https://example.test/existing-evidence.jpg\"]";
 
-    var originalAssignee =
-        fixture.Assignment.AssignedToUserId;
+        var originalAssignee =
+            fixture.Assignment.AssignedToUserId;
 
-    var originalAudit = fixture.Assignment.WorkflowAuditJson;
-    var originalPhotos = line.HarvestPhotoUrlsJson;
-    var originalStatus = fixture.Assignment.Status;
+        var originalAudit = fixture.Assignment.WorkflowAuditJson;
+        var originalPhotos = line.HarvestPhotoUrlsJson;
+        var originalStatus = fixture.Assignment.Status;
 
-    fixture.SimulateStaffReassignment();
+        fixture.SimulateStaffReassignment();
 
-    fixture.UseManager();
+        fixture.UseManager();
 
-    var request = new ReassignHarvestAssignmentRequest(
-        fixture.AddReplacementStaff(),
-        "Staff moved to another farming area.");
+        var request = new ReassignHarvestAssignmentRequest(
+            fixture.AddReplacementStaff(),
+            "Staff moved to another farming area.");
 
-    await Assert.ThrowsAsync<AppException>(
-        () => fixture.Service.ReassignAssignmentAsync(
-            fixture.Assignment.Id,
-            request));
+        await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.ReassignAssignmentAsync(
+                fixture.Assignment.Id,
+                request));
 
-    Assert.Equal(
-        originalAssignee,
-        fixture.Assignment.AssignedToUserId);
+        Assert.Equal(
+            originalAssignee,
+            fixture.Assignment.AssignedToUserId);
 
-    Assert.Equal(originalStatus, fixture.Assignment.Status);
-    Assert.Equal(originalAudit, fixture.Assignment.WorkflowAuditJson);
+        Assert.Equal(originalStatus, fixture.Assignment.Status);
+        Assert.Equal(originalAudit, fixture.Assignment.WorkflowAuditJson);
 
-    Assert.Equal(
-        HarvestAssignmentOutcome.Harvested,
-        line.Outcome);
+        Assert.Equal(
+            HarvestAssignmentOutcome.Harvested,
+            line.Outcome);
 
-    Assert.Equal(350m, line.HarvestWeightGram);
-    Assert.Equal(originalPhotos, line.HarvestPhotoUrlsJson);
+        Assert.Equal(350m, line.HarvestWeightGram);
+        Assert.Equal(originalPhotos, line.HarvestPhotoUrlsJson);
 
-    Assert.Empty(fixture.Vouchers);
+        Assert.Empty(fixture.Vouchers);
 
-    fixture.UnitOfWork.Verify(
-        x => x.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
+        fixture.UnitOfWork.Verify(
+            x => x.SaveChangesAsync(
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
 
 
     private sealed class Fixture
@@ -1474,7 +1487,8 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
         public Guid OriginalManagerId => _managerId;
 
         public Mock<IRepository<FarmStaffAssignment>>
-            StaffMembershipRepository { get; }
+            StaffMembershipRepository
+        { get; }
 
         public Mock<IUnitOfWork> UnitOfWork { get; } = new();
         public Mock<IRepository<HarvestVoucher>> VoucherRepository { get; }
@@ -1487,6 +1501,8 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
         public List<HarvestVoucher> Vouchers { get; }
         public List<MoltingRecord> MoltingRecords { get; }
         public List<CrabMortalityRecord> MortalityRecords { get; }
+
+        public Mock<INotificationService> Notifications { get; } = new();
 
 
         /// <summary>
@@ -1639,31 +1655,31 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
             var boxStatusHistories = new List<BoxStatusHistory>();
 
 
-        var administrator =
-            CreateAdministrator(_administratorId);
+            var administrator =
+                CreateAdministrator(_administratorId);
 
-        var originalManager =
-            CreateManager(_managerId, _administratorId);
+            var originalManager =
+                CreateManager(_managerId, _administratorId);
 
-        originalManager.FullName = "Test Manager";
+            originalManager.FullName = "Test Manager";
 
-        var destinationManager =
-            CreateManager(
-                DestinationManagerId,
-                _administratorId);
+            var destinationManager =
+                CreateManager(
+                    DestinationManagerId,
+                    _administratorId);
 
-        destinationManager.FullName = "Destination Manager";
+            destinationManager.FullName = "Destination Manager";
 
-        var replacementStaff = new AppUser
-        {
-            Id = _replacementId,
-            Role = UserRole.FarmStaff,
-            IsActive = true,
-            FullName = "Replacement",
-            OwningFarmAdministratorId = _administratorId
-        };
+            var replacementStaff = new AppUser
+            {
+                Id = _replacementId,
+                Role = UserRole.FarmStaff,
+                IsActive = true,
+                FullName = "Replacement",
+                OwningFarmAdministratorId = _administratorId
+            };
 
-        var authorizationUsers = new List<AppUser>
+            var authorizationUsers = new List<AppUser>
         {
             staff,
             administrator,
@@ -1672,12 +1688,12 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
             replacementStaff
         };
 
-        UnitOfWork.Setup(x => x.Users)
-            .Returns(CreateRepository(authorizationUsers).Object);
+            UnitOfWork.Setup(x => x.Users)
+                .Returns(CreateRepository(authorizationUsers).Object);
 
-        var managerAssignments =
-            new List<FarmManagerAssignment>
-            {
+            var managerAssignments =
+                new List<FarmManagerAssignment>
+                {
                 CreateManagerAssignment(
                     _managerId,
                     areaId,
@@ -1697,10 +1713,10 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
                     DestinationManagerId,
                     DestinationAreaId,
                     _administratorId)
-            };
+                };
 
-        UnitOfWork.Setup(x => x.FarmManagerAssignments)
-            .Returns(CreateRepository(managerAssignments).Object);
+            UnitOfWork.Setup(x => x.FarmManagerAssignments)
+                .Returns(CreateRepository(managerAssignments).Object);
 
 
             StaffMembership = new FarmStaffAssignment
@@ -1744,27 +1760,27 @@ public async Task StaffReassignment_SeparateTaskHandlingPreservesRecordedOutcome
             UnitOfWork.Setup(x => x.FarmingRows)
                 .Returns(CreateRepository(rows).Object);
 
-var originalArea =
-    CreateOwnedArea(areaId, administrator);
+            var originalArea =
+                CreateOwnedArea(areaId, administrator);
 
-originalArea.Code = "AREA-1";
-originalArea.Name = "Area 1";
+            originalArea.Code = "AREA-1";
+            originalArea.Name = "Area 1";
 
-var destinationArea =
-    CreateOwnedArea(
-        DestinationAreaId,
-        administrator);
+            var destinationArea =
+                CreateOwnedArea(
+                    DestinationAreaId,
+                    administrator);
 
-destinationArea.Code = "AREA-2";
-destinationArea.Name = "Area 2";
+            destinationArea.Code = "AREA-2";
+            destinationArea.Name = "Area 2";
 
-UnitOfWork.Setup(x => x.FarmingAreas)
-    .Returns(CreateRepository(
-        new List<FarmingArea>
-        {
+            UnitOfWork.Setup(x => x.FarmingAreas)
+                .Returns(CreateRepository(
+                    new List<FarmingArea>
+                    {
             originalArea,
             destinationArea
-        }).Object);
+                    }).Object);
 
 
             UnitOfWork.Setup(x => x.CrabHarvestHistories)
@@ -1790,9 +1806,10 @@ UnitOfWork.Setup(x => x.FarmingAreas)
                 .ReturnsAsync(1);
 
             Service = new HarvestAssignmentService(
-                UnitOfWork.Object,
-                _currentUser.Object,
-                new HarvestRecorder(UnitOfWork.Object, _currentUser.Object));
+    UnitOfWork.Object,
+    _currentUser.Object,
+    new HarvestRecorder(UnitOfWork.Object, _currentUser.Object),
+    Notifications.Object);
         }
     }
 
