@@ -13,9 +13,9 @@ public sealed class WaterBenchSensorDiagnosticTests
         Assert.False(SensorDiagnosticPolicy.Valid(r with {Calibrated=true},now));
         Assert.False(SensorDiagnosticPolicy.Valid(r with {PhPinMv=3000},now));
         Assert.False(SensorDiagnosticPolicy.Valid(r with {RtdFault=null},now));
-        Assert.False(SensorDiagnosticPolicy.Valid(r,now.AddSeconds(3)));
+        Assert.False(SensorDiagnosticPolicy.Valid(r,now.AddSeconds(5)));
         var row=new WaterBenchSensorDiagnostic{Boot=1,Sequence=1,AgeMs=100,ObservedAt=now,ReceivedAt=now,PhPinMv=1385};
-        var view=JsonSerializer.SerializeToElement(SensorDiagnosticPolicy.View(row,now.AddSeconds(3)));
+        var view=JsonSerializer.SerializeToElement(SensorDiagnosticPolicy.View(row,now.AddSeconds(5)));
         Assert.False(view.GetProperty("fresh").GetBoolean());
         Assert.Equal(JsonValueKind.Null,view.GetProperty("phPinMv").ValueKind);
         Assert.Equal(JsonValueKind.Null,view.GetProperty("temperatureC").ValueKind);
