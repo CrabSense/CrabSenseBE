@@ -7,6 +7,33 @@ internal static class WaterBenchModel
 {
     internal static void Configure(ModelBuilder model)
     {
+        model.Entity<WaterBenchOperatorCommand>(b =>
+        {
+            b.ToTable("WaterBenchOperatorCommands", t =>
+            {
+                t.HasCheckConstraint("CK_WaterBenchOperatorCommand_Status", "\"Status\" IN ('pending','dispatched','awaiting_ack','acknowledged','accepted','rejected','unknown_no_replay','expired')");
+                t.HasCheckConstraint("CK_WaterBenchOperatorCommand_Request", "\"RequestId\" <> '00000000-0000-0000-0000-000000000000' AND \"RequestHash\" ~ '^[0-9a-f]{64}$' AND octet_length(\"RequestJson\") BETWEEN 2 AND 4096 AND jsonb_typeof(\"RequestJson\"::jsonb) = 'object'");
+            });
+            b.HasOne<WaterBenchStation>().WithMany().HasForeignKey(x => x.StationId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<AppUser>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(x => new { x.StationId, x.RequestId }).IsUnique();
+            b.HasIndex(x => new { x.StationId, x.CreatedAt });
+            b.Property(x => x.RequestHash).HasMaxLength(64);
+            b.Property(x => x.Action).HasMaxLength(32);
+            b.Property(x => x.Status).HasMaxLength(32);
+            b.Property(x => x.ResultMessage).HasMaxLength(500);
+            b.Property(x => x.RequestJson).HasColumnType("text");
+        });
+        model.Entity<WaterBenchControlSnapshot>(b =>
+        {
+            b.ToTable("WaterBenchControlSnapshots", t =>
+                t.HasCheckConstraint("CK_WaterBenchControlSnapshot_Json", "\"ConfigurationVersion\" >= 0 AND octet_length(\"StatusJson\") BETWEEN 2 AND 65536 AND octet_length(\"ScheduleJson\") BETWEEN 2 AND 16384 AND jsonb_typeof(\"StatusJson\"::jsonb) = 'object' AND jsonb_typeof(\"ScheduleJson\"::jsonb) = 'object'"));
+            b.HasKey(x => x.StationId);
+            b.HasOne<WaterBenchStation>().WithMany().HasForeignKey(x => x.StationId).OnDelete(DeleteBehavior.Restrict);
+            b.Property(x => x.BootId).HasMaxLength(16);
+            b.Property(x => x.StatusJson).HasColumnType("text");
+            b.Property(x => x.ScheduleJson).HasColumnType("text");
+        });
         model.Entity<WaterBenchSensorDiagnostic>(b =>
         {
             b.ToTable("WaterBenchSensorDiagnostics",t=>t.HasCheckConstraint("CK_WaterBenchSensorDiagnostic_Raw","\"Boot\" BETWEEN 1 AND 4294967295 AND \"Sequence\" BETWEEN 1 AND 4294967295 AND \"AgeMs\" BETWEEN 0 AND 2999 AND (\"PhPinMv\" IS NULL OR \"PhPinMv\" BETWEEN 0 AND 2999) AND (\"TdsPinMv\" IS NULL OR \"TdsPinMv\" BETWEEN 0 AND 2999) AND ((\"RtdRaw\" IS NULL AND \"RtdFault\" IS NULL) OR (\"RtdRaw\" IS NOT NULL AND \"RtdFault\" IS NOT NULL AND \"RtdRaw\" BETWEEN 0 AND 32767 AND \"RtdFault\" BETWEEN 0 AND 255))"));
