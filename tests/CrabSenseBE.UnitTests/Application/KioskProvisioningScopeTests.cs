@@ -226,6 +226,52 @@ public sealed class KioskProvisioningScopeTests
         }
     }
 
+    [Theory]
+    [InlineData(true,false)]
+    [InlineData(false,true)]
+    [InlineData(true,true)]
+    [InlineData(false,false)]
+    public async Task WaterBenchHeartbeat_RefreshesOnlyReportedEligiblePeer(bool masterOnline,bool slaveOnline)
+    {
+        const string key="kiosk-test-key";
+        var kiosk=new FarmKiosk{Id=Guid.NewGuid(),FarmingAreaId=Guid.NewGuid(),Code="KIOSK-TEST"};
+        var old=DateTime.UtcNow.AddMinutes(-5);
+        Device Peer(string code,Guid owner,string state="Approved") => new()
+        {
+            DeviceCode=code,KioskId=owner,FarmingAreaId=kiosk.FarmingAreaId,
+            EdgeState=state,FirmwareVersion="waterbench-wifi-onboarding",
+            Status=DeviceStatus.Online,LastSeenAt=old
+        };
+        var master=Peer("waterbench-master-111111111111",kiosk.Id);
+        var slave=Peer("waterbench-slave-222222222222",kiosk.Id);
+        var foreign=Peer(master.DeviceCode,Guid.NewGuid());
+        var rejected=Peer(slave.DeviceCode,kiosk.Id,"Rejected");
+        var all=new[]{master,slave,foreign,rejected};
+        var credentials=new Mock<IRepository<KioskCredential>>();
+        credentials.Setup(r=>r.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<KioskCredential,bool>>>(),It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new KioskCredential{KioskId=kiosk.Id,SecretHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))});
+        var kiosks=new Mock<IRepository<FarmKiosk>>();
+        kiosks.Setup(r=>r.GetByIdAsync(kiosk.Id,It.IsAny<CancellationToken>())).ReturnsAsync(kiosk);
+        var areas=new Mock<IRepository<FarmingArea>>();
+        areas.Setup(r=>r.GetByIdAsync(kiosk.FarmingAreaId,It.IsAny<CancellationToken>())).ReturnsAsync(new FarmingArea{Id=kiosk.FarmingAreaId,Code="AREA-A",Name="A"});
+        var devices=new Mock<IRepository<Device>>();
+        devices.Setup(r=>r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Device,bool>>>(),It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Device,bool>> predicate,CancellationToken _)=>all.Where(predicate.Compile()).ToArray());
+        var uow=new Mock<IUnitOfWork>();
+        uow.Setup(x=>x.KioskCredentials).Returns(credentials.Object);
+        uow.Setup(x=>x.FarmKiosks).Returns(kiosks.Object);
+        uow.Setup(x=>x.FarmingAreas).Returns(areas.Object);
+        uow.Setup(x=>x.Devices).Returns(devices.Object);
+        var service=new KioskProvisioningService(uow.Object,Mock.Of<ICurrentUserService>());
+        await service.TouchAsync(key,null,waterBench:new("111111111111","222222222222",masterOnline,slaveOnline));
+        Assert.Equal(masterOnline?DeviceStatus.Online:DeviceStatus.Offline,master.Status);
+        Assert.Equal(slaveOnline?DeviceStatus.Online:DeviceStatus.Offline,slave.Status);
+        Assert.Equal(masterOnline,master.LastSeenAt>old);
+        Assert.Equal(slaveOnline,slave.LastSeenAt>old);
+        Assert.Equal(old,foreign.LastSeenAt);
+        Assert.Equal(old,rejected.LastSeenAt);
+    }
+
     private static (
         Mock<IUnitOfWork> Uow,
         Mock<ICurrentUserService> Current) Fixture(
