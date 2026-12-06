@@ -166,18 +166,25 @@ public class NotificationsController : ControllerBase
 
     /// <summary>[READ] Notifications by user</summary>
     [HttpGet("user/{userId:guid}")]
-    public async Task<IActionResult> GetByUser(Guid userId, [FromQuery] bool unreadOnly = false, CancellationToken ct = default)
+    public async Task<IActionResult> GetByUser(
+        Guid userId,
+        [FromQuery] bool unreadOnly = false,
+        [FromQuery] bool includeMolting = false,
+        CancellationToken ct = default)
     {
         // Only self (or a system administrator) may read a user's notifications.
         if (userId != _currentUser.UserId && !User.IsInRole(AppRoles.SystemAdministrator))
             return Forbid();
-        return Ok(await _service.GetByUserAsync(userId, unreadOnly, ct));
+        return Ok(await _service.GetByUserAsync(userId, unreadOnly, ct, includeMolting));
     }
 
     /// <summary>[READ] Notifications of the current user (Notification Center)</summary>
     [HttpGet("me")]
-    public async Task<IActionResult> GetMine([FromQuery] bool unreadOnly = false, CancellationToken ct = default)
-        => Ok(await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct));
+    public async Task<IActionResult> GetMine(
+        [FromQuery] bool unreadOnly = false,
+        [FromQuery] bool includeMolting = false,
+        CancellationToken ct = default)
+        => Ok(await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting));
 
     /// <summary>[READ] Unread notification count of the current user</summary>
     [HttpGet("unread/count")]
@@ -186,15 +193,17 @@ public class NotificationsController : ControllerBase
 
     /// <summary>[UPDATE] Mark every notification of the current user as read</summary>
     [HttpPatch("read-all")]
-    public async Task<IActionResult> MarkAllRead(CancellationToken ct)
-        => Ok(await _service.MarkAllReadAsync(_currentUser.UserId, ct));
+    public async Task<IActionResult> MarkAllRead(
+        [FromQuery] bool includeMolting = false, CancellationToken ct = default)
+        => Ok(await _service.MarkAllReadAsync(_currentUser.UserId, ct, includeMolting));
 
     /// <summary>[UPDATE] Mark notification as read (chỉ notification của chính mình hoặc SystemAdmin)</summary>
     [HttpPatch("{id:guid}/read")]
-    public async Task<IActionResult> MarkRead(Guid id, CancellationToken ct)
+    public async Task<IActionResult> MarkRead(
+        Guid id, [FromQuery] bool includeMolting = false, CancellationToken ct = default)
         => Ok(await _service.MarkReadAsync(
             id, _currentUser.UserId,
-            User.IsInRole(AppRoles.SystemAdministrator), ct));
+            User.IsInRole(AppRoles.SystemAdministrator), ct, includeMolting));
 
     /// <summary>[READ] Notification channels (Telegram/Zalo/...) — admin only (ConfigJson chứa token)</summary>
     [HttpGet("channels")]

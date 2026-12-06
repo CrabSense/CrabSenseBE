@@ -6,11 +6,13 @@ namespace CrabSenseBE.Application.Interfaces;
 /// <summary>Thông báo in-app / telegram / zalo (dispatch stub có log delivery).</summary>
 public interface INotificationService
 {
-    Task<ApiResponse<IEnumerable<NotificationDto>>> GetByUserAsync(Guid userId, bool unreadOnly = false, CancellationToken ct = default);
+    Task<ApiResponse<IEnumerable<NotificationDto>>> GetByUserAsync(
+        Guid userId, bool unreadOnly = false, CancellationToken ct = default, bool includeMolting = false);
     Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(Guid userId, CancellationToken ct = default);
     Task<ApiResponse> MarkReadAsync(
-        Guid id, Guid userId, bool isSystemAdmin = false, CancellationToken ct = default);
-    Task<ApiResponse> MarkAllReadAsync(Guid userId, CancellationToken ct = default);
+        Guid id, Guid userId, bool isSystemAdmin = false, CancellationToken ct = default, bool includeMolting = false);
+    Task<ApiResponse> MarkAllReadAsync(
+        Guid userId, CancellationToken ct = default, bool includeMolting = false);
 
     Task<ApiResponse<IEnumerable<NotificationChannelDto>>> GetChannelsAsync(CancellationToken ct = default);
     Task<ApiResponse<NotificationChannelDto>> GetChannelAsync(Guid id, CancellationToken ct = default);

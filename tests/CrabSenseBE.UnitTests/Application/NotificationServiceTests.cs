@@ -108,6 +108,8 @@ public class NotificationServiceTests
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false },
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = true },
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false },
+            new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false, TypeCode = NotificationTypeCodes.CrabMolting },
+            new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false, TypeCode = NotificationTypeCodes.System, Body = "AI nhận diện cua lột tại hộp B-1" },
         };
         var repo = new Mock<IRepository<Notification>>();
         repo.Setup(r => r.CountAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(), It.IsAny<CancellationToken>()))
@@ -127,7 +129,7 @@ public class NotificationServiceTests
     }
 
     [Fact]
-    public async Task GetByUser_HidesExistingMoltingNotificationsFromStaff()
+    public async Task GetByUser_DefaultHidesMoltingNotificationsFromManager()
     {
         var userId = Guid.NewGuid();
         var all = new List<Notification>
@@ -144,13 +146,106 @@ public class NotificationServiceTests
                 all.AsQueryable().Where(predicate).ToList());
         var users = new Mock<IRepository<AppUser>>();
         users.Setup(r => r.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser { Id = userId, Role = UserRole.FarmStaff, IsActive = true });
+            .ReturnsAsync(new AppUser { Id = userId, Role = UserRole.FarmManager, IsActive = true });
         _uow.Setup(u => u.Notifications).Returns(notifications.Object);
         _uow.Setup(u => u.Users).Returns(users.Object);
 
         var result = await Create().GetByUserAsync(userId);
 
         result.Data.Should().ContainSingle().Which.TypeCode.Should().Be(NotificationTypeCodes.AssignmentAssigned);
+    }
+
+    [Fact]
+    public async Task GetByUser_DesktopOptInIncludesMoltingNotifications()
+    {
+        var userId = Guid.NewGuid();
+        var all = new List<Notification>
+        {
+            new() { Id = Guid.NewGuid(), UserId = userId, TypeCode = NotificationTypeCodes.CrabMolting, Title = "AI molt" },
+            new() { Id = Guid.NewGuid(), UserId = userId, TypeCode = NotificationTypeCodes.AssignmentAssigned, Title = "Assignment" }
+        };
+        var notifications = new Mock<IRepository<Notification>>();
+        notifications.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Notification, bool>> predicate, CancellationToken _) =>
+                all.AsQueryable().Where(predicate).ToList());
+        var users = new Mock<IRepository<AppUser>>();
+        users.Setup(r => r.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppUser { Id = userId, Role = UserRole.FarmManager, IsActive = true });
+        _uow.Setup(u => u.Notifications).Returns(notifications.Object);
+        _uow.Setup(u => u.Users).Returns(users.Object);
+
+        var result = await Create().GetByUserAsync(userId, includeMolting: true);
+
+        result.Data.Should().HaveCount(2);
+        result.Data!.Select(notification => notification.TypeCode)
+            .Should().Contain(NotificationTypeCodes.CrabMolting);
+    }
+
+    [Fact]
+    public async Task GetByUser_DesktopIncludesAnnotatedMoltingEvidenceUrl()
+    {
+        var userId = Guid.NewGuid();
+        var alertId = Guid.NewGuid();
+        var boxId = Guid.NewGuid();
+        var detectionId = Guid.NewGuid();
+        var notification = new Notification
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            AlertId = alertId,
+            TypeCode = NotificationTypeCodes.CrabMolting
+        };
+        var notificationRepo = new Mock<IRepository<Notification>>();
+        notificationRepo.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { notification });
+        var userRepo = new Mock<IRepository<AppUser>>();
+        userRepo.Setup(r => r.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppUser { Id = userId, Role = UserRole.FarmManager, IsActive = true });
+        var alertRepo = new Mock<IRepository<Alert>>();
+        alertRepo.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<Alert, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new Alert
+                {
+                    Id = alertId,
+                    IncidentType = "crab_molting",
+                    SourceType = "Box",
+                    SourceId = boxId.ToString("D")
+                }
+            });
+        var detectionRepo = new Mock<IRepository<AiDetection>>();
+        detectionRepo.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<AiDetection, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new AiDetection
+                {
+                    Id = detectionId,
+                    BoxId = boxId,
+                    DetectionType = "molt",
+                    Status = "completed",
+                    ImagePath = "annotated.jpg",
+                    ResultJson = """{"annotatedImageUrl":"annotated.jpg"}""",
+                    DetectedAt = DateTime.UtcNow
+                }
+            });
+
+        _uow.Setup(u => u.Notifications).Returns(notificationRepo.Object);
+        _uow.Setup(u => u.Users).Returns(userRepo.Object);
+        _uow.Setup(u => u.Alerts).Returns(alertRepo.Object);
+        _uow.Setup(u => u.AiDetections).Returns(detectionRepo.Object);
+
+        var result = await Create().GetByUserAsync(userId, includeMolting: true);
+
+        result.Data.Should().ContainSingle().Which.EvidenceImageUrl
+            .Should().Be($"/ai/detections/{detectionId}/image");
     }
 
     [Fact]
@@ -162,6 +257,7 @@ public class NotificationServiceTests
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false },
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = true, ReadAt = DateTime.UtcNow },
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false },
+            new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false, TypeCode = NotificationTypeCodes.CrabMolting },
         };
         var repo = new Mock<IRepository<Notification>>();
         repo.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(), It.IsAny<CancellationToken>()))
@@ -175,7 +271,10 @@ public class NotificationServiceTests
         var result = await Create().MarkAllReadAsync(userId);
 
         result.Success.Should().BeTrue();
-        all.Should().OnlyContain(n => n.IsRead && n.ReadAt != null);
+        all.Where(notification => notification.TypeCode != NotificationTypeCodes.CrabMolting)
+            .Should().OnlyContain(notification => notification.IsRead && notification.ReadAt != null);
+        all.Single(notification => notification.TypeCode == NotificationTypeCodes.CrabMolting)
+            .IsRead.Should().BeFalse();
     }
 
     private sealed class Harness
@@ -302,13 +401,20 @@ public class NotificationServiceTests
             TypeCode = NotificationTypeCodes.CrabMolting,
             IsEnabled = true,
             RecipientRoles = "FarmManager,FarmStaff",
-            ChannelCodes = "in_app"
+            ChannelCodes = "in_app,push"
         }, manager, staff);
+        h.Channels.Add(new NotificationChannel
+        {
+            ChannelCode = "push",
+            DisplayName = "Push",
+            IsEnabled = true
+        });
 
         await service.NotifyAsync(NotificationTypeCodes.CrabMolting, "AI phát hiện cua lột");
 
         h.Created.Should().ContainSingle();
         h.Created[0].UserId.Should().Be(manager.Id);
+        h.Deliveries.Should().BeEmpty();
     }
 
     [Fact]

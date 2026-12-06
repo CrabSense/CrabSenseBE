@@ -46,38 +46,53 @@ public class NotificationService : INotificationService
     }
 
     public async Task<ApiResponse<IEnumerable<NotificationDto>>> GetByUserAsync(
-        Guid userId, bool unreadOnly = false, CancellationToken ct = default)
+        Guid userId,
+        bool unreadOnly = false,
+        CancellationToken ct = default,
+        bool includeMolting = false)
     {
         var list = await _uow.Notifications.FindAsync(
             n => n.UserId == userId && n.Channel != "delivery" && (!unreadOnly || !n.IsRead), ct);
-        if ((await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff)
+        if (!includeMolting || (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff)
             list = list.Where(notification => !IsMoltingNotification(notification)).ToList();
+        var ordered = list.OrderByDescending(n => n.CreatedAt).ToList();
+        var evidenceByAlert = includeMolting
+            ? await EvidenceImageUrlsByAlertAsync(ordered, ct)
+            : new Dictionary<Guid, string>();
         return ApiResponse<IEnumerable<NotificationDto>>.Ok(
-            list.OrderByDescending(n => n.CreatedAt).Select(Map));
+            ordered.Select(notification =>
+            {
+                evidenceByAlert.TryGetValue(notification.AlertId ?? Guid.Empty, out var imageUrl);
+                return Map(notification, imageUrl);
+            }));
     }
 
     public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(
         Guid userId, CancellationToken ct = default)
     {
-        var isFarmStaff = (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff;
         var count = await _uow.Notifications.CountAsync(
             n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead
-                && (!isFarmStaff
-                    || (n.TypeCode != NotificationTypeCodes.CrabMolting
-                        && !(n.TypeCode == NotificationTypeCodes.System
-                            && n.Body.Contains("AI nhận diện cua lột")))),
+                && n.TypeCode != NotificationTypeCodes.CrabMolting
+                && !(n.TypeCode == NotificationTypeCodes.System
+                    && n.Body.Contains("AI nhận diện cua lột")),
             ct);
         return ApiResponse<AlertUnreadCountDto>.Ok(new AlertUnreadCountDto(count, count));
     }
 
     public async Task<ApiResponse> MarkReadAsync(
-        Guid id, Guid userId, bool isSystemAdmin = false, CancellationToken ct = default)
+        Guid id,
+        Guid userId,
+        bool isSystemAdmin = false,
+        CancellationToken ct = default,
+        bool includeMolting = false)
     {
         var n = await _uow.Notifications.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("Notification");
 
         // Notification là dữ liệu riêng của từng user: chỉ chủ sở hữu (hoặc SystemAdmin) được ghi.
         if (n.UserId != userId && !isSystemAdmin)
+            throw AppException.NotFound("Notification");
+        if (!includeMolting && IsMoltingNotification(n))
             throw AppException.NotFound("Notification");
 
         n.IsRead = true;
@@ -87,10 +102,16 @@ public class NotificationService : INotificationService
         return ApiResponse.Ok("Marked as read.");
     }
 
-    public async Task<ApiResponse> MarkAllReadAsync(Guid userId, CancellationToken ct = default)
+    public async Task<ApiResponse> MarkAllReadAsync(
+        Guid userId, CancellationToken ct = default, bool includeMolting = false)
     {
         var unread = (await _uow.Notifications.FindAsync(
-            n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead, ct)).ToList();
+            n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead
+                && (includeMolting
+                    || (n.TypeCode != NotificationTypeCodes.CrabMolting
+                        && !(n.TypeCode == NotificationTypeCodes.System
+                            && n.Body.Contains("AI nhận diện cua lột")))),
+            ct)).ToList();
         if (unread.Count == 0) return ApiResponse.Ok("No unread notifications.");
 
         var now = DateTime.UtcNow;
@@ -484,8 +505,10 @@ public class NotificationService : INotificationService
         var channelCodes = SplitCsv(defaults?.ChannelCodes ?? _fallback.FallbackChannels);
         var channels = (await _uow.NotificationChannels.FindAsync(
             c => c.IsEnabled && channelCodes.Contains(c.ChannelCode), ct)).ToList();
-        var pushChannel = channels.FirstOrDefault(c => c.ChannelCode == "push");
-        var createInApp = critical || channelCodes.Contains("in_app", StringComparer.OrdinalIgnoreCase);
+        var desktopOnly = code == NotificationTypeCodes.CrabMolting;
+        var pushChannel = desktopOnly ? null : channels.FirstOrDefault(c => c.ChannelCode == "push");
+        var createInApp = desktopOnly || critical
+            || channelCodes.Contains("in_app", StringComparer.OrdinalIgnoreCase);
         var external = scoped ? Array.Empty<NotificationChannel>() : channels.Where(c => c.ChannelCode is "telegram" or "zalo_oa" or "email").ToArray();
 
         Notification? anchor = null;
@@ -930,8 +953,64 @@ public class NotificationService : INotificationService
     private static string EscapeMd(string s) =>
         s.Replace("_", "\\_").Replace("*", "\\*").Replace("[", "\\[").Replace("`", "\\`");
 
-    private static NotificationDto Map(Notification n) =>
-        new(n.Id, n.UserId, n.AlertId, n.Title, n.Body, n.Channel, n.IsRead, n.CreatedAt, n.TypeCode);
+    private async Task<Dictionary<Guid, string>> EvidenceImageUrlsByAlertAsync(
+        IReadOnlyCollection<Notification> notifications,
+        CancellationToken ct)
+    {
+        var alertIds = notifications
+            .Where(notification => IsMoltingNotification(notification) && notification.AlertId.HasValue)
+            .Select(notification => notification.AlertId!.Value)
+            .Distinct()
+            .ToList();
+        if (alertIds.Count == 0)
+            return new Dictionary<Guid, string>();
+
+        var alerts = await _uow.Alerts.FindAsync(
+            alert => alertIds.Contains(alert.Id)
+                && alert.IncidentType == "crab_molting"
+                && alert.SourceType == "Box",
+            ct);
+        var alertBoxes = new List<(Guid Id, Guid BoxId)>();
+        foreach (var alert in alerts)
+        {
+            if (Guid.TryParse(alert.SourceId, out var boxId))
+                alertBoxes.Add((alert.Id, boxId));
+        }
+        var boxIds = alertBoxes.Select(item => item.BoxId).Distinct().ToList();
+        if (boxIds.Count == 0)
+            return new Dictionary<Guid, string>();
+
+        var detections = await _uow.AiDetections.FindAsync(
+            detection => detection.BoxId.HasValue
+                && boxIds.Contains(detection.BoxId.Value)
+                && detection.Status == "completed"
+                && detection.DetectionType == "molt",
+            ct);
+        var imageByBox = detections
+            .Where(detection => !string.IsNullOrWhiteSpace(detection.ImagePath)
+                && detection.ResultJson?.Contains("annotatedImageUrl", StringComparison.Ordinal) == true)
+            .GroupBy(detection => detection.BoxId!.Value)
+            .ToDictionary(
+                group => group.Key,
+                group => $"/ai/detections/{group.OrderByDescending(detection => detection.DetectedAt).First().Id}/image");
+
+        return alertBoxes
+            .Where(item => imageByBox.ContainsKey(item.BoxId))
+            .ToDictionary(item => item.Id, item => imageByBox[item.BoxId]);
+    }
+
+    private static NotificationDto Map(Notification notification, string? evidenceImageUrl) =>
+        new(
+            notification.Id,
+            notification.UserId,
+            notification.AlertId,
+            notification.Title,
+            notification.Body,
+            notification.Channel,
+            notification.IsRead,
+            notification.CreatedAt,
+            notification.TypeCode,
+            evidenceImageUrl);
 
     private static NotificationChannelDto MapChannel(NotificationChannel c) =>
         new(c.Id, c.ChannelCode, c.DisplayName, c.IsEnabled, c.ConfigJson);

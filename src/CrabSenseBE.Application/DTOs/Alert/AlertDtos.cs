@@ -69,7 +69,8 @@ public record AlertUnreadCountDto(int Count, int UnreadCount);
 // --- Thông báo ---
 public record NotificationDto(
     Guid Id, Guid UserId, Guid? AlertId, string Title, string Body,
-    string Channel, bool IsRead, DateTime CreatedAt, string? TypeCode = null);
+    string Channel, bool IsRead, DateTime CreatedAt, string? TypeCode = null,
+    string? EvidenceImageUrl = null);
 
 // --- Quy tắc thông báo (admin) ---
 public record NotificationRuleDto(
