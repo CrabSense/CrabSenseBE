@@ -50,7 +50,8 @@ public record AlertDto(
     string? ResolutionNote = null,
     int OccurrenceCount = 1,
     DateTime? LastOccurredAt = null,
-    string? IncidentId = null);
+    string? IncidentId = null,
+    string? EvidenceImageUrl = null);
 
 public record AcknowledgeAlertRequest(Guid? UserId);
 

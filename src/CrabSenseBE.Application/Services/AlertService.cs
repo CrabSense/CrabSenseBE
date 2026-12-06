@@ -119,6 +119,7 @@ public class AlertService : IAlertService
 
         items = await FilterByFarmingAreaAsync(items, farmingAreaId, ct);
         items = await FilterToAssignedAreasAsync(items, ct);
+        items = await HideMoltingAlertsFromStaffAsync(items, ct);
         var dtos = await MapAlertsAsync(
             items.OrderByDescending(a => a.CreatedAt), ct);
         return ApiResponse<IEnumerable<AlertDto>>.Ok(dtos);
@@ -140,6 +141,7 @@ public class AlertService : IAlertService
             ct);
         items = await FilterByFarmingAreaAsync(items, farmingAreaId, ct);
         items = await FilterToAssignedAreasAsync(items, ct);
+        items = await HideMoltingAlertsFromStaffAsync(items, ct);
         var dtos = await MapAlertsAsync(
             items.OrderByDescending(a => a.CreatedAt), ct);
         return ApiResponse<IEnumerable<AlertDto>>.Ok(dtos);
@@ -150,6 +152,8 @@ public class AlertService : IAlertService
         var alert = await _uow.Alerts.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("Alert");
         await EnsureAlertAreaAsync(alert, ct);
+        if (!(await HideMoltingAlertsFromStaffAsync(new[] { alert }, ct)).Any())
+            throw AppException.NotFound("Alert");
         var dto = (await MapAlertsAsync(new[] { alert }, ct)).First();
         return ApiResponse<AlertDto>.Ok(dto);
     }
@@ -158,6 +162,7 @@ public class AlertService : IAlertService
     {
         var active = await _uow.Alerts.FindAsync(a => a.Status == AlertStatus.Active, ct);
         active = await FilterToAssignedAreasAsync(active, ct);
+        active = await HideMoltingAlertsFromStaffAsync(active, ct);
         var count = active.Count();
         return ApiResponse<AlertUnreadCountDto>.Ok(new AlertUnreadCountDto(count, count));
     }
@@ -355,6 +360,17 @@ public class AlertService : IAlertService
             existing.LastOccurredAt = DateTime.UtcNow;
             _uow.Alerts.Update(existing);
             await _uow.SaveChangesAsync(ct);
+            if (incidentType == "crab_molting" && typeCode == NotificationTypeCodes.CrabMolting)
+            {
+                await _notifications.NotifyAsync(
+                    typeCode,
+                    existing.Message,
+                    existing.Id,
+                    areaId,
+                    existing.Severity.ToString(),
+                    tokens,
+                    ct);
+            }
             return;
         }
 
@@ -642,6 +658,32 @@ public class AlertService : IAlertService
         var list = alerts.ToList();
         if (list.Count == 0) return new List<AlertDto>();
 
+        var moltingBoxIds = list
+            .Where(alert => alert.IncidentType == "crab_molting"
+                && string.Equals(alert.SourceType, "Box", StringComparison.OrdinalIgnoreCase)
+                && Guid.TryParse(alert.SourceId, out _))
+            .Select(alert => Guid.TryParse(alert.SourceId, out var boxId) ? boxId : Guid.Empty)
+            .Where(boxId => boxId != Guid.Empty)
+            .Distinct()
+            .ToList();
+        var evidenceByBox = new Dictionary<Guid, string>();
+        if (moltingBoxIds.Count > 0)
+        {
+            var detections = (await _uow.AiDetections.FindAsync(
+                    detection => detection.BoxId.HasValue
+                        && moltingBoxIds.Contains(detection.BoxId.Value)
+                        && detection.Status == "completed"
+                        && detection.DetectionType == "molt",
+                    ct))
+                .Where(detection => !string.IsNullOrWhiteSpace(detection.ImagePath)
+                    && detection.ResultJson?.Contains("annotatedImageUrl", StringComparison.Ordinal) == true)
+                .GroupBy(detection => detection.BoxId!.Value)
+                .ToDictionary(
+                    group => group.Key,
+                    group => $"/ai/detections/{group.OrderByDescending(detection => detection.DetectedAt).First().Id}/image");
+            evidenceByBox = detections;
+        }
+
         var sensorIds = list.Where(a => a.SensorId.HasValue).Select(a => a.SensorId!.Value).Distinct().ToList();
         var thresholdIds = list.Where(a => a.AlertThresholdId.HasValue)
             .Select(a => a.AlertThresholdId!.Value).Distinct().ToList();
@@ -719,6 +761,10 @@ public class AlertService : IAlertService
                 ?? (sensor is null ? "Hệ thống" : sensor.SensorCode);
             var kind = InferKind(a.Message, category, sensorType);
             var deviceCode = sensor?.SensorCode ?? ExtractDeviceCode(a.Message);
+            string? evidenceImageUrl = null;
+            if (a.IncidentType == "crab_molting"
+                && Guid.TryParse(a.SourceId, out var boxId))
+                evidenceByBox.TryGetValue(boxId, out evidenceImageUrl);
 
             result.Add(new AlertDto(
                 a.Id,
@@ -757,7 +803,8 @@ public class AlertService : IAlertService
                 a.ResolutionNote,
                 a.OccurrenceCount < 1 ? 1 : a.OccurrenceCount,
                 a.LastOccurredAt ?? a.CreatedAt,
-                a.IncidentId));
+                a.IncidentId,
+                evidenceImageUrl));
         }
 
         return result;
@@ -1011,6 +1058,16 @@ public class AlertService : IAlertService
             areas.TryGetValue(alert.Id, out var areaId)
             && areaId is Guid id
             && scope.Contains(id));
+    }
+
+    private async Task<IEnumerable<Alert>> HideMoltingAlertsFromStaffAsync(
+        IEnumerable<Alert> items,
+        CancellationToken ct)
+    {
+        var user = await _areas.CurrentUserAsync(ct);
+        return user?.Role == UserRole.FarmStaff
+            ? items.Where(alert => alert.IncidentType != "crab_molting").ToList()
+            : items;
     }
 
     private async Task<Dictionary<Guid, Guid?>> AreaByAlertAsync(IReadOnlyCollection<Alert> alerts, CancellationToken ct)

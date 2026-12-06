@@ -183,7 +183,7 @@ public class AiOpsService : IAiOpsService
                 "Box",
                 box.Id.ToString("D"),
                 "AI nhận diện cua lột tại hộp " + box.Code + ".",
-                NotificationTypeCodes.System,
+                NotificationTypeCodes.CrabMolting,
                 row.FarmingAreaId,
                 new Dictionary<string, string?> { ["box"] = box.Code },
                 ct);

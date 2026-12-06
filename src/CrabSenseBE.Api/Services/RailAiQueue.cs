@@ -9,10 +9,8 @@ using Microsoft.EntityFrameworkCore;
 namespace CrabSenseBE.Api.Services;
 
 /// <summary>
-/// 2026-12-04 21:10 (+07): ảnh khung ray lưu xong thì gọi API AI cua lột (DetectAsync).
-/// Label molt → cảnh báo GET /api/alerts (RaiseOnceAsync, cùng API desktop manager) và cập nhật cua.
-/// Hàng AiInferenceJob cũ giữ: chỉ khi camera gán đúng một dịch vụ runtime Online.
-/// Lỗi AI không làm hỏng lượt chụp.
+/// Ảnh ray được lưu trước; sau đó thử xếp hàng AI runtime và chạy bộ nhận diện cua lột.
+/// Lỗi ở một bộ AI không làm mất ảnh hoặc ngăn bộ còn lại chạy.
 /// </summary>
 public sealed class RailAiQueue(
     AppDbContext db,
@@ -36,7 +34,15 @@ public sealed class RailAiQueue(
         try
         {
             var media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == mediaId, ct);
-            if (media is not { Category: "image", DeviceId: Guid deviceId, BoxId: Guid boxId })
+            if (media is null)
+                return false;
+            if (!IsUsableImage(media))
+            {
+                logger.LogWarning(
+                    "Ảnh ray {MediaId} không hợp lệ, không kết luận AI", mediaId);
+                return false;
+            }
+            if (media is not { DeviceId: Guid deviceId, BoxId: Guid boxId })
                 return false;
             var assigned = await (from assignment in db.AiCameraAssignments.AsNoTracking()
                                   join service in db.AiManagedServices.AsNoTracking() on assignment.AiServiceId equals service.Id
@@ -49,7 +55,10 @@ public sealed class RailAiQueue(
             var picked = ready[0];
             var model = await db.AiModelVersions.AsNoTracking()
                 .FirstOrDefaultAsync(x => x.AiServiceId == picked.Id && x.Version == picked.Version, ct);
-            var areaId = await AreaOfBoxAsync(boxId, ct);
+            var areaId = await (from box in db.Boxes
+                                join row in db.FarmingRows on box.FarmingRowId equals row.Id
+                                where box.Id == boxId
+                                select (Guid?)row.FarmingAreaId).FirstOrDefaultAsync(ct);
             if (model is null || areaId is null
                 || await db.AiInferenceJobs.AnyAsync(
                     x => x.AiServiceId == picked.Id && x.MediaId == mediaId && x.ModelVersionId == model.Id, ct))
@@ -90,7 +99,8 @@ public sealed class RailAiQueue(
             var media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == mediaId, ct);
             if (media is not { Category: "image", BoxId: Guid boxId } || string.IsNullOrWhiteSpace(media.StorageKey))
                 return;
-            if (await db.AiDetections.AnyAsync(x => x.MediaId == mediaId && x.Status == "completed", ct))
+            if (await db.AiDetections.AnyAsync(
+                    x => x.MediaId == mediaId && x.Status == "completed" && x.InferenceJobId == null, ct))
                 return;
             var box = await db.Boxes.AsNoTracking().FirstOrDefaultAsync(x => x.Id == boxId, ct);
             if (box is null)
@@ -134,7 +144,7 @@ public sealed class RailAiQueue(
                     "Box",
                     boxId.ToString("D"),
                     "AI nhận diện cua lột tại hộp " + box.Code + ".",
-                    NotificationTypeCodes.System,
+                    NotificationTypeCodes.CrabMolting,
                     areaId,
                     new Dictionary<string, string?> { ["box"] = box.Code },
                     ct);
@@ -167,4 +177,11 @@ public sealed class RailAiQueue(
             join row in db.FarmingRows on b.FarmingRowId equals row.Id
             where b.Id == boxId
             select (Guid?)row.FarmingAreaId).FirstOrDefaultAsync(ct);
+
+    internal static bool IsUsableImage(MediaAsset media)
+        => media.Category == "image"
+           && media.SizeBytes > 0
+           && !string.IsNullOrWhiteSpace(media.StorageKey)
+           && (string.IsNullOrWhiteSpace(media.ContentType)
+               || media.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase));
 }

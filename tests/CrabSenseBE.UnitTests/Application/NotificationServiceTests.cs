@@ -113,13 +113,44 @@ public class NotificationServiceTests
         repo.Setup(r => r.CountAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((System.Linq.Expressions.Expression<Func<Notification, bool>> pred, CancellationToken _) =>
                 all.AsQueryable().Count(pred));
+        var users = new Mock<IRepository<AppUser>>();
+        users.Setup(r => r.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppUser { Id = userId, Role = UserRole.FarmManager, IsActive = true });
 
         _uow.Setup(u => u.Notifications).Returns(repo.Object);
+        _uow.Setup(u => u.Users).Returns(users.Object);
 
         var result = await Create().GetUnreadCountAsync(userId);
 
         result.Success.Should().BeTrue();
         result.Data!.Count.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task GetByUser_HidesExistingMoltingNotificationsFromStaff()
+    {
+        var userId = Guid.NewGuid();
+        var all = new List<Notification>
+        {
+            new() { Id = Guid.NewGuid(), UserId = userId, TypeCode = NotificationTypeCodes.CrabMolting, Title = "AI molt" },
+            new() { Id = Guid.NewGuid(), UserId = userId, TypeCode = NotificationTypeCodes.System, Body = "AI nhận diện cua lột tại hộp B-1" },
+            new() { Id = Guid.NewGuid(), UserId = userId, TypeCode = NotificationTypeCodes.AssignmentAssigned, Title = "Assignment" }
+        };
+        var notifications = new Mock<IRepository<Notification>>();
+        notifications.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Notification, bool>> predicate, CancellationToken _) =>
+                all.AsQueryable().Where(predicate).ToList());
+        var users = new Mock<IRepository<AppUser>>();
+        users.Setup(r => r.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppUser { Id = userId, Role = UserRole.FarmStaff, IsActive = true });
+        _uow.Setup(u => u.Notifications).Returns(notifications.Object);
+        _uow.Setup(u => u.Users).Returns(users.Object);
+
+        var result = await Create().GetByUserAsync(userId);
+
+        result.Data.Should().ContainSingle().Which.TypeCode.Should().Be(NotificationTypeCodes.AssignmentAssigned);
     }
 
     [Fact]
@@ -187,6 +218,9 @@ public class NotificationServiceTests
         notificationRepo.Setup(r => r.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
             .Callback<Notification, CancellationToken>((n, _) => h.Created.Add(n))
             .Returns(Task.CompletedTask);
+        notificationRepo.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Notification, bool>> p, CancellationToken _) =>
+                h.Created.AsQueryable().Where(p).ToList());
 
         var deliveryRepo = new Mock<IRepository<NotificationDelivery>>();
         deliveryRepo.Setup(r => r.AddAsync(It.IsAny<NotificationDelivery>(), It.IsAny<CancellationToken>()))
@@ -255,6 +289,55 @@ public class NotificationServiceTests
             NotificationTypeCodes.SensorThreshold, "NO2 vượt ngưỡng", areaId: areaA);
 
         h.Created.Select(n => n.UserId).Should().BeEquivalentTo([managerA.Id, staffA.Id]);
+    }
+
+    [Fact]
+    public async Task Notify_CrabMolting_GoesOnlyToFarmManagerEvenIfRuleIncludesStaff()
+    {
+        var manager = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmManager, IsActive = true };
+        var staff = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmStaff, IsActive = true };
+        var h = new Harness();
+        var service = WithRule(h, new NotificationRule
+        {
+            TypeCode = NotificationTypeCodes.CrabMolting,
+            IsEnabled = true,
+            RecipientRoles = "FarmManager,FarmStaff",
+            ChannelCodes = "in_app"
+        }, manager, staff);
+
+        await service.NotifyAsync(NotificationTypeCodes.CrabMolting, "AI phát hiện cua lột");
+
+        h.Created.Should().ContainSingle();
+        h.Created[0].UserId.Should().Be(manager.Id);
+    }
+
+    [Fact]
+    public async Task Notify_RepeatedCrabMolting_RefreshesExistingManagerNotification()
+    {
+        var manager = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmManager, IsActive = true };
+        var h = new Harness();
+        var service = WithRule(h, new NotificationRule
+        {
+            TypeCode = NotificationTypeCodes.CrabMolting,
+            IsEnabled = true,
+            RecipientRoles = "FarmManager",
+            ChannelCodes = "in_app"
+        }, manager);
+        var alertId = Guid.NewGuid();
+
+        await service.NotifyAsync(NotificationTypeCodes.CrabMolting, "Lần đầu", alertId);
+        var notification = Assert.Single(h.Created);
+        var firstCreatedAt = notification.CreatedAt;
+        notification.IsRead = true;
+        notification.ReadAt = firstCreatedAt;
+
+        await service.NotifyAsync(NotificationTypeCodes.CrabMolting, "Phát hiện lại", alertId);
+
+        h.Created.Should().ContainSingle();
+        notification.Body.Should().Be("Phát hiện lại");
+        notification.IsRead.Should().BeFalse();
+        notification.ReadAt.Should().BeNull();
+        notification.CreatedAt.Should().BeAfter(firstCreatedAt);
     }
 
     [Fact]

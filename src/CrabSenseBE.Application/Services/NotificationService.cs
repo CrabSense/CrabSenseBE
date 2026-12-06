@@ -50,6 +50,8 @@ public class NotificationService : INotificationService
     {
         var list = await _uow.Notifications.FindAsync(
             n => n.UserId == userId && n.Channel != "delivery" && (!unreadOnly || !n.IsRead), ct);
+        if ((await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff)
+            list = list.Where(notification => !IsMoltingNotification(notification)).ToList();
         return ApiResponse<IEnumerable<NotificationDto>>.Ok(
             list.OrderByDescending(n => n.CreatedAt).Select(Map));
     }
@@ -57,7 +59,14 @@ public class NotificationService : INotificationService
     public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(
         Guid userId, CancellationToken ct = default)
     {
-        var count = await _uow.Notifications.CountAsync(n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead, ct);
+        var isFarmStaff = (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff;
+        var count = await _uow.Notifications.CountAsync(
+            n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead
+                && (!isFarmStaff
+                    || (n.TypeCode != NotificationTypeCodes.CrabMolting
+                        && !(n.TypeCode == NotificationTypeCodes.System
+                            && n.Body.Contains("AI nhận diện cua lột")))),
+            ct);
         return ApiResponse<AlertUnreadCountDto>.Ok(new AlertUnreadCountDto(count, count));
     }
 
@@ -450,6 +459,7 @@ public class NotificationService : INotificationService
             .Distinct()
             .ToArray();
         if (critical) roles = [UserRole.FarmAdministrator, UserRole.FarmManager, UserRole.FarmStaff];
+        if (code == NotificationTypeCodes.CrabMolting) roles = [UserRole.FarmManager];
         if (roles.Length == 0) return;
 
         var recipients = (await _uow.Users.FindAsync(u => u.IsActive && roles.Contains(u.Role), ct)).ToList();
@@ -484,23 +494,50 @@ public class NotificationService : INotificationService
             if (!PrefsAllow(user.NotificationPrefsJson, code, severity)) continue;
 
             Notification? own = null;
+            var isNewNotification = true;
             if (createInApp || pushChannel is not null || (anchor is null && external.Length > 0))
             {
-                own = new Notification
+                if (code == NotificationTypeCodes.CrabMolting
+                    && createInApp
+                    && alertId is Guid existingAlertId)
                 {
-                    UserId = user.Id,
-                    AlertId = alertId,
-                    TypeCode = code,
-                    Title = title,
-                    Body = body,
-                    Channel = createInApp ? "in_app" : "delivery",
-                    IsRead = !createInApp
-                };
-                await _uow.Notifications.AddAsync(own, ct);
+                    own = (await _uow.Notifications.FindAsync(
+                            notification => notification.UserId == user.Id
+                                && notification.AlertId == existingAlertId
+                                && notification.TypeCode == code
+                                && notification.Channel == "in_app",
+                            ct))
+                        .FirstOrDefault();
+                }
+
+                if (own is null)
+                {
+                    own = new Notification
+                    {
+                        UserId = user.Id,
+                        AlertId = alertId,
+                        TypeCode = code,
+                        Title = title,
+                        Body = body,
+                        Channel = createInApp ? "in_app" : "delivery",
+                        IsRead = !createInApp
+                    };
+                    await _uow.Notifications.AddAsync(own, ct);
+                }
+                else
+                {
+                    isNewNotification = false;
+                    own.Title = title;
+                    own.Body = body;
+                    own.CreatedAt = DateTime.UtcNow;
+                    own.IsRead = false;
+                    own.ReadAt = null;
+                    _uow.Notifications.Update(own);
+                }
                 anchor ??= own;
             }
 
-            if (pushChannel is not null)
+            if (pushChannel is not null && isNewNotification)
             {
                 var (ok, detail) = await DispatchChannelAsync(pushChannel, title, body, user.Id, ct);
                 if (own is not null)
@@ -544,6 +581,11 @@ public class NotificationService : INotificationService
 
     private static string NormalizeCode(string? typeCode) =>
         string.IsNullOrWhiteSpace(typeCode) ? NotificationTypeCodes.System : typeCode.Trim().ToLowerInvariant();
+
+    private static bool IsMoltingNotification(Notification notification) =>
+        notification.TypeCode == NotificationTypeCodes.CrabMolting
+        || (notification.TypeCode == NotificationTypeCodes.System
+            && notification.Body.Contains("AI nhận diện cua lột", StringComparison.OrdinalIgnoreCase));
 
     private static string[] SplitCsv(string? csv) =>
         string.IsNullOrWhiteSpace(csv)

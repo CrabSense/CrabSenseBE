@@ -24,6 +24,7 @@ public static class NotificationTypeCodes
     public const string OutboundRejected = "outbound_rejected";                      // Staff nhận thông báo Manager đã từ chối xuất kho
     public const string OutboundCompletedManager = "outbound_completed_manager";     // Manager nhận thông báo Staff đã hoàn thành xuất kho
     public const string OutboundCompletedStaff = "outbound_completed_staff";         // Staff nhận thông báo Manager đã hoàn thành xuất kho
+    public const string CrabMolting = "crab_molting";
 
     /// <summary>Loại mặc định khi caller không truyền mã.</summary>
     public const string System = "system";

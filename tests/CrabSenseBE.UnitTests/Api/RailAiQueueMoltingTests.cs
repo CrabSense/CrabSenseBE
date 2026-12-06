@@ -47,7 +47,7 @@ public sealed class RailAiQueueMoltingTests
         alerts.Setup(x => x.RaiseOnceAsync(
             RailAiQueue.MoltingIncident, "Box", boxId.ToString("D"),
             It.Is<string>(m => m.Contains("A15-01")),
-            NotificationTypeCodes.System, areaId, It.IsAny<IReadOnlyDictionary<string, string?>>(),
+            NotificationTypeCodes.CrabMolting, areaId, It.IsAny<IReadOnlyDictionary<string, string?>>(),
             It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
         await using (var db = new AppDbContext(options))

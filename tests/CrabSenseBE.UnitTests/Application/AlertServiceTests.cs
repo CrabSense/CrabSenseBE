@@ -80,6 +80,52 @@ public class AlertServiceTests
     }
 
     [Fact]
+    public async Task RaiseOnce_RepeatedMoltingAlert_RefreshesManagerNotification()
+    {
+        var alert = new Alert
+        {
+            Id = Guid.NewGuid(),
+            IncidentType = "crab_molting",
+            SourceType = "Box",
+            SourceId = Guid.NewGuid().ToString("D"),
+            Status = AlertStatus.Active,
+            FarmingAreaId = Guid.NewGuid(),
+            Message = "AI nhận diện cua lột",
+            Severity = AlertSeverity.Warning,
+            OccurrenceCount = 1
+        };
+        var alertRepo = new Mock<IRepository<Alert>>();
+        alertRepo.Setup(r => r.FindAsync(
+                It.IsAny<Expression<Func<Alert, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { alert });
+        alertRepo.Setup(r => r.Update(alert));
+        _uow.Setup(u => u.Alerts).Returns(alertRepo.Object);
+        _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        _notify.Setup(n => n.NotifyAsync(
+                NotificationTypeCodes.CrabMolting,
+                alert.Message,
+                alert.Id,
+                alert.FarmingAreaId,
+                nameof(AlertSeverity.Warning),
+                It.IsAny<IReadOnlyDictionary<string, string?>?>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<IReadOnlyCollection<Guid>?>()))
+            .Returns(Task.CompletedTask);
+
+        await Create().RaiseOnceAsync(
+            "crab_molting",
+            "Box",
+            alert.SourceId,
+            alert.Message,
+            NotificationTypeCodes.CrabMolting,
+            alert.FarmingAreaId);
+
+        alert.OccurrenceCount.Should().Be(2);
+        _notify.VerifyAll();
+    }
+
+    [Fact]
     public async Task CreateThreshold_WhenMinGteMax_Throws()
     {
         await Assert.ThrowsAsync<CrabSenseBE.Application.Common.AppException>(() =>

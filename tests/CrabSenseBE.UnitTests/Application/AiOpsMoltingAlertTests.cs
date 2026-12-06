@@ -48,7 +48,7 @@ public sealed class AiOpsMoltingAlertTests
         alerts.Setup(x => x.RaiseOnceAsync(
             AiOpsService.MoltingIncident, "Box", box.Id.ToString("D"),
             "AI nhận diện cua lột tại hộp BOX-0084.",
-            NotificationTypeCodes.System, areaId, It.IsAny<IReadOnlyDictionary<string, string?>>(),
+            NotificationTypeCodes.CrabMolting, areaId, It.IsAny<IReadOnlyDictionary<string, string?>>(),
             It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
         var current = new Mock<ICurrentUserService>();
