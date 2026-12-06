@@ -72,6 +72,8 @@ public record NotificationDto(
     string Channel, bool IsRead, DateTime CreatedAt, string? TypeCode = null,
     string? EvidenceImageUrl = null);
 
+public record RejectMoltingNotificationRequest(Guid CrabId);
+
 // --- Quy tắc thông báo (admin) ---
 public record NotificationRuleDto(
     Guid Id,

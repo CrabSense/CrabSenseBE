@@ -71,6 +71,9 @@ public class Notification : BaseEntity
     public string Channel { get; set; } = "in-app";
     public bool IsRead { get; set; } = false;
     public DateTime? ReadAt { get; set; }
+    public bool IsDismissed { get; set; }
+    public DateTime? DismissedAt { get; set; }
+    public Guid? DismissedByUserId { get; set; }
 
     public AppUser? User { get; set; }
     public Alert? Alert { get; set; }

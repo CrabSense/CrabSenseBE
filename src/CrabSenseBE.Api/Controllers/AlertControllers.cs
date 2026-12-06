@@ -183,8 +183,9 @@ public class NotificationsController : ControllerBase
     public async Task<IActionResult> GetMine(
         [FromQuery] bool unreadOnly = false,
         [FromQuery] bool includeMolting = false,
-        CancellationToken ct = default)
-        => Ok(await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting));
+        CancellationToken ct = default,
+        [FromQuery] bool activeMoltingOnly = false)
+        => Ok(await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting, activeMoltingOnly));
 
     /// <summary>[READ] Unread notification count of the current user</summary>
     [HttpGet("unread/count")]
@@ -204,6 +205,20 @@ public class NotificationsController : ControllerBase
         => Ok(await _service.MarkReadAsync(
             id, _currentUser.UserId,
             User.IsInRole(AppRoles.SystemAdministrator), ct, includeMolting));
+
+    /// <summary>[UPDATE] Manager rejects an AI molting alert as a false positive.</summary>
+    [HttpPost("{id:guid}/reject-molting")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> RejectMolting(
+        Guid id,
+        [FromBody] RejectMoltingNotificationRequest req,
+        CancellationToken ct = default)
+    {
+        if (!_currentUser.IsAuthenticated || _currentUser.UserId == Guid.Empty)
+            throw AppException.Unauthorized();
+        return Ok(await _service.RejectMoltingAsync(
+            id, req.CrabId, _currentUser.UserId, ct));
+    }
 
     /// <summary>[READ] Notification channels (Telegram/Zalo/...) — admin only (ConfigJson chứa token)</summary>
     [HttpGet("channels")]
