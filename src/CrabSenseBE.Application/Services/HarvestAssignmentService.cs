@@ -955,6 +955,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                     LotCode = openLot.LotCode,
                     CrabCode = crab.Code,
                     HarvestVoucherCode = voucher.VoucherCode,
+                    HarvestDate = harvestLine.HarvestedAt ?? voucher.HarvestDate,
                     FrozenDate = openLot.FrozenDate,
                     ExpiryDate = openLot.ExpiryDate,
                     WeightGram = harvestLine.WeightGram,

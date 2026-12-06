@@ -22,7 +22,6 @@ public class HarvestServiceTests
     {
         _currentUser.Setup(c => c.UserId).Returns(userId ?? Guid.NewGuid());
         _currentUser.Setup(c => c.IsAuthenticated).Returns(true);
-        _uow.Setup(u => u.HarvestAssignmentLines).Returns(new Mock<IRepository<HarvestAssignmentLine>>().Object);
         return new HarvestService(
     _uow.Object,
     _currentUser.Object,
@@ -67,17 +66,42 @@ public class HarvestServiceTests
     // CreateAsync — existing tests validate the core CRUD
     // ─────────────────────────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task Create_VoucherWithLines_Succeeds()
+    [Theory]
+    [InlineData(false, 0, 0, false, false)]
+    [InlineData(false, 0, -60, false, false)]
+    [InlineData(false, 0, -8640, true, false)]
+    [InlineData(false, 0, 6, true, false)]
+    [InlineData(true, 1, 0, false, false)]
+    [InlineData(false, 0, 0, true, true)]
+    public async Task Create_VoucherWithLines_RecordsMoltOnlyWhenConfirmed(
+        bool moltConfirmed,
+        int expectedMoltingRecords,
+        int harvestOffsetMinutes,
+        bool expectFailure,
+        bool omitMeasurements)
     {
+        var now = DateTime.UtcNow;
         var currentUser = Guid.NewGuid();
         _currentUser.Setup(c => c.UserId).Returns(currentUser);
         _currentUser.Setup(c => c.IsAuthenticated).Returns(true);
         var areaId = Guid.NewGuid();
         var rowId = Guid.NewGuid();
         var boxId = Guid.NewGuid();
+        var crabId = Guid.NewGuid();
+        var crab = new Crab
+        {
+            Id = crabId,
+            Code = "CRAB-1",
+            Status = CrabStatus.Alive,
+            StockedAt = now.AddDays(-5),
+            MoltingStage = "hard",
+            BoxId = boxId,
+            BoxAllocations = new List<CrabBoxAllocation>()
+        };
 
         var voucherRepo = new Mock<IRepository<HarvestVoucher>>();
+        voucherRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<HarvestVoucher>());
         voucherRepo.Setup(r => r.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<HarvestVoucher, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
         voucherRepo.Setup(r => r.AddAsync(It.IsAny<HarvestVoucher>(), It.IsAny<CancellationToken>()))
@@ -86,24 +110,20 @@ public class HarvestServiceTests
         var lineRepo = new Mock<IRepository<HarvestLine>>();
         lineRepo.Setup(r => r.AddAsync(It.IsAny<HarvestLine>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
+        lineRepo.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<HarvestLine, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<HarvestLine>());
 
         var crabRepo = new Mock<IRepository<Crab>>();
-        crabRepo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid id, CancellationToken ct) => new Crab
-            {
-                Id = id,
-                Status = CrabStatus.Alive,
-                StockedAt = DateTime.UtcNow,
-                MoltingStage = "hard",
-                BoxId = boxId,
-                BoxAllocations = new List<CrabBoxAllocation>()
-            });
+        crabRepo.Setup(r => r.GetByIdAsync(crabId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(crab);
+        crabRepo.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<Crab, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Crab>());
+        crabRepo.Setup(r => r.Update(It.IsAny<Crab>()));
 
-        var lineRepoFind = new Mock<IRepository<HarvestLine>>();
-        lineRepoFind.Setup(r => r.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<HarvestLine, bool>>>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
-
-        // ApplyHarvestToCrabsAsync closes open box allocations and writes history rows.
         var allocationRepo = new Mock<IRepository<CrabBoxAllocation>>();
         allocationRepo.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CrabBoxAllocation, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Enumerable.Empty<CrabBoxAllocation>());
@@ -116,77 +136,144 @@ public class HarvestServiceTests
         harvestHistoryRepo.Setup(r => r.AddAsync(It.IsAny<CrabHarvestHistory>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
+        var moltRecords = new List<MoltingRecord>();
+        var moltRepo = new Mock<IRepository<MoltingRecord>>();
+        moltRepo.Setup(r => r.AddAsync(It.IsAny<MoltingRecord>(), It.IsAny<CancellationToken>()))
+            .Callback<MoltingRecord, CancellationToken>((record, _) => moltRecords.Add(record))
+            .Returns(Task.CompletedTask);
+
+        var openLot = new FrozenLot
+        {
+            Id = Guid.NewGuid(),
+            FarmingAreaId = areaId,
+            LotCode = "FROZEN-TEST-01",
+            IsOpenForInbound = true,
+            FrozenDate = DateTime.UtcNow.Date,
+            ExpiryDate = DateTime.UtcNow.Date.AddMonths(6)
+        };
+        var frozenLotRepo = new Mock<IRepository<FrozenLot>>();
+        frozenLotRepo.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<FrozenLot, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((
+                System.Linq.Expressions.Expression<Func<FrozenLot, bool>> predicate,
+                CancellationToken _) =>
+                new[] { openLot }.Where(lot => predicate.Compile()(lot)).ToList());
+        frozenLotRepo.Setup(r => r.Update(It.IsAny<FrozenLot>()));
+
+        var frozenItems = new List<FrozenCrabItem>();
+        var frozenItemRepo = new Mock<IRepository<FrozenCrabItem>>();
+        frozenItemRepo.Setup(r => r.AddAsync(It.IsAny<FrozenCrabItem>(), It.IsAny<CancellationToken>()))
+            .Callback<FrozenCrabItem, CancellationToken>((item, _) => frozenItems.Add(item))
+            .Returns(Task.CompletedTask);
+
+        var assignmentLineRepo = new Mock<IRepository<HarvestAssignmentLine>>();
+        assignmentLineRepo.Setup(r => r.AnyAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<HarvestAssignmentLine, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        var box = new Box
+        {
+            Id = boxId,
+            FarmingRowId = rowId,
+            Code = "BOX-1",
+            Status = "active",
+            IsOccupied = true
+        };
         _uow.Setup(u => u.HarvestVouchers).Returns(voucherRepo.Object);
         _uow.Setup(u => u.HarvestLines).Returns(lineRepo.Object);
         _uow.Setup(u => u.Crabs).Returns(crabRepo.Object);
         _uow.Setup(u => u.CrabBoxAllocations).Returns(allocationRepo.Object);
         _uow.Setup(u => u.CrabStatusHistories).Returns(statusHistoryRepo.Object);
         _uow.Setup(u => u.CrabHarvestHistories).Returns(harvestHistoryRepo.Object);
+        _uow.Setup(u => u.MoltingRecords).Returns(moltRepo.Object);
+        _uow.Setup(u => u.FrozenLots).Returns(frozenLotRepo.Object);
+        _uow.Setup(u => u.FrozenCrabItems).Returns(frozenItemRepo.Object);
+        _uow.Setup(u => u.HarvestAssignmentLines).Returns(assignmentLineRepo.Object);
 
         var boxes = new Mock<IRepository<Box>>();
         boxes.Setup(r => r.GetByIdAsync(boxId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new Box { Id = boxId, FarmingRowId = rowId, Code = "BOX-1" });
+            .ReturnsAsync(box);
         var rows = new Mock<IRepository<FarmingRow>>();
         rows.Setup(r => r.GetByIdAsync(rowId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "ROW-1" });
 
-var administrator =
-    CreateAdministrator(Guid.NewGuid());
+        var boxStatusHistoryRepo = new Mock<IRepository<BoxStatusHistory>>();
+        boxStatusHistoryRepo.Setup(r => r.AddAsync(
+                It.IsAny<BoxStatusHistory>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
 
-var manager = CreateManager(
-    currentUser,
-    administrator.Id);
+        var administrator = CreateAdministrator(Guid.NewGuid());
 
-manager.Username = "manager";
+        var manager = CreateManager(currentUser, administrator.Id);
 
-var area = CreateOwnedArea(
-    areaId,
-    administrator);
+        manager.Username = "manager";
 
-area.Code = "AREA-1";
-area.Name = "Khu 1";
+        var area = CreateOwnedArea(areaId, administrator);
 
-_uow.SetupAuthorizationGraph(
-    users: new[]
-    {
-        administrator,
-        manager
-    },
-    areas: new[]
-    {
-        area
-    },
-    managers: new[]
-    {
-        CreateManagerAssignment(
-            manager.Id,
-            area.Id,
-            administrator.Id)
-    },
-    staff: Array.Empty<FarmStaffAssignment>());
+        area.Code = "AREA-1";
+        area.Name = "Khu 1";
 
-_uow.Setup(u => u.Boxes)
-    .Returns(boxes.Object);
+        _uow.SetupAuthorizationGraph(
+            users: new[] { administrator, manager },
+            areas: new[] { area },
+            managers: new[]
+            {
+                CreateManagerAssignment(manager.Id, area.Id, administrator.Id)
+            },
+            staff: Array.Empty<FarmStaffAssignment>());
 
-_uow.Setup(u => u.FarmingRows)
-    .Returns(rows.Object);
-
+        _uow.Setup(u => u.Boxes).Returns(boxes.Object);
+        _uow.Setup(u => u.FarmingRows).Returns(rows.Object);
+        _uow.Setup(u => u.BoxStatusHistories).Returns(boxStatusHistoryRepo.Object);
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
         var request = new CreateHarvestVoucherRequest(
-            DateTime.UtcNow,
+            now.AddMinutes(harvestOffsetMinutes),
             "test harvest",
             new List<HarvestLineRequest>
             {
-                new(Guid.NewGuid(), 250, "M", true, null)
+                new(
+                    crabId,
+                    250,
+                    "M",
+                    true,
+                    MoltConfirmed: moltConfirmed,
+                    CarapaceLengthMm: omitMeasurements ? null : 72m,
+                    CarapaceWidthMm: omitMeasurements ? null : 61m)
             },
             FarmingAreaId: areaId);
 
-        var result = await Create(currentUser).CreateAsync(request);
+        var service = Create(currentUser);
+        if (expectFailure)
+        {
+            await Assert.ThrowsAsync<AppException>(
+                () => service.CreateAsync(request));
+            return;
+        }
+
+        var result = await service.CreateAsync(request);
 
         result.Success.Should().BeTrue();
         result.Data!.VoucherCode.Should().StartWith("HAR-");
         result.Data.Lines.Should().HaveCount(1);
+        moltRecords.Should().HaveCount(expectedMoltingRecords);
+        frozenItems.Should().ContainSingle()
+            .Which.StockState.Should().Be("PendingInbound");
+
+        if (moltConfirmed)
+        {
+            var record = moltRecords.Should().ContainSingle().Subject;
+            record.CrabId.Should().Be(crabId);
+            record.Result.Should().Be("success");
+            record.Source.Should().Be("harvest-direct");
+            record.WeightAfterGram.Should().Be(250m);
+            record.ShellLengthAfterMm.Should().Be(72m);
+            record.ShellWidthAfterMm.Should().Be(61m);
+            crab.MoltedAt.Should().Be(record.MoltTime);
+        }
     }
 
     [Fact]
