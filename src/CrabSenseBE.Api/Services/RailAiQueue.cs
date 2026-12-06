@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
@@ -134,10 +135,7 @@ public sealed class RailAiQueue(
             };
             detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
             db.AiDetections.Add(detection);
-            var startedNewMoltingCycle = false;
-            if (result.Label == "molt")
-                startedNewMoltingCycle =
-                    await MarkCrabMoltingAsync(boxId, media.CrabId, ct);
+            var startedNewMoltingCycle = await ApplyMoltingDetectionAsync(media, result.Label, ct);
             await db.SaveChangesAsync(ct);
             if (result.Label == "molt"
                 && (startedNewMoltingCycle || media.CrabId is null)
@@ -160,32 +158,14 @@ public sealed class RailAiQueue(
         }
     }
 
-    private async Task<bool> MarkCrabMoltingAsync(
-        Guid boxId,
-        Guid? crabId,
-        CancellationToken ct)
+    private async Task<bool> ApplyMoltingDetectionAsync(MediaAsset media, string label, CancellationToken ct)
     {
-        if (crabId is not Guid id)
+        if (label is not ("molt" or "normal") || media.CrabId is not Guid id)
             return false;
 
-        var crab = await db.Crabs.FirstOrDefaultAsync(
-            x => x.Id == id && x.BoxId == boxId,
-            ct);
-        if (crab is null)
-            return false;
-        var now = DateTime.UtcNow;
-        if (crab.Status == CrabStatus.Molting
-            && crab.MoltingStartedAt.HasValue
-            && now - crab.MoltingStartedAt.Value < TimeSpan.FromHours(3))
-        {
-            return false;
-        }
-        crab.Status = CrabStatus.Molting;
-        crab.Condition = CrabCondition.Molting;
-        crab.MoltingStage = "molting";
-        crab.MoltingStartedAt = now;
-        crab.UpdatedAt = now;
-        return true;
+        var crab = await db.Crabs.FirstOrDefaultAsync(x => x.Id == id && x.BoxId == media.BoxId, ct);
+        return crab is not null
+            && AiMoltingCycle.ApplyDetection(crab, label, media.CreatedAt, DateTime.UtcNow).Started;
     }
 
     private Task<Guid?> AreaOfBoxAsync(Guid boxId, CancellationToken ct)

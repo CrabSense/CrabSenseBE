@@ -162,7 +162,7 @@ public int? InitialRegistrationDataVersion { get; set; }
     public DateTime StockedAt { get; set; }
     public string MoltingStage { get; set; } = string.Empty;
     public DateTime? MoltedAt { get; set; }
-    /// <summary>Thời điểm AI bắt đầu chu kỳ đang lột tạm thời. Null khi không còn trong chu kỳ.</summary>
+    /// <summary>Mốc chu kỳ AI gần nhất. Sau khi hết hạn, giữ mốc tới khi có ảnh bình thường mới hoặc xác nhận lột.</summary>
     public DateTime? MoltingStartedAt { get; set; }
     public CrabStatus Status { get; set; } = CrabStatus.Alive;
     /// <summary>Trạng thái Owner: Normal / Premolt / Molting / Softshell / Problem / Dead / Harvested.</summary>

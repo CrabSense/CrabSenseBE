@@ -176,24 +176,15 @@ public class AiOpsService : IAiOpsService
         detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
         await _uow.AiDetections.AddAsync(detection, ct);
         var startedNewMoltingCycle = false;
-        if (result.Label == "molt" && media.CrabId is Guid mediaCrabId)
+        if (result.Label is ("molt" or "normal") && media.CrabId is Guid mediaCrabId)
         {
-            var pendingCrab = await _uow.Crabs.GetByIdAsync(mediaCrabId, ct);
-            if (pendingCrab is not null && pendingCrab.BoxId == box.Id)
+            var crabInBox = await _uow.Crabs.GetByIdAsync(mediaCrabId, ct);
+            if (crabInBox is not null && crabInBox.BoxId == box.Id)
             {
-                var now = DateTime.UtcNow;
-                if (pendingCrab.Status != CrabStatus.Molting
-                    || !pendingCrab.MoltingStartedAt.HasValue
-                    || now - pendingCrab.MoltingStartedAt.Value >= TimeSpan.FromHours(3))
-                {
-                    pendingCrab.Status = CrabStatus.Molting;
-                    pendingCrab.Condition = CrabCondition.Molting;
-                    pendingCrab.MoltingStage = "molting";
-                    pendingCrab.MoltingStartedAt = now;
-                    pendingCrab.UpdatedAt = now;
-                    _uow.Crabs.Update(pendingCrab);
-                    startedNewMoltingCycle = true;
-                }
+                var cycle = AiMoltingCycle.ApplyDetection(crabInBox, result.Label, media.CreatedAt, DateTime.UtcNow);
+                if (cycle.Changed)
+                    _uow.Crabs.Update(crabInBox);
+                startedNewMoltingCycle = cycle.Started;
             }
         }
         await _uow.SaveChangesAsync(ct);
