@@ -246,7 +246,7 @@ public class FrozenStorageController : ControllerBase
             $"frozen-lot-{id:N}-barcode.png");
     }
 
-    /// <summary>Staff tra cứu lô cấp đông sau khi quét barcode FL-...</summary>
+    /// <summary>Staff tra cứu lô cấp đông sau khi quét barcode FZ-...</summary>
     [HttpGet("barcode/{barcodeValue}")]
     [Authorize(Roles = AppRoles.FarmStaff)]
     public async Task<IActionResult> GetLotByBarcode(
