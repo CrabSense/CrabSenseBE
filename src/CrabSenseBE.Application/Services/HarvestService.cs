@@ -210,9 +210,10 @@ public class HarvestService : IHarvestService
 
         if (requestLines.Count > 0)
         {
-            _harvestRecorder.ValidateHarvestLines(requestLines, requirePositiveWeight: false);
+            _harvestRecorder.ValidateHarvestLines(requestLines, requirePositiveWeight: true);
         }
-
+        if (requestLines.Count == 0 || requestLines.Any(line => !line.CrabId.HasValue))
+            throw AppException.BadRequest("Cần có ít nhất một cua trong phiếu thu hoạch.");
         var areaId = request.FarmingAreaId;
         if (areaId is null && suppliedCrabIds.Count > 0)
             areaId = await InferAreaFromCrabAsync(suppliedCrabIds[0], ct);
@@ -226,16 +227,20 @@ public class HarvestService : IHarvestService
         var performer = NormalizeNullable(request.PerformedByName)
             ?? await ResolveUserNameAsync(ct);
 
+        var completedAt = DateTime.UtcNow;
+
         var voucher = new HarvestVoucher
         {
             VoucherCode = await _harvestRecorder.GenerateVoucherCodeAsync(ct),
             HarvestDate = NormalizeUtc(request.HarvestDate),
-            Status = HarvestStatus.PendingApproval,
+            Status = HarvestStatus.Completed,
             Notes = NormalizeNullable(request.Notes),
             CreatedBy = _currentUser.UserId,
-            FarmingAreaId = areaId,
+            PerformedByUserId = _currentUser.UserId,
             PerformedByName = performer,
-            PhotoUrlsJson = JsonStringList.Serialize(request.PhotoUrls)
+            FarmingAreaId = areaId,
+            PhotoUrlsJson = JsonStringList.Serialize(request.PhotoUrls),
+            ExecutionCompletedAt = completedAt
         };
         //// Dùng trực tiếp HarvestLine đã được tạo và chuẩn hóa trong HarvestRecorder, tránh tạo trùng dữ liệu.
         foreach (var requestLine in requestLines)
@@ -244,44 +249,124 @@ public class HarvestService : IHarvestService
                 voucher.Id,
                 requestLine,
                 ct);
-
             voucher.Lines.Add(line);
-        }
-        // foreach (var requestLine in requestLines)
-        // {
-        //     var snap = await _harvestRecorder.BuildLineAsync(voucher.Id, requestLine, ct);
-        //     voucher.Lines.Add(new HarvestLine
-        //     {
-        //         HarvestVoucherId = voucher.Id,
-        //         CrabId = requestLine.CrabId,
-        //         BoxId = snap.BoxId,
-        //         WeightGram = requestLine.WeightGram,
-        //         Grade = NormalizeGrade(requestLine.Grade),
-        //         IsSoftshell = requestLine.IsSoftshell,
-        //         Notes = NormalizeNullable(requestLine.Notes),
-        //         ConditionLabel = NormalizeNullable(requestLine.ConditionLabel),
-        //         PhotoUrlsJson = JsonStringList.Serialize(requestLine.PhotoUrls),
-        //         CrabCode = snap.CrabCode,
-        //         AreaName = snap.AreaName,
-        //         RowName = snap.RowName,
-        //         BoxCode = snap.BoxCode,
-        //         LotCode = snap.LotCode,
-        //         Result = NormalizeResult(requestLine.Result)
-        //     });
-        // }
+            line.HarvestedAt = voucher.HarvestDate;
+
+            if (requestLine.MoltConfirmed)
+            {
+                if (!requestLine.CarapaceLengthMm.HasValue
+                    || requestLine.CarapaceLengthMm.Value <= 0
+                    || !requestLine.CarapaceWidthMm.HasValue
+                    || requestLine.CarapaceWidthMm.Value <= 0)
+                {
+                    throw AppException.BadRequest(
+                        "Cần nhập chiều dài và chiều rộng mai khi xác nhận cua đã lột.");
+                }
+
+                var crabId = requestLine.CrabId
+                    ?? throw AppException.BadRequest(
+                        "Xác nhận lột xác yêu cầu dòng thu hoạch có CrabId.");
+
+                var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
+                    ?? throw AppException.NotFound("Crab");
+
+                var confirmedAt = completedAt; // Thời gian server ghi nhận Staff xác nhận
+
+                if (crab.Status is not (CrabStatus.Alive or CrabStatus.Molting))
+                    throw AppException.Conflict(
+                        $"Cua {crab.Code} không ở trạng thái hợp lệ để xác nhận lột.");
+
+                if (confirmedAt < crab.StockedAt
+                    || (crab.MoltedAt.HasValue && confirmedAt < crab.MoltedAt.Value))
+                {
+                    throw AppException.Conflict(
+                        $"Thời điểm xác nhận lột của cua {crab.Code} không hợp lệ.");
+                }
+
+                await _uow.MoltingRecords.AddAsync(new MoltingRecord
+                {
+                    CrabId = crab.Id,
+                    BoxId = crab.BoxId ?? line.BoxId,
+                    MoltTime = confirmedAt,
+                    WeightAfterGram = line.WeightGram,
+                    ShellLengthAfterMm = line.CarapaceLengthMm,
+                    ShellWidthAfterMm = line.CarapaceWidthMm,
+                    Result = "success",
+                    Source = "harvest-direct",
+                    Notes = line.Notes ?? voucher.VoucherCode,
+                    PhotoUrlsJson = line.PhotoUrlsJson
+                }, ct);
+
+                crab.MoltedAt = confirmedAt;
+                _uow.Crabs.Update(crab);
+        }}
+
+        var openLots = (await _uow.FrozenLots.FindAsync(
+    lot => lot.FarmingAreaId == assignedAreaId && lot.IsOpenForInbound,
+    ct)).ToList();
+
+        if (openLots.Count == 0)
+            throw AppException.Conflict("Khu chưa có Frozen Lot đang mở.");
+
+        if (openLots.Count != 1)
+            throw AppException.Conflict("Khu phải có đúng một Frozen Lot đang mở.");
+
+        var openLot = openLots[0];
 
         voucher.TotalQuantity = voucher.Lines.Count;
         voucher.TotalWeightKg = CalculateTotalWeightKg(voucher.Lines);
+        var allowedGrades = new HashSet<string>(
+    ["S", "M", "L", "XL", "XXL", "A", "B", "C"],
+    StringComparer.OrdinalIgnoreCase);
+
+        foreach (var line in voucher.Lines)
+        {
+            if (line.CrabId is not Guid crabId || crabId == Guid.Empty)
+                throw AppException.BadRequest("Mỗi Harvest Line phải liên kết với một cua.");
+
+            var grade = line.Grade?.Trim();
+            if (string.IsNullOrWhiteSpace(grade) || !allowedGrades.Contains(grade))
+                throw AppException.BadRequest($"Grade của cua thu hoạch không hợp lệ: {line.CrabCode}.");
+
+            line.HarvestedAt ??= voucher.HarvestDate;
+            line.Result = "passed";
+            
+            var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
+                ?? throw AppException.NotFound("Crab");
+
+            await _uow.FrozenCrabItems.AddAsync(new FrozenCrabItem
+            {
+                FrozenLotId = openLot.Id,
+                HarvestLineId = line.Id,
+                CrabId = crab.Id,
+                BarcodeValue = $"FC-{Guid.NewGuid():N}".ToUpperInvariant(),
+                LotCode = openLot.LotCode,
+                CrabCode = crab.Code,
+                HarvestVoucherCode = voucher.VoucherCode,
+                HarvestDate = line.HarvestedAt.Value,
+                FrozenDate = openLot.FrozenDate,
+                ExpiryDate = openLot.ExpiryDate,
+                WeightGram = line.WeightGram,
+                Grade = grade.ToUpperInvariant(),
+                StockState = "PendingInbound"
+            }, ct);
+        }
 
         await _uow.HarvestVouchers.AddAsync(voucher, ct);
+        await _harvestRecorder.ApplyHarvestAsync(voucher, voucher.Lines.ToList(), ct);
 
-        await _uow.SaveChangesAsync(ct);
+        openLot.ConcurrencyVersion++;
+        _uow.FrozenLots.Update(openLot);
+
+        await SaveWorkflowAsync(
+            "Dữ liệu thu hoạch hoặc Frozen Lot vừa được cập nhật; vui lòng tải lại.",
+            ct);
 
         return ApiResponse<HarvestVoucherDetailDto>.Ok(
             MapVoucherDetail(voucher, voucher.Lines, await AreaNameAsync(voucher.FarmingAreaId, ct)),
             $"Harvest voucher '{voucher.VoucherCode}' created.");
     }
-
+    
     // ─────────────────────────────────────────────────────────────────────────
     // Approval and execution workflow
     // ─────────────────────────────────────────────────────────────────────────
@@ -417,7 +502,6 @@ public class HarvestService : IHarvestService
                 voucher.Id,
                 requestLine,
                 ct);
-
             voucher.Lines.Add(line);
             await _uow.HarvestLines.AddAsync(line, ct);
         }

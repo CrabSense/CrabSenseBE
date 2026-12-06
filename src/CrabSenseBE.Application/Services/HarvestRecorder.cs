@@ -202,7 +202,9 @@ public sealed class HarvestRecorder
             RowName = snapshot.RowName,
             BoxCode = snapshot.BoxCode,
             LotCode = snapshot.LotCode,
-            Result = NormalizeResult(request.Result)
+            Result = NormalizeResult(request.Result),
+            CarapaceLengthMm = request.CarapaceLengthMm,
+            CarapaceWidthMm = request.CarapaceWidthMm,
         };
     }
 

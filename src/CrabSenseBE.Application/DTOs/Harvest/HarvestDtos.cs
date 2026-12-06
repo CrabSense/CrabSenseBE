@@ -117,7 +117,10 @@ public record HarvestLineRequest(
     string? Notes = null,
     string? ConditionLabel = null,
     IEnumerable<string>? PhotoUrls = null,
-    string? Result = null
+    string? Result = null,
+    bool MoltConfirmed = false,
+    decimal? CarapaceLengthMm = null,
+    decimal? CarapaceWidthMm = null
 );
 
 public record HarvestOverviewDto(
