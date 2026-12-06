@@ -51,13 +51,32 @@ public class NotificationService : INotificationService
         Guid userId,
         bool unreadOnly = false,
         CancellationToken ct = default,
-        bool includeMolting = false)
+        bool includeMolting = false,
+        bool activeMoltingOnly = false)
     {
         var list = await _uow.Notifications.FindAsync(
             n => n.UserId == userId && n.Channel != "delivery" && !n.IsDismissed
                 && (!unreadOnly || !n.IsRead), ct);
         if (!includeMolting || (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff)
             list = list.Where(notification => !IsMoltingNotification(notification)).ToList();
+        if (activeMoltingOnly)
+        {
+            var alertIds = list.Where(n => IsMoltingNotification(n) && n.AlertId.HasValue)
+                .Select(n => n.AlertId!.Value).Distinct().ToList();
+            if (alertIds.Count == 0)
+                return ApiResponse<IEnumerable<NotificationDto>>.Ok(Array.Empty<NotificationDto>());
+
+            var activeAlertIds = (await _uow.Alerts.FindAsync(
+                    alert => alertIds.Contains(alert.Id)
+                        && alert.IncidentType == "crab_molting"
+                        && alert.SourceType == "Box"
+                        && (alert.Status == AlertStatus.Active
+                            || alert.Status == AlertStatus.Acknowledged
+                            || alert.Status == AlertStatus.InProgress), ct))
+                .Select(alert => alert.Id).ToHashSet();
+            list = list.Where(n => IsMoltingNotification(n) && n.AlertId is Guid id && activeAlertIds.Contains(id))
+                .ToList();
+        }
         var ordered = list.OrderByDescending(n => n.CreatedAt).ToList();
         var evidenceByAlert = includeMolting
             ? await EvidenceImageUrlsByAlertAsync(ordered, ct)
@@ -142,7 +161,8 @@ public class NotificationService : INotificationService
 
         var now = DateTime.UtcNow;
         var crabReturnedToAlive = false;
-        if (crab.Status == CrabStatus.Molting)
+        var alertIsOpen = alert.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress;
+        if (alertIsOpen && crab.Status == CrabStatus.Molting)
         {
             var oldStatus = crab.Status;
             var oldCondition = crab.Condition;
@@ -167,7 +187,7 @@ public class NotificationService : INotificationService
             }, ct);
         }
 
-        if (alert.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress)
+        if (alertIsOpen)
         {
             alert.Status = AlertStatus.Resolved;
             alert.ResolvedAt = now;

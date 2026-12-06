@@ -1551,6 +1551,18 @@ createdCrabItems
 
         var detectionByCrab = latestDetections
             .ToDictionary(detection => detection.CrabId!.Value);
+        var currentBoxSources = currentBoxIds.Select(id => id.ToString("D")).ToList();
+        var closedMoltBoxes = (await _uow.Alerts.FindAsync(
+                alert => alert.IncidentType == "crab_molting"
+                    && alert.SourceType == "Box"
+                    && alert.SourceId != null
+                    && currentBoxSources.Contains(alert.SourceId),
+                ct))
+            .GroupBy(alert => alert.SourceId!)
+            .Where(group => group.All(alert =>
+                alert.Status is not (AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress)))
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.Ordinal);
 
         var result = crabs
             .Where(crab =>
@@ -1589,6 +1601,8 @@ createdCrabItems
                     detection.ResultJson,
                     IsBoxLevelMoltingDetection: !hasCrabDetection);
             })
+            .Where(candidate => !string.Equals(candidate.DetectionType, "molt", StringComparison.OrdinalIgnoreCase)
+                || !closedMoltBoxes.Contains(candidate.BoxId.ToString("D")))
             .OrderByDescending(candidate => candidate.DetectedAt)
             .Take(take)
             .ToList();

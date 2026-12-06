@@ -107,6 +107,36 @@ public sealed class HarvestAssignmentServiceTests
         });
     }
 
+    [Theory]
+    [InlineData(AlertStatus.Resolved, false)]
+    [InlineData(AlertStatus.Active, true)]
+    public async Task GetAiCandidates_FallbackDoesNotReviveClosedMoltingAlert(
+        AlertStatus status, bool expectedCandidate)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        fixture.UseManager();
+        fixture.Lines[0].Status = HarvestAssignmentLineStatus.Harvested;
+        var boxId = fixture.Crabs[0].BoxId!.Value;
+        fixture.AiDetections.Add(new AiDetection
+        {
+            BoxId = boxId,
+            FarmingAreaId = fixture.Assignment.FarmingAreaId,
+            DetectionType = "molt",
+            Status = "completed",
+            ModelVersion = "model-v1",
+            DetectedAt = DateTime.UtcNow
+        });
+        fixture.Alerts.Add(new Alert
+        {
+            IncidentType = "crab_molting", SourceType = "Box",
+            SourceId = boxId.ToString("D"), Status = status
+        });
+
+        var result = await fixture.Service.GetAiCandidatesAsync(fixture.Assignment.FarmingAreaId);
+
+        Assert.Equal(expectedCandidate, result.Data!.Any());
+    }
+
     [Fact]
     public async Task GetAiCandidates_ExpandsMoltingDetectionLinkedToCrabToOtherAliveCrabsInBox()
     {
@@ -1666,6 +1696,7 @@ public sealed class HarvestAssignmentServiceTests
         public List<MoltingRecord> MoltingRecords { get; }
         public List<CrabMortalityRecord> MortalityRecords { get; }
         public List<AiDetection> AiDetections { get; } = new();
+        public List<Alert> Alerts { get; } = new();
 
         public Mock<INotificationService> Notifications { get; } = new();
 
@@ -1918,6 +1949,8 @@ public sealed class HarvestAssignmentServiceTests
                 .Returns(CreateRepository(Crabs).Object);
             UnitOfWork.Setup(x => x.AiDetections)
                 .Returns(CreateRepository(AiDetections).Object);
+            UnitOfWork.Setup(x => x.Alerts)
+                .Returns(CreateRepository(Alerts).Object);
             UnitOfWork.Setup(x => x.FrozenLots)
                 .Returns(CreateRepository(FrozenLots).Object);
             UnitOfWork.Setup(x => x.FrozenCrabItems)

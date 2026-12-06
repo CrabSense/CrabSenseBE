@@ -183,8 +183,9 @@ public class NotificationsController : ControllerBase
     public async Task<IActionResult> GetMine(
         [FromQuery] bool unreadOnly = false,
         [FromQuery] bool includeMolting = false,
-        CancellationToken ct = default)
-        => Ok(await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting));
+        CancellationToken ct = default,
+        [FromQuery] bool activeMoltingOnly = false)
+        => Ok(await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting, activeMoltingOnly));
 
     /// <summary>[READ] Unread notification count of the current user</summary>
     [HttpGet("unread/count")]

@@ -7,7 +7,8 @@ namespace CrabSenseBE.Application.Interfaces;
 public interface INotificationService
 {
     Task<ApiResponse<IEnumerable<NotificationDto>>> GetByUserAsync(
-        Guid userId, bool unreadOnly = false, CancellationToken ct = default, bool includeMolting = false);
+        Guid userId, bool unreadOnly = false, CancellationToken ct = default, bool includeMolting = false,
+        bool activeMoltingOnly = false);
     Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(Guid userId, CancellationToken ct = default);
     Task<ApiResponse> MarkReadAsync(
         Guid id, Guid userId, bool isSystemAdmin = false, CancellationToken ct = default, bool includeMolting = false);
