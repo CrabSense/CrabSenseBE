@@ -21,16 +21,9 @@ public record FrozenLotDto(
 
 /// <summary>Yêu cầu tạo lô cua cấp đông.</summary>
 public record CreateFrozenLotRequest(
-    string LotCode,
-    Guid? HarvestVoucherId,
-    DateTime FrozenDate,
-    DateTime ExpiryDate,
-    decimal WeightKg,
-    string? Grade,
-    int Quantity,
+    Guid FarmingAreaId,
     string? StorageLocation,
-    Guid? FarmingAreaId = null,
-    bool IsOpenForInbound = false // Cho biết lot còn nhận cua từ các phiếu thu hoạch mới hay không
+    bool IsOpenForInbound = true // mặc định là lot mới tạo sẽ nhận cua từ các phiếu thu hoạch mới
 );
 
 /// <summary>Yêu cầu cập nhật lô cua cấp đông.</summary>

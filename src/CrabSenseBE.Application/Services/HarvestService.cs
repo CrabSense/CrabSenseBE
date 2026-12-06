@@ -186,7 +186,7 @@ public class HarvestService : IHarvestService
         var harvestAt = NormalizeUtc(request.HarvestDate);
 
         if (harvestAt > DateTime.UtcNow.AddMinutes(5))
-            throw AppException.BadRequest("HarvestDate cannot be in the future.");
+            throw AppException.BadRequest("Không thể sử dụng ngày thu hoạch trong tương lai.");
 
         if (request.HarvestDate == default)
         {

@@ -14,33 +14,71 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public sealed class FrozenStorageLifecycleTests
 {
-    [Theory]
-    [InlineData(HarvestStatus.PendingApproval)]
-    [InlineData(HarvestStatus.Approved)]
-    [InlineData(HarvestStatus.InProgress)]
-    public async Task CreateFrozenLot_rejects_harvest_before_final_confirmation(
-        HarvestStatus status)
-    {
-        var (service, uow, request) = Fixture(status);
-
-        var act = () => service.CreateAsync(request);
-
-        (await act.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
-        uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
-    }
-
     [Fact]
-    public async Task CreateFrozenLot_accepts_completed_harvest_in_assigned_area()
+    public async Task CreateFrozenLot_generates_code_dates_and_empty_unlinked_inventory()
     {
-        var (service, uow, request) = Fixture(HarvestStatus.Completed);
+        var areaId = Guid.NewGuid();
+        FrozenLot? addedLot = null;
 
+        var lots = new Mock<IRepository<FrozenLot>>();
+        lots.Setup(repo => repo.AnyAsync(
+                It.IsAny<Expression<Func<FrozenLot, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+        lots.Setup(repo => repo.AddAsync(
+                It.IsAny<FrozenLot>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<FrozenLot, CancellationToken>((lot, _) => addedLot = lot)
+            .Returns(Task.CompletedTask);
+
+        var uow = new Mock<IUnitOfWork>();
+        uow.Setup(unit => unit.FrozenLots).Returns(lots.Object);
+        uow.Setup(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(1);
+
+        var request = new CreateFrozenLotRequest(
+            FarmingAreaId: areaId,
+            StorageLocation: "  Kho A  ",
+            IsOpenForInbound: true);
+
+        // Dùng unscoped test mode để tập trung kiểm tra logic tạo lô,
+        // không kiểm tra phân quyền khu trong test này.
+        var service = new FrozenStorageService(
+            uow.Object,
+            null!,
+            Mock.Of<INotificationService>());
+
+        var beforeCreate = DateTime.UtcNow;
         var result = await service.CreateAsync(request);
+        var afterCreate = DateTime.UtcNow;
 
         result.Success.Should().BeTrue();
-        result.Data!.HarvestVoucherId.Should().Be(request.HarvestVoucherId);
-        uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
-    }
+        result.Data.Should().NotBeNull();
 
+        addedLot.Should().NotBeNull();
+        var lot = addedLot!;
+        lot.LotCode.Should().MatchRegex(@"^FZ-\d{8}-[A-F0-9]{32}$");
+        lot.FarmingAreaId.Should().Be(areaId);
+        lot.HarvestVoucherId.Should().BeNull();
+        lot.Grade.Should().BeNull();
+        lot.Quantity.Should().Be(0);
+        lot.WeightKg.Should().Be(0);
+        lot.Status.Should().Be(FrozenLotStatus.Available);
+        lot.StorageLocation.Should().Be("Kho A");
+        lot.IsOpenForInbound.Should().BeTrue();
+
+        lot.FrozenDate.Should().BeOnOrAfter(beforeCreate);
+        lot.FrozenDate.Should().BeOnOrBefore(afterCreate);
+        lot.ExpiryDate.Should().Be(lot.FrozenDate.AddYears(1));
+
+        result.Data!.LotCode.Should().Be(lot.LotCode);
+        result.Data.FrozenDate.Should().Be(lot.FrozenDate);
+        result.Data.ExpiryDate.Should().Be(lot.ExpiryDate);
+
+        uow.Verify(
+            unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
     [Fact]
     public async Task Public_crab_traceability_returns_frozen_and_source_lot_codes()
     {
@@ -136,7 +174,7 @@ public sealed class FrozenStorageLifecycleTests
         var currentUser = new Mock<ICurrentUserService>();
         currentUser.SetupGet(user => user.IsAuthenticated).Returns(true);
         currentUser.SetupGet(user => user.UserId).Returns(staffId);
-        
+
 
         var service = new FrozenStorageService(uow.Object, currentUser.Object, new Mock<INotificationService>().Object);
 
@@ -145,59 +183,5 @@ public sealed class FrozenStorageLifecycleTests
         result.Success.Should().BeTrue();
         result.Data!.LotCode.Should().Be("FZ-FROZEN-LOT-02");
         result.Data.Quantity.Should().Be(20);
-    }
-
-    private static (
-        FrozenStorageService Service,
-        Mock<IUnitOfWork> Uow,
-        CreateFrozenLotRequest Request) Fixture(HarvestStatus status)
-    {
-        var areaId = Guid.NewGuid();
-        var voucherId = Guid.NewGuid();
-        var userId = Guid.NewGuid();
-        var harvestDate = DateTime.UtcNow.Date;
-        var vouchers = new Mock<IRepository<HarvestVoucher>>();
-        vouchers.Setup(repo => repo.GetByIdAsync(
-                voucherId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new HarvestVoucher
-            {
-                Id = voucherId,
-                VoucherCode = "HAR-FROZEN",
-                FarmingAreaId = areaId,
-                HarvestDate = harvestDate,
-                Status = status
-            });
-        var lots = new Mock<IRepository<FrozenLot>>();
-        lots.Setup(repo => repo.AnyAsync(
-                It.IsAny<Expression<Func<FrozenLot, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
-        lots.Setup(repo => repo.AddAsync(
-                It.IsAny<FrozenLot>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-
-        var current = new Mock<ICurrentUserService>();
-        current.SetupGet(service => service.IsAuthenticated).Returns(true);
-        current.SetupGet(service => service.UserId).Returns(userId);
-        var uow = new Mock<IUnitOfWork>();
-        uow.Setup(unit => unit.HarvestVouchers).Returns(vouchers.Object);
-        uow.Setup(unit => unit.FrozenLots).Returns(lots.Object);
-        uow.SetupSingleAreaStaff(userId, areaId);
-        uow.Setup(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(1);
-        var request = new CreateFrozenLotRequest(
-            "FZ-COMPLETED",
-            voucherId,
-            harvestDate,
-            harvestDate.AddMonths(6),
-            0,
-            "M",
-            0,
-            "Kho A",
-            areaId);
-        return (
-            new FrozenStorageService(uow.Object, current.Object, new Mock<INotificationService>().Object),
-            uow,
-            request);
     }
 }
