@@ -1457,7 +1457,9 @@ createdCrabItems
             .ToList();
 
         var latestBoxDetections = completedDetections
-            .Where(detection => !detection.CrabId.HasValue && detection.BoxId.HasValue)
+            .Where(detection =>
+                detection.BoxId.HasValue
+                && (boxId == null || detection.BoxId == boxId))
             .GroupBy(detection => detection.BoxId!.Value)
             .Select(group => group
                 .OrderByDescending(detection => detection.DetectedAt)

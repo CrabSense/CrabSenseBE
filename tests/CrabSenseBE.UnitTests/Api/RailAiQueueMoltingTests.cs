@@ -65,6 +65,91 @@ public sealed class RailAiQueueMoltingTests
     }
 
     [Fact]
+    public async Task Molt_label_without_crab_id_does_not_mark_an_arbitrary_crab()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var areaId = Guid.NewGuid();
+        var rowId = Guid.NewGuid();
+        var boxId = Guid.NewGuid();
+        var crabId = Guid.NewGuid();
+        var mediaId = Guid.NewGuid();
+        await using (var db = new AppDbContext(options))
+        {
+            db.FarmingAreas.Add(new FarmingArea { Id = areaId, Code = "A15", Name = "A15" });
+            db.FarmingRows.Add(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "R1", Name = "R1" });
+            db.Boxes.Add(new Box { Id = boxId, FarmingRowId = rowId, Code = "A15-01" });
+            db.Crabs.Add(new Crab
+            {
+                Id = crabId,
+                BoxId = boxId,
+                Code = "CRAB-1",
+                Status = CrabStatus.Alive,
+                Condition = CrabCondition.Normal,
+                MoltingStage = "hard-shell"
+            });
+            db.MediaAssets.Add(new MediaAsset
+            {
+                Id = mediaId,
+                Category = "image",
+                FileName = "rail.jpg",
+                ContentType = "image/jpeg",
+                StorageKey = "k1",
+                IsShared = true,
+                BoxId = boxId,
+                SizeBytes = 8
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var detector = new Mock<ICrabMoltingDetectionClient>();
+        detector.Setup(x => x.DetectAsync(
+                It.IsAny<Stream>(),
+                "rail.jpg",
+                "image/jpeg",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CrabMoltingDetectionResult(
+                "molt",
+                "molt",
+                0.9m,
+                "v1",
+                "/api/v1/annotations/1"));
+        var files = new Mock<IMediaStorageService>();
+        files.Setup(x => x.DownloadAsync("k1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream([1, 2, 3]));
+        var alerts = new Mock<IAlertService>();
+        alerts.Setup(x => x.RaiseOnceAsync(
+            RailAiQueue.MoltingIncident,
+            "Box",
+            boxId.ToString("D"),
+            It.Is<string>(message => message.Contains("A15-01")),
+            NotificationTypeCodes.CrabMolting,
+            areaId,
+            It.IsAny<IReadOnlyDictionary<string, string?>>(),
+            It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+
+        await using (var db = new AppDbContext(options))
+        {
+            var queue = new RailAiQueue(
+                db,
+                NullLogger<RailAiQueue>.Instance,
+                detector.Object,
+                files.Object,
+                alerts.Object);
+            Assert.False(await queue.TryQueueAsync(mediaId));
+        }
+
+        alerts.VerifyAll();
+        await using var check = new AppDbContext(options);
+        var crab = await check.Crabs.SingleAsync();
+        Assert.Equal(CrabStatus.Alive, crab.Status);
+        Assert.Equal(CrabCondition.Normal, crab.Condition);
+        var detection = await check.AiDetections.SingleAsync();
+        Assert.Null(detection.CrabId);
+        Assert.Equal(boxId, detection.BoxId);
+    }
+
+    [Fact]
     public async Task Normal_label_does_not_raise_alert()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()

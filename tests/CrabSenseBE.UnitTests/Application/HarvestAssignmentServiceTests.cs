@@ -108,6 +108,41 @@ public sealed class HarvestAssignmentServiceTests
     }
 
     [Fact]
+    public async Task GetAiCandidates_ExpandsMoltingDetectionLinkedToCrabToOtherAliveCrabsInBox()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 2);
+        fixture.UseManager();
+        foreach (var line in fixture.Lines)
+            line.Status = HarvestAssignmentLineStatus.Harvested;
+
+        var detectedCrab = fixture.Crabs[0];
+        var detectedBoxId = detectedCrab.BoxId!.Value;
+        detectedCrab.Status = CrabStatus.Molting;
+        fixture.Crabs[1].BoxId = detectedBoxId;
+
+        fixture.AiDetections.Add(new AiDetection
+        {
+            CrabId = detectedCrab.Id,
+            BoxId = detectedBoxId,
+            FarmingAreaId = fixture.Assignment.FarmingAreaId,
+            InferenceJobId = Guid.NewGuid(),
+            DetectionType = "molt",
+            Confidence = 0.9m,
+            ModelVersion = "model-v1",
+            Status = "completed",
+            DetectedAt = DateTime.UtcNow
+        });
+
+        var result = await fixture.Service.GetAiCandidatesAsync(
+            fixture.Assignment.FarmingAreaId);
+
+        Assert.True(result.Success);
+        var candidate = Assert.Single(result.Data!);
+        Assert.Equal(fixture.Crabs[1].Id, candidate.CrabId);
+        Assert.True(candidate.IsBoxLevelMoltingDetection);
+    }
+
+    [Fact]
     public async Task GetAiCandidates_LaterNonMoltingBoxDetectionClearsBoxLevelCandidates()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 2);

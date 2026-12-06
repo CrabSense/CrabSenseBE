@@ -158,12 +158,12 @@ public sealed class RailAiQueue(
 
     private async Task MarkCrabMoltingAsync(Guid boxId, Guid? crabId, CancellationToken ct)
     {
-        var crab = crabId is Guid id
-            ? await db.Crabs.FirstOrDefaultAsync(x => x.Id == id, ct)
-            : await db.Crabs.Where(x => x.BoxId == boxId
-                    && (x.Status == CrabStatus.Alive || x.Status == CrabStatus.Molting || x.Status == CrabStatus.Quarantined))
-                .OrderByDescending(x => x.StockedAt)
-                .FirstOrDefaultAsync(ct);
+        if (crabId is not Guid id)
+            return;
+
+        var crab = await db.Crabs.FirstOrDefaultAsync(
+            x => x.Id == id && x.BoxId == boxId,
+            ct);
         if (crab is null)
             return;
         crab.Status = CrabStatus.Molting;
