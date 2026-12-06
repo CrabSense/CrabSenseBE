@@ -1359,7 +1359,7 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("DeviceId")
                         .HasColumnType("uuid");
 
-                    b.Property<int>("Gpio")
+                    b.Property<int?>("Gpio")
                         .HasColumnType("integer");
 
                     b.Property<bool>("IsPresent")

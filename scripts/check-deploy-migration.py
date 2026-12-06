@@ -18,6 +18,13 @@ RECONCILE_LINES = [
     'ALTER COLUMN "FarmingAreaId"',
     'DROP NOT NULL;',
 ]
+# 2026-12-06 08:50 (+07): only widen ControllerPorts.Gpio so an ADS1115 channel can omit a pin.
+GPIO_MIGRATION = "20261206085000_AllowControllerPortGpioNull"
+GPIO_LINES = [
+    'ALTER TABLE be."ControllerPorts"',
+    'ALTER COLUMN "Gpio"',
+    'DROP NOT NULL;',
+]
 INCIDENT_STATEMENT = 'ALTER TABLE be."Alerts" ALTER COLUMN "IncidentId" TYPE text;'
 BENCH_DELETE = 'DELETE FROM be."WaterBenchHardwareClaims" WHERE "StationId"=NEW."Id";'
 # Reviewed trigger definition from the immutable migration. Ignore indentation only.
@@ -121,6 +128,14 @@ def check(migration: str, sql: str) -> None:
             if normalized[i:i + len(RECONCILE_LINES)] == RECONCILE_LINES
         ]
         # Chỉ miễn đúng một câu ALTER COLUMN ... DROP NOT NULL của bảng assignment.
+        if len(starts) == 1:
+            excluded.add(starts[0] + 1)
+    if migration == GPIO_MIGRATION:
+        starts = [
+            i for i in range(len(normalized) - len(GPIO_LINES) + 1)
+            if normalized[i:i + len(GPIO_LINES)] == GPIO_LINES
+        ]
+        # Chỉ miễn đúng một câu cho phép GPIO trống trên ControllerPorts.
         if len(starts) == 1:
             excluded.add(starts[0] + 1)
     if migration == FROZEN_MIGRATION:

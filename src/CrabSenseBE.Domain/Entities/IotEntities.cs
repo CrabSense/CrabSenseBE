@@ -238,7 +238,7 @@ public class ControllerPort : BaseEntity
     public string PortCode { get; set; } = "";
     public string PortType { get; set; } = "";
     public int? Channel { get; set; }
-    public int Gpio { get; set; }
+    public int? Gpio { get; set; }
     public int? SecondaryGpio { get; set; }
     public string? ActiveLevel { get; set; }
     public string? SensorCode { get; set; }

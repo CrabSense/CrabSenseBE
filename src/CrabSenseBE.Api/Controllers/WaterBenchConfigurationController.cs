@@ -20,6 +20,28 @@ public sealed class WaterBenchConfigurationController(AppDbContext db,IUnitOfWor
 {
     private readonly FarmAreaScope scope=new(uow,user);
     public record RegisterRequest(Guid KioskId,string MasterHardwareId,string SlaveHardwareId);
+    [HttpGet("approved-controllers/{kioskId:guid}")]
+    [Authorize(Roles=AppRoles.FarmManage)]
+    public async Task<IActionResult> ApprovedControllers(Guid areaId,Guid kioskId,CancellationToken ct)
+    {
+        await scope.EnsureAsync(areaId,true,ct);
+        const string masterPrefix="waterbench-master-";
+        const string slavePrefix="waterbench-slave-";
+        var codes=await (from device in db.Devices.AsNoTracking()
+                         join kiosk in db.FarmKiosks.AsNoTracking() on device.KioskId equals (Guid?)kiosk.Id
+                         where kiosk.Id==kioskId && kiosk.FarmingAreaId==areaId && kiosk.Status!="Revoked"
+                            && device.FarmingAreaId==areaId && device.Status!=DeviceStatus.Maintenance
+                            && (device.EdgeState=="Approved" || device.EdgeState=="Online")
+                            && (device.DeviceCode.StartsWith(masterPrefix) || device.DeviceCode.StartsWith(slavePrefix))
+                         orderby device.DeviceCode
+                         select device.DeviceCode).Take(100).ToListAsync(ct);
+        var controllers=codes.Select(code=>code.StartsWith(masterPrefix,StringComparison.Ordinal)
+            ? new{role="master",hardwareId=code[masterPrefix.Length..]}
+            : new{role="slave",hardwareId=code[slavePrefix.Length..]})
+            .Where(x=>WaterBenchConfiguration.HardwareId(x.hardwareId));
+        return Ok(ApiResponse<object>.Ok(controllers.ToArray()));
+    }
+
     [HttpGet("station")]
     public async Task<IActionResult> Get(Guid areaId,CancellationToken ct)
     {

@@ -18,7 +18,7 @@ public record PortManifestItem(string PortCode, string Type, int? Channel, int G
 public record ControllerManifest(string DeviceCode, string HardwareModel, string FirmwareVersion, int ConfigVersion,
     IReadOnlyList<PortManifestItem> Ports,bool? CommandStorageReady=null,bool? SensorReadSupported=null,int? RssiDbm=null,long? FreeHeapBytes=null,long? UptimeSeconds=null);
 public record BindSensorPortRequest(Guid? SensorId);
-public record PortInventoryItem(Guid Id, string PortCode, string Type, int? Channel, int Gpio, int? SecondaryGpio,
+public record PortInventoryItem(Guid Id, string PortCode, string Type, int? Channel, int? Gpio, int? SecondaryGpio,
     string? ActiveLevel, string? SensorCode, int ConfigVersion, bool IsPresent, bool? ReportedOn,
     string CommissioningStatus, DateTime LastReportedAt);
 
@@ -132,6 +132,70 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
             c.RelayChannel == p.Channel.Value.ToString()) == 1).Select(p => p.Channel!.Value).ToArray();
         return Ok(ApiResponse<object>.Ok(new { configVersion = device.CapabilityVersion, ports = existing.Select(Map),
             boundOutputChannels = bound, hardwareControlDisabled = HardwareControlGuard.IsDisabled(configuration) }));
+    }
+
+    [HttpPost("water-inventory")]
+    [AllowAnonymous]
+    [RequestSizeLimit(16384)]
+    public async Task<IActionResult> AcceptWaterInventory(CancellationToken ct)
+    {
+        JsonDocument document;
+        try { document = await JsonDocument.ParseAsync(Request.Body, cancellationToken: ct); }
+        catch (JsonException) { throw AppException.BadRequest("Water bench inventory must be an object."); }
+        using (document)
+        {
+            var manifest = WaterBenchInventoryManifest.Read(document.RootElement);
+            var (denied, identity) = await EdgeKeyGuard.CheckDeviceAsync(Request, configuration, uow, manifest.DeviceCode, ct);
+            if (denied is not null) return denied;
+            if (identity!.IsLegacyCredential || identity.DeviceCode != manifest.DeviceCode)
+                return Unauthorized(new { success = false, message = "Device-specific credential required." });
+            var device = await uow.Devices.GetByIdAsync(identity.DeviceId, ct) ?? throw AppException.NotFound("Controller");
+            if (device.CapabilityVersion > manifest.Revision ||
+                device.CapabilityVersion == manifest.Revision && device.CapabilityHash != manifest.Hash)
+                throw AppException.Conflict("Stale or changed water bench inventory; increment revision.");
+            var existing = (await uow.ControllerPorts.FindAsync(p => p.DeviceId == device.Id, ct)).ToList();
+            var now = DateTime.UtcNow;
+            if (device.CapabilityHash != manifest.Hash)
+            {
+                if (existing.Count + manifest.Ports.Count(p => !existing.Any(x => x.PortCode == p.PortCode)) > 256)
+                    throw AppException.BadRequest("Controller port history limit reached.");
+                foreach (var old in existing.Where(p => !manifest.Ports.Any(x => x.PortCode == p.PortCode)))
+                {
+                    old.IsPresent = false; old.ReportedOn = null; old.CommissioningStatus = "Disabled";
+                    uow.ControllerPorts.Update(old);
+                }
+                foreach (var item in manifest.Ports)
+                {
+                    var port = existing.SingleOrDefault(p => p.PortCode == item.PortCode);
+                    var fresh = port is null;
+                    port ??= new ControllerPort { DeviceId = device.Id, PortCode = item.PortCode };
+                    if (fresh || !port.IsPresent || port.PortType != item.Type || port.Channel != item.Channel
+                        || port.Gpio != item.Gpio || port.SecondaryGpio != item.SecondaryGpio)
+                        port.CommissioningStatus = "Pending";
+                    port.PortType = item.Type; port.Channel = item.Channel; port.Gpio = item.Gpio;
+                    port.SecondaryGpio = item.SecondaryGpio; port.ActiveLevel = null; port.SensorCode = null;
+                    port.ConfigVersion = manifest.Revision; port.IsPresent = true; port.ReportedOn = null; port.LastReportedAt = now;
+                    if (fresh) { await uow.ControllerPorts.AddAsync(port, ct); existing.Add(port); }
+                    else uow.ControllerPorts.Update(port);
+                }
+                var versionKey = "water-inventory:" + manifest.Revision;
+                if (!await uow.ControllerEvents.AnyAsync(x => x.DeviceId == device.Id && x.EventKey == versionKey, ct))
+                    await uow.ControllerEvents.AddAsync(new ControllerEvent
+                    {
+                        DeviceId = device.Id, EventKey = versionKey, Kind = "manifest", InventoryRevision = manifest.Revision,
+                        CreatedAt = now, Summary = $"Accepted water bench inventory revision {manifest.Revision}; {manifest.Ports.Length} current ports",
+                        DetailsJson = JsonSerializer.Serialize(manifest.Ports)
+                    }, ct);
+                device.CapabilityVersion = manifest.Revision; device.CapabilityHash = manifest.Hash;
+                device.HardwareModel = manifest.HardwareModel;
+            }
+            foreach (var port in existing.Where(p => p.IsPresent)) { port.LastReportedAt = now; uow.ControllerPorts.Update(port); }
+            device.LastSeenAt = now; device.Status = DeviceStatus.Online; device.EdgeState = "Online";
+            uow.Devices.Update(device);
+            try { await uow.SaveChangesAsync(ct); }
+            catch (DbUpdateException) { throw AppException.Conflict("Concurrent capability update; retry the current manifest."); }
+            return Ok(ApiResponse<object>.Ok(new { configVersion = device.CapabilityVersion, ports = existing.Where(p => p.IsPresent).Select(Map) }));
+        }
     }
 
     public sealed record RelayObservation(int Channel, bool On);

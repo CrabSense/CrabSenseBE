@@ -22,6 +22,16 @@ class MigrationGuardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             guard.check(guard.INCIDENT_MIGRATION, guard.INCIDENT_STATEMENT + '\nDROP TABLE be."Alerts";')
 
+    def test_gpio_null_only_allows_controller_port_gpio(self):
+        ok = "\n".join(guard.GPIO_LINES)
+        guard.check(guard.GPIO_MIGRATION, ok)
+        with self.assertRaises(ValueError):
+            guard.check("20261206085000_Other", ok)
+        with self.assertRaises(ValueError):
+            guard.check(guard.GPIO_MIGRATION, ok.replace("DROP NOT NULL;", "TYPE text;"))
+        with self.assertRaises(ValueError):
+            guard.check(guard.GPIO_MIGRATION, ok + '\nALTER TABLE be."Devices" ALTER COLUMN "IpAddress" DROP NOT NULL;')
+
     def test_reconcile_only_allows_drop_not_null_on_farming_area(self):
         ok = "\n".join(guard.RECONCILE_LINES)
         guard.check(guard.RECONCILE_MIGRATION, ok)
