@@ -69,6 +69,7 @@ public static class DependencyInjection
         services.AddScoped<CameraRecordingLibrary>();
         services.AddScoped<CameraRecordingRetentionService>();
         services.AddHostedService<CameraRecordingRetentionWorker>();
+        services.AddHostedService<MoltingCycleWorker>();
         services.AddHostedService<CameraRecordingMonitor>();
         services.AddHostedService<DeviceMonitoringWorker>();
 

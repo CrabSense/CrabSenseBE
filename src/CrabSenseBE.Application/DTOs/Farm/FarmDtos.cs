@@ -293,6 +293,7 @@ public record CrabDto(
     decimal? CarapaceLengthMm = null,
     string? RowName = null,
     string? RowCode = null,
+    DateTime? MoltingStartedAt = null,
     string? AreaName = null,
     string? AreaCode = null,
     string? LotCode = null,

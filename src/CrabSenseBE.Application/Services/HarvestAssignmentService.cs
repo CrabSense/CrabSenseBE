@@ -987,6 +987,13 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             var oldMoltingStage = crab.MoltingStage;
 
             crab.Status = CrabStatus.Alive;
+            if (line.PendingMoltConfirmed)
+            {
+                crab.MoltingStartedAt = null;
+                crab.MoltedAt = line.CheckedAt ?? now;
+                crab.Condition = CrabCondition.Normal;
+                crab.MoltingStage = "hard-shell";
+            }
             if (line.PendingCondition.HasValue)
                 crab.Condition = line.PendingCondition.Value;
             if (line.PendingMoltingStage is not null)
@@ -1544,6 +1551,18 @@ createdCrabItems
 
         var detectionByCrab = latestDetections
             .ToDictionary(detection => detection.CrabId!.Value);
+        var currentBoxSources = currentBoxIds.Select(id => id.ToString("D")).ToList();
+        var closedMoltBoxes = (await _uow.Alerts.FindAsync(
+                alert => alert.IncidentType == "crab_molting"
+                    && alert.SourceType == "Box"
+                    && alert.SourceId != null
+                    && currentBoxSources.Contains(alert.SourceId),
+                ct))
+            .GroupBy(alert => alert.SourceId!)
+            .Where(group => group.All(alert =>
+                alert.Status is not (AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress)))
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.Ordinal);
 
         var result = crabs
             .Where(crab =>
@@ -1582,6 +1601,8 @@ createdCrabItems
                     detection.ResultJson,
                     IsBoxLevelMoltingDetection: !hasCrabDetection);
             })
+            .Where(candidate => !string.Equals(candidate.DetectionType, "molt", StringComparison.OrdinalIgnoreCase)
+                || !closedMoltBoxes.Contains(candidate.BoxId.ToString("D")))
             .OrderByDescending(candidate => candidate.DetectedAt)
             .Take(take)
             .ToList();
@@ -1722,6 +1743,7 @@ createdCrabItems
         await _uow.MoltingRecords.AddAsync(record, ct);
 
         crab.MoltedAt = confirmedAt;
+        crab.MoltingStartedAt = null;
         _uow.Crabs.Update(crab);
 
         if (oldStatus != crab.Status || oldCondition != crab.Condition)

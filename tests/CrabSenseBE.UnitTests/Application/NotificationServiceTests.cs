@@ -99,6 +99,123 @@ public class NotificationServiceTests
         n.IsRead.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(AlertStatus.Active, CrabStatus.Alive)]
+    [InlineData(AlertStatus.Resolved, CrabStatus.Molting)]
+    public async Task RejectMolting_OnlyOpenAlertResetsCrabAndBothDismissNotifications(
+        AlertStatus initialAlertStatus, CrabStatus expectedCrabStatus)
+    {
+        var user = new AppUser
+        {
+            Id = Guid.NewGuid(),
+            Role = UserRole.FarmAdministrator,
+            IsActive = true
+        };
+        var area = SetupArea(user);
+        var boxId = Guid.NewGuid();
+        var alertId = Guid.NewGuid();
+        var notification = new Notification
+        {
+            Id = Guid.NewGuid(),
+            UserId = user.Id,
+            AlertId = alertId,
+            TypeCode = NotificationTypeCodes.CrabMolting,
+            Body = "AI nhận diện cua lột tại hộp BOX-1."
+        };
+        var alert = new Alert
+        {
+            Id = alertId,
+            FarmingAreaId = area.Id,
+            IncidentType = "crab_molting",
+            SourceType = "Box",
+            SourceId = boxId.ToString(),
+            Status = initialAlertStatus
+        };
+        var crab = new Crab
+        {
+            Id = Guid.NewGuid(),
+            BoxId = boxId,
+            Status = CrabStatus.Molting,
+            Condition = CrabCondition.Molting,
+            MoltingStartedAt = DateTime.UtcNow.AddMinutes(-20)
+        };
+        var otherNotification = new Notification
+        {
+            Id = Guid.NewGuid(),
+            UserId = Guid.NewGuid(),
+            AlertId = alertId,
+            TypeCode = NotificationTypeCodes.CrabMolting,
+            Body = notification.Body
+        };
+
+        var users = new Mock<IRepository<AppUser>>();
+        users.Setup(r => r.GetByIdAsync(user.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(user);
+        _uow.Setup(u => u.Users).Returns(users.Object);
+
+        var notifications = new Mock<IRepository<Notification>>();
+        notifications.Setup(r => r.GetByIdAsync(
+                notification.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(notification);
+        notifications.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { notification, otherNotification });
+        notifications.Setup(r => r.Update(It.IsAny<Notification>()));
+        _uow.Setup(u => u.Notifications).Returns(notifications.Object);
+
+        var alerts = new Mock<IRepository<Alert>>();
+        alerts.Setup(r => r.GetByIdAsync(alertId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(alert);
+        alerts.Setup(r => r.Update(It.IsAny<Alert>()));
+        _uow.Setup(u => u.Alerts).Returns(alerts.Object);
+
+        var crabs = new Mock<IRepository<Crab>>();
+        crabs.Setup(r => r.GetByIdAsync(crab.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(crab);
+        crabs.Setup(r => r.Update(It.IsAny<Crab>()));
+        _uow.Setup(u => u.Crabs).Returns(crabs.Object);
+
+        var histories = new Mock<IRepository<CrabStatusHistory>>();
+        var addedHistories = new List<CrabStatusHistory>();
+        histories.Setup(r => r.AddAsync(
+                It.IsAny<CrabStatusHistory>(), It.IsAny<CancellationToken>()))
+            .Callback<CrabStatusHistory, CancellationToken>(
+                (history, _) => addedHistories.Add(history))
+            .Returns(Task.CompletedTask);
+        _uow.Setup(u => u.CrabStatusHistories).Returns(histories.Object);
+        _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(1);
+
+        var current = new Mock<ICurrentUserService>();
+        current.SetupGet(x => x.IsAuthenticated).Returns(true);
+        current.SetupGet(x => x.UserId).Returns(user.Id);
+        var service = new NotificationService(
+            _uow.Object, _httpClientFactory.Object, _logger.Object,
+            _fcm, _fallback, current.Object);
+
+        var result = await service.RejectMoltingAsync(
+            notification.Id, crab.Id, user.Id);
+
+        result.Success.Should().BeTrue();
+        crab.Status.Should().Be(expectedCrabStatus);
+        alert.Status.Should().Be(AlertStatus.Resolved);
+        notification.IsDismissed.Should().BeTrue();
+        otherNotification.IsDismissed.Should().BeTrue();
+        if (initialAlertStatus == AlertStatus.Active)
+        {
+            crab.Condition.Should().Be(CrabCondition.Normal);
+            crab.MoltingStartedAt.Should().BeNull();
+            addedHistories.Should().ContainSingle().Which.ChangedByUserId.Should().Be(user.Id);
+        }
+        else
+        {
+            crab.Condition.Should().Be(CrabCondition.Molting);
+            crab.MoltingStartedAt.Should().NotBeNull();
+            addedHistories.Should().BeEmpty();
+        }
+    }
+
     [Fact]
     public async Task GetUnreadCount_CountsOnlyUnread()
     {
@@ -181,6 +298,40 @@ public class NotificationServiceTests
         result.Data.Should().HaveCount(2);
         result.Data!.Select(notification => notification.TypeCode)
             .Should().Contain(NotificationTypeCodes.CrabMolting);
+    }
+
+    [Fact]
+    public async Task GetByUser_HarvestOnlyIncludesNotificationsWithAnOpenMoltingAlert()
+    {
+        var userId = Guid.NewGuid();
+        var active = new Alert { IncidentType = "crab_molting", SourceType = "Box", Status = AlertStatus.Active };
+        var resolved = new Alert { IncidentType = "crab_molting", SourceType = "Box", Status = AlertStatus.Resolved };
+        var items = new[]
+        {
+            new Notification { UserId = userId, AlertId = active.Id, TypeCode = NotificationTypeCodes.CrabMolting },
+            new Notification { UserId = userId, AlertId = resolved.Id, TypeCode = NotificationTypeCodes.CrabMolting },
+            new Notification { UserId = userId, TypeCode = NotificationTypeCodes.AssignmentAssigned }
+        };
+        var notifications = new Mock<IRepository<Notification>>();
+        notifications.Setup(repo => repo.FindAsync(
+            It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Notification, bool>> predicate, CancellationToken _) =>
+                items.AsQueryable().Where(predicate).ToList());
+        var alerts = new Mock<IRepository<Alert>>();
+        alerts.Setup(repo => repo.FindAsync(
+            It.IsAny<System.Linq.Expressions.Expression<Func<Alert, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Alert, bool>> predicate, CancellationToken _) =>
+                new[] { active, resolved }.AsQueryable().Where(predicate).ToList());
+        var users = new Mock<IRepository<AppUser>>();
+        users.Setup(repo => repo.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppUser { Id = userId, Role = UserRole.FarmManager });
+        _uow.Setup(u => u.Notifications).Returns(notifications.Object);
+        _uow.Setup(u => u.Alerts).Returns(alerts.Object);
+        _uow.Setup(u => u.Users).Returns(users.Object);
+
+        var result = await Create().GetByUserAsync(userId, includeMolting: true, activeMoltingOnly: true);
+
+        result.Data.Should().ContainSingle().Which.Id.Should().Be(items[0].Id);
     }
 
     [Fact]
