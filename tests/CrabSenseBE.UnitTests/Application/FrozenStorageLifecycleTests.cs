@@ -115,7 +115,7 @@ public sealed class FrozenStorageLifecycleTests
         var areaId = Guid.NewGuid();
         var lot = new FrozenLot
         {
-            LotCode = "FROZEN-LOT-02",
+            LotCode = "FZ-FROZEN-LOT-02",
             FarmingAreaId = areaId,
             Quantity = 20,
             WeightKg = 5m,
@@ -143,7 +143,7 @@ public sealed class FrozenStorageLifecycleTests
         var result = await service.GetLotByBarcodeAsync("fz-frozen-lot-02");
 
         result.Success.Should().BeTrue();
-        result.Data!.LotCode.Should().Be("FROZEN-LOT-02");
+        result.Data!.LotCode.Should().Be("FZ-FROZEN-LOT-02");
         result.Data.Quantity.Should().Be(20);
     }
 
