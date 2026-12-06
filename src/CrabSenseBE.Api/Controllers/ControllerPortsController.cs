@@ -154,6 +154,7 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
                 device.CapabilityVersion == manifest.Revision && device.CapabilityHash != manifest.Hash)
                 throw AppException.Conflict("Stale or changed water bench inventory; increment revision.");
             var existing = (await uow.ControllerPorts.FindAsync(p => p.DeviceId == device.Id, ct)).ToList();
+            var inserted = new HashSet<ControllerPort>();
             var now = DateTime.UtcNow;
             if (device.CapabilityHash != manifest.Hash)
             {
@@ -175,7 +176,7 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
                     port.PortType = item.Type; port.Channel = item.Channel; port.Gpio = item.Gpio;
                     port.SecondaryGpio = item.SecondaryGpio; port.ActiveLevel = null; port.SensorCode = null;
                     port.ConfigVersion = manifest.Revision; port.IsPresent = true; port.ReportedOn = null; port.LastReportedAt = now;
-                    if (fresh) { await uow.ControllerPorts.AddAsync(port, ct); existing.Add(port); }
+                    if (fresh) { await uow.ControllerPorts.AddAsync(port, ct); existing.Add(port); inserted.Add(port); }
                     else uow.ControllerPorts.Update(port);
                 }
                 var versionKey = "water-inventory:" + manifest.Revision;
@@ -189,7 +190,13 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
                 device.CapabilityVersion = manifest.Revision; device.CapabilityHash = manifest.Hash;
                 device.HardwareModel = manifest.HardwareModel;
             }
-            foreach (var port in existing.Where(p => p.IsPresent)) { port.LastReportedAt = now; uow.ControllerPorts.Update(port); }
+            // Update() on a port that was just added changes the insert into an
+            // update of a row that does not exist, and the save is rejected.
+            foreach (var port in existing.Where(p => p.IsPresent && !inserted.Contains(p)))
+            {
+                port.LastReportedAt = now;
+                uow.ControllerPorts.Update(port);
+            }
             device.LastSeenAt = now; device.Status = DeviceStatus.Online; device.EdgeState = "Online";
             uow.Devices.Update(device);
             try { await uow.SaveChangesAsync(ct); }
