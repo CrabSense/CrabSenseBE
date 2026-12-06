@@ -1527,11 +1527,11 @@ ConfirmHarvestVoucherInboundAsync(
             throw AppException.BadRequest("Lot barcode is required.");
 
         var barcode = barcodeValue.Trim().ToUpperInvariant();
-        if (!barcode.StartsWith("FL-", StringComparison.Ordinal))
+        if (!barcode.StartsWith("FZ-", StringComparison.Ordinal))
             throw AppException.BadRequest("Barcode không phải mã lô cấp đông.");
 
-        // Barcode FL-... chứa LotCode; truy vấn này chỉ phục vụ Staff đã đăng nhập.
-        var lotCode = barcode["FL-".Length..];
+        // Barcode FZ-... chứa LotCode; truy vấn này chỉ phục vụ Staff đã đăng nhập.
+        var lotCode = barcode["FZ-".Length..];
         var lot = await _uow.FrozenLots.FirstOrDefaultAsync(
             x => x.LotCode == lotCode,
             ct) ?? throw AppException.NotFound("Frozen lot");

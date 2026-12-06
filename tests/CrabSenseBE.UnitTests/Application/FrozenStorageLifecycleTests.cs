@@ -140,7 +140,7 @@ public sealed class FrozenStorageLifecycleTests
 
         var service = new FrozenStorageService(uow.Object, currentUser.Object, new Mock<INotificationService>().Object);
 
-        var result = await service.GetLotByBarcodeAsync("fl-frozen-lot-02");
+        var result = await service.GetLotByBarcodeAsync("fz-frozen-lot-02");
 
         result.Success.Should().BeTrue();
         result.Data!.LotCode.Should().Be("FROZEN-LOT-02");
