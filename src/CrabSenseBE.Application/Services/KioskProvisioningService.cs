@@ -140,7 +140,8 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         {
             if (!IsWaterBenchHardwareId(waterBench.MasterHardwareId) ||
                 !IsWaterBenchHardwareId(waterBench.SlaveHardwareId) ||
-                waterBench.MasterHardwareId == waterBench.SlaveHardwareId)
+                waterBench.MasterHardwareId == waterBench.SlaveHardwareId ||
+                waterBench.MasterOnline.HasValue != waterBench.SlaveOnline.HasValue)
                 throw AppException.BadRequest("Invalid WaterBench peer identities.");
 
             var masterCode = "waterbench-master-" + waterBench.MasterHardwareId;
@@ -151,12 +152,20 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                 d.Status != DeviceStatus.Maintenance &&
                 (d.EdgeState == "Approved" || d.EdgeState == "Online") &&
                 (d.DeviceCode == masterCode || d.DeviceCode == slaveCode), ct)).ToArray();
-            if (peers.Length == 2)
+            // Legacy reports still require both eligible peers. Explicit flags never refresh
+            // the other board's heartbeat and cannot bypass kiosk/area/approval scope.
+            if (waterBench.MasterOnline.HasValue || peers.Length == 2)
             {
                 foreach (var peer in peers)
                 {
-                    peer.LastSeenAt = now;
-                    peer.Status = DeviceStatus.Online;
+                    var online = peer.DeviceCode == masterCode
+                        ? waterBench.MasterOnline ?? true : waterBench.SlaveOnline ?? true;
+                    if (online)
+                    {
+                        peer.LastSeenAt = now;
+                        peer.Status = DeviceStatus.Online;
+                    }
+                    else peer.Status = DeviceStatus.Offline;
                 }
             }
         }
@@ -430,9 +439,21 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         await _areas.EnsureReadAsync(kiosk.FarmingAreaId, ct);
     }
 
-    private static EdgeControllerDto MapController(Device device, string? kioskCode) =>
-        new(device.Id, device.DeviceCode, device.MacAddress, device.IpAddress,
-            device.EdgeState, LinkStatus(device), device.KioskId, kioskCode, device.LastSeenAt);
+    private static EdgeControllerDto MapController(Device device, string? kioskCode)
+    {
+        var status = LinkStatus(device);
+        return new(device.Id, device.DeviceCode, device.MacAddress, device.IpAddress,
+            device.EdgeState, status, device.KioskId, kioskCode, device.LastSeenAt,
+            status switch
+            {
+                "Online" => "heartbeat_fresh",
+                "Warning" => "heartbeat_delayed",
+                "Offline" when device.LastSeenAt is null => "heartbeat_never_received",
+                "Offline" when device.Status != DeviceStatus.Online => "link_not_reported_online",
+                "Offline" => "heartbeat_expired",
+                _ => "authorization_or_maintenance"
+            });
+    }
 
     // 2026-12-03 14:05 (+07): "Kết nối" của controller tính theo heartbeat. Trước đây đã duyệt (Approved) thì luôn hiện Approved, không bao giờ Offline.
     private static string LinkStatus(Device device) => LinkStatus(device, DateTime.UtcNow);

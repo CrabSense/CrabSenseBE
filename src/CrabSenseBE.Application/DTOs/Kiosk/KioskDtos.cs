@@ -34,7 +34,8 @@ public record KioskSessionDto(
     string SiteCode,
     string Status);
 
-public sealed record KioskWaterBenchPeers(string MasterHardwareId, string SlaveHardwareId);
+public sealed record KioskWaterBenchPeers(string MasterHardwareId, string SlaveHardwareId,
+    bool? MasterOnline = null, bool? SlaveOnline = null);
 
 public record KioskResetDto(int KiosksRemoved, int ControllersUnlinked);
 
@@ -60,4 +61,5 @@ public record EdgeControllerDto(
     string LinkStatus,
     Guid? KioskId,
     string? KioskCode,
-    DateTime? LastSeenAt);
+    DateTime? LastSeenAt,
+    string? LinkReason = null);
