@@ -34,6 +34,8 @@ public record KioskSessionDto(
     string SiteCode,
     string Status);
 
+public sealed record KioskWaterBenchPeers(string MasterHardwareId, string SlaveHardwareId);
+
 public record KioskResetDto(int KiosksRemoved, int ControllersUnlinked);
 
 public record RegisterControllerRequest(

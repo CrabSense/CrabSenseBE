@@ -69,7 +69,7 @@ public sealed class KiosksController : ControllerBase
     [AllowAnonymous]
     [HttpPost("heartbeat")]
     public Task<IActionResult> Heartbeat([FromBody] KioskHeartbeatBody? body, CancellationToken ct)
-        => Execute(() => _kiosks.TouchAsync(EdgeKey(), body?.LanIp, ct));
+        => Execute(() => _kiosks.TouchAsync(EdgeKey(), body?.LanIp, ct, body?.WaterBench));
 
     [AllowAnonymous]
     [HttpGet("me")]
@@ -93,7 +93,7 @@ public sealed class KiosksController : ControllerBase
         }
     }
 
-    public sealed record KioskHeartbeatBody(string? LanIp);
+    public sealed record KioskHeartbeatBody(string? LanIp, KioskWaterBenchPeers? WaterBench = null);
 }
 
 [ApiController]

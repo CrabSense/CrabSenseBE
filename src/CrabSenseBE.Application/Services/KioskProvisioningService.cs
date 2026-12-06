@@ -126,18 +126,47 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             "Provisioning accepted.");
     }
 
-    public async Task<ApiResponse<KioskSessionDto>> TouchAsync(string secret, string? lanIp, CancellationToken ct = default)
+    public async Task<ApiResponse<KioskSessionDto>> TouchAsync(string secret, string? lanIp, CancellationToken ct = default,
+        KioskWaterBenchPeers? waterBench = null)
     {
         var (kiosk, area) = await GetActiveSessionEntitiesAsync(secret, ct);
 
         kiosk.Status = "Online";
-        kiosk.LastSeenAt = DateTime.UtcNow;
+        var now = DateTime.UtcNow;
+        kiosk.LastSeenAt = now;
         if (!string.IsNullOrWhiteSpace(lanIp))
             kiosk.LanIp = lanIp.Trim();
+        if (waterBench is not null)
+        {
+            if (!IsWaterBenchHardwareId(waterBench.MasterHardwareId) ||
+                !IsWaterBenchHardwareId(waterBench.SlaveHardwareId) ||
+                waterBench.MasterHardwareId == waterBench.SlaveHardwareId)
+                throw AppException.BadRequest("Invalid WaterBench peer identities.");
+
+            var masterCode = "waterbench-master-" + waterBench.MasterHardwareId;
+            var slaveCode = "waterbench-slave-" + waterBench.SlaveHardwareId;
+            var peers = (await _uow.Devices.FindAsync(d =>
+                d.KioskId == kiosk.Id && d.FarmingAreaId == kiosk.FarmingAreaId &&
+                d.FirmwareVersion == "waterbench-wifi-onboarding" &&
+                d.Status != DeviceStatus.Maintenance &&
+                (d.EdgeState == "Approved" || d.EdgeState == "Online") &&
+                (d.DeviceCode == masterCode || d.DeviceCode == slaveCode), ct)).ToArray();
+            if (peers.Length == 2)
+            {
+                foreach (var peer in peers)
+                {
+                    peer.LastSeenAt = now;
+                    peer.Status = DeviceStatus.Online;
+                }
+            }
+        }
         await _uow.SaveChangesAsync(ct);
         return ApiResponse<KioskSessionDto>.Ok(
             new KioskSessionDto(kiosk.Id, kiosk.Code, area.Code, kiosk.Status));
     }
+
+    private static bool IsWaterBenchHardwareId(string? value) =>
+        value is { Length: 12 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     public async Task<ApiResponse<KioskSessionDto>> GetSessionAsync(
         string secret,
