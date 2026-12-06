@@ -263,7 +263,9 @@ public class AiController : ControllerBase
     public async Task<IActionResult> DetectionImage(Guid detectionId, CancellationToken ct = default)
     {
         Response.Headers.CacheControl = "private, no-store";
-        return File(await _ai.GetDetectionImageAsync(detectionId, ct), "image/jpeg");
+        var image = await _ai.GetDetectionImageAsync(detectionId, ct);
+        Response.Headers["X-CrabSense-Image-Source"] = image.IsOriginal ? "original" : "annotated";
+        return File(image.Content, image.ContentType);
     }
 
     /// <summary>[CREATE] Submit AI feedback</summary>

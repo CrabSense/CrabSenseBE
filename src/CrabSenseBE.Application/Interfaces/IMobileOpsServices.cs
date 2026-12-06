@@ -47,10 +47,12 @@ public interface IManualInspectionService
     Task<ApiResponse<ManualInspectionDto>> GetByIdAsync(Guid id, CancellationToken ct = default);
 }
 
+public record AiDetectionImage(Stream Content, string ContentType, bool IsOriginal = false);
+
 public interface IAiOpsService
 {
     Task<ApiResponse<AiDetectionDto>> AnalyzeAsync(AiAnalyzeRequest req, CancellationToken ct = default);
-    Task<byte[]> GetDetectionImageAsync(Guid detectionId, CancellationToken ct = default);
+    Task<AiDetectionImage> GetDetectionImageAsync(Guid detectionId, CancellationToken ct = default);
     Task<ApiResponse<IEnumerable<AiDetectionDto>>> ListDetectionsAsync(
         Guid? boxId = null, Guid? mediaId = null, CancellationToken ct = default);
     /// <summary>Lọc theo khu (qua hộp→dãy→khu hoặc camera) và giới hạn số bản ghi mới nhất.</summary>
