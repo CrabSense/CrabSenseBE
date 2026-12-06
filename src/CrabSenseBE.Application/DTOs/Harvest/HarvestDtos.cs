@@ -405,4 +405,5 @@ public sealed record AiHarvestCandidateDto(
     string ModelVersion,
     Guid? MediaId,
     string? ImageContentUrl,
-    string? ResultJson);
+    string? ResultJson,
+    bool IsBoxLevelMoltingDetection = false);

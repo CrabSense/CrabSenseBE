@@ -1426,10 +1426,12 @@ createdCrabItems
 
         take = Math.Clamp(take, 1, 200);
 
-        var latestDetections = (await _uow.AiDetections.FindAsync(
+        var completedDetections = (await _uow.AiDetections.FindAsync(
                 detection => detection.FarmingAreaId == farmingAreaId
-                    && detection.CrabId != null
-                    && detection.Status == "completed",
+                    && detection.Status == "completed"
+                    && (detection.CrabId != null
+                        || (detection.BoxId != null
+                            && (boxId == null || detection.BoxId == boxId))),
                 ct))
             .Where(detection =>
                 detection.InferenceJobId.HasValue
@@ -1437,6 +1439,10 @@ createdCrabItems
                     detection.ModelVersion,
                     "crabsense-heuristic-v1",
                     StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var latestDetections = completedDetections
+            .Where(detection => detection.CrabId.HasValue)
             .GroupBy(detection => detection.CrabId!.Value)
             .Select(group => group
                 .OrderByDescending(detection => detection.DetectedAt)
@@ -1450,7 +1456,20 @@ createdCrabItems
                 StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        if (latestDetections.Count == 0)
+        var latestBoxDetections = completedDetections
+            .Where(detection => !detection.CrabId.HasValue && detection.BoxId.HasValue)
+            .GroupBy(detection => detection.BoxId!.Value)
+            .Select(group => group
+                .OrderByDescending(detection => detection.DetectedAt)
+                .ThenByDescending(detection => detection.CreatedAt)
+                .First())
+            .Where(detection => string.Equals(
+                detection.DetectionType,
+                "molt",
+                StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(detection => detection.BoxId!.Value);
+
+        if (latestDetections.Count == 0 && latestBoxDetections.Count == 0)
         {
             return ApiResponse<IEnumerable<AiHarvestCandidateDto>>.Ok(
                 Array.Empty<AiHarvestCandidateDto>());
@@ -1461,8 +1480,10 @@ createdCrabItems
             .Distinct()
             .ToList();
 
+        var boxIds = latestBoxDetections.Keys.ToList();
         var crabs = (await _uow.Crabs.FindAsync(
-                crab => crabIds.Contains(crab.Id)
+                crab => (crabIds.Contains(crab.Id)
+                        || (crab.BoxId != null && boxIds.Contains(crab.BoxId.Value)))
                     && crab.Status == CrabStatus.Alive // Chỉ chọn cua còn sống
                     && crab.BoxId != null,
                 ct))
@@ -1527,11 +1548,16 @@ createdCrabItems
                 crab.BoxId.HasValue
                 && boxes.TryGetValue(crab.BoxId.Value, out var currentBox)
                 && rows.ContainsKey(currentBox.FarmingRowId)
-                && detectionByCrab.ContainsKey(crab.Id))
+                && (detectionByCrab.ContainsKey(crab.Id)
+                    || latestBoxDetections.ContainsKey(currentBox.Id)))
             .Select(crab =>
             {
                 var currentBox = boxes[crab.BoxId!.Value];
-                var detection = detectionByCrab[crab.Id];
+                var hasCrabDetection = detectionByCrab.TryGetValue(
+                    crab.Id,
+                    out var crabDetection);
+                var detection =
+                    crabDetection ?? latestBoxDetections[currentBox.Id];
 
                 return new AiHarvestCandidateDto(
                     crab.Id,
@@ -1551,7 +1577,8 @@ createdCrabItems
                     detection.MediaId is Guid mediaId
                         ? $"/api/media/{mediaId}/content"
                         : null,
-                    detection.ResultJson);
+                    detection.ResultJson,
+                    IsBoxLevelMoltingDetection: !hasCrabDetection);
             })
             .OrderByDescending(candidate => candidate.DetectedAt)
             .Take(take)

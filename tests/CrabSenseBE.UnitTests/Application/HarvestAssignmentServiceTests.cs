@@ -51,6 +51,100 @@ public sealed class HarvestAssignmentServiceTests
     }
 
     [Fact]
+    public async Task GetAiCandidates_ExpandsBoxLevelMoltingDetectionToAliveCrabsInThatBox()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 2);
+        fixture.UseManager();
+        foreach (var line in fixture.Lines)
+            line.Status = HarvestAssignmentLineStatus.Harvested;
+
+        var detectedBoxId = fixture.Crabs[0].BoxId!.Value;
+        var additionalCrab = new Crab
+        {
+            Id = Guid.NewGuid(),
+            Code = "CRAB-EXTRA",
+            Status = CrabStatus.Alive,
+            Condition = CrabCondition.Normal,
+            StockedAt = DateTime.UtcNow.AddDays(-10),
+            BoxId = detectedBoxId
+        };
+        var nonAliveCrab = new Crab
+        {
+            Id = Guid.NewGuid(),
+            Code = "CRAB-MOLTING",
+            Status = CrabStatus.Molting,
+            Condition = CrabCondition.Normal,
+            StockedAt = DateTime.UtcNow.AddDays(-10),
+            BoxId = detectedBoxId
+        };
+        fixture.Crabs.Add(additionalCrab);
+        fixture.Crabs.Add(nonAliveCrab);
+
+        var detection = new AiDetection
+        {
+            BoxId = detectedBoxId,
+            FarmingAreaId = fixture.Assignment.FarmingAreaId,
+            InferenceJobId = Guid.NewGuid(),
+            DetectionType = "molt",
+            Confidence = 0.9m,
+            ModelVersion = "model-v1",
+            Status = "completed",
+            DetectedAt = DateTime.UtcNow
+        };
+        fixture.AiDetections.Add(detection);
+
+        var result = await fixture.Service.GetAiCandidatesAsync(
+            fixture.Assignment.FarmingAreaId);
+
+        Assert.True(result.Success);
+        Assert.Equal(
+            new HashSet<Guid> { fixture.Crabs[0].Id, additionalCrab.Id },
+            result.Data!.Select(candidate => candidate.CrabId).ToHashSet());
+        Assert.All(result.Data!, candidate =>
+        {
+            Assert.True(candidate.IsBoxLevelMoltingDetection);
+            Assert.Equal(detection.Id, candidate.DetectionId);
+        });
+    }
+
+    [Fact]
+    public async Task GetAiCandidates_LaterNonMoltingBoxDetectionClearsBoxLevelCandidates()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 2);
+        fixture.UseManager();
+        foreach (var line in fixture.Lines)
+            line.Status = HarvestAssignmentLineStatus.Harvested;
+
+        var boxId = fixture.Crabs[0].BoxId!.Value;
+        fixture.AiDetections.Add(new AiDetection
+        {
+            BoxId = boxId,
+            FarmingAreaId = fixture.Assignment.FarmingAreaId,
+            InferenceJobId = Guid.NewGuid(),
+            DetectionType = "molt",
+            ModelVersion = "model-v1",
+            Status = "completed",
+            DetectedAt = DateTime.UtcNow.AddMinutes(-1)
+        });
+        fixture.AiDetections.Add(new AiDetection
+        {
+            BoxId = boxId,
+            FarmingAreaId = fixture.Assignment.FarmingAreaId,
+            InferenceJobId = Guid.NewGuid(),
+            DetectionType = "no_detection",
+            ModelVersion = "model-v1",
+            Status = "completed",
+            DetectedAt = DateTime.UtcNow
+        });
+
+        var result = await fixture.Service.GetAiCandidatesAsync(
+            fixture.Assignment.FarmingAreaId);
+
+        Assert.True(result.Success);
+        Assert.Empty(result.Data!);
+    }
+
+    [Fact]
     public async Task AcceptAssignment_MovesAssignmentAndLinesToInProgress()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.Assigned, lineCount: 1);
