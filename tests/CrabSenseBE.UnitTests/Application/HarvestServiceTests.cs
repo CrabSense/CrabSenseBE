@@ -67,12 +67,20 @@ public class HarvestServiceTests
     // ─────────────────────────────────────────────────────────────────────────
 
     [Theory]
-    [InlineData(false, 0)]
-    [InlineData(true, 1)]
+    [InlineData(false, 0, 0, false, false)]
+    [InlineData(false, 0, -60, false, false)]
+    [InlineData(false, 0, -8640, true, false)]
+    [InlineData(false, 0, 6, true, false)]
+    [InlineData(true, 1, 0, false, false)]
+    [InlineData(false, 0, 0, true, true)]
     public async Task Create_VoucherWithLines_RecordsMoltOnlyWhenConfirmed(
         bool moltConfirmed,
-        int expectedMoltingRecords)
+        int expectedMoltingRecords,
+        int harvestOffsetMinutes,
+        bool expectFailure,
+        bool omitMeasurements)
     {
+        var now = DateTime.UtcNow;
         var currentUser = Guid.NewGuid();
         _currentUser.Setup(c => c.UserId).Returns(currentUser);
         _currentUser.Setup(c => c.IsAuthenticated).Returns(true);
@@ -85,7 +93,7 @@ public class HarvestServiceTests
             Id = crabId,
             Code = "CRAB-1",
             Status = CrabStatus.Alive,
-            StockedAt = DateTime.UtcNow.AddDays(-5),
+            StockedAt = now.AddDays(-5),
             MoltingStage = "hard",
             BoxId = boxId,
             BoxAllocations = new List<CrabBoxAllocation>()
@@ -223,7 +231,7 @@ public class HarvestServiceTests
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
         var request = new CreateHarvestVoucherRequest(
-            DateTime.UtcNow,
+            now.AddMinutes(harvestOffsetMinutes),
             "test harvest",
             new List<HarvestLineRequest>
             {
@@ -233,12 +241,20 @@ public class HarvestServiceTests
                     "M",
                     true,
                     MoltConfirmed: moltConfirmed,
-                    CarapaceLengthMm: moltConfirmed ? 72m : null,
-                    CarapaceWidthMm: moltConfirmed ? 61m : null)
+                    CarapaceLengthMm: omitMeasurements ? null : 72m,
+                    CarapaceWidthMm: omitMeasurements ? null : 61m)
             },
             FarmingAreaId: areaId);
 
-        var result = await Create(currentUser).CreateAsync(request);
+        var service = Create(currentUser);
+        if (expectFailure)
+        {
+            await Assert.ThrowsAsync<AppException>(
+                () => service.CreateAsync(request));
+            return;
+        }
+
+        var result = await service.CreateAsync(request);
 
         result.Success.Should().BeTrue();
         result.Data!.VoucherCode.Should().StartWith("HAR-");

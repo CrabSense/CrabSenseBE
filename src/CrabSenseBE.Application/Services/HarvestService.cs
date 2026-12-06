@@ -183,6 +183,10 @@ public class HarvestService : IHarvestService
         CancellationToken ct = default)
     {
         var requestLines = request.Lines?.ToList() ?? [];
+        var harvestAt = NormalizeUtc(request.HarvestDate);
+
+        if (harvestAt > DateTime.UtcNow.AddMinutes(5))
+            throw AppException.BadRequest("HarvestDate cannot be in the future.");
 
         if (request.HarvestDate == default)
         {
@@ -190,11 +194,6 @@ public class HarvestService : IHarvestService
                 "HarvestDate is required.");
         }
 
-        if (request.HarvestDate.ToUniversalTime() > DateTime.UtcNow.AddMinutes(5))
-        {
-            throw AppException.BadRequest(
-                "HarvestDate cannot be in the future.");
-        }
 
         var suppliedCrabIds = requestLines
             .Where(line => line.CrabId.HasValue)
@@ -223,7 +222,15 @@ public class HarvestService : IHarvestService
         await _harvestRecorder.ValidateCrabsAsync(
             suppliedCrabIds, assignedAreaId, checkAlreadyHarvested: true,
             currentVoucherId: null, ct: ct);
+        foreach (var crabId in suppliedCrabIds)
+        {
+            var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
+                ?? throw AppException.NotFound("Crab");
 
+            if (harvestAt < crab.StockedAt)
+                throw AppException.BadRequest(
+                    $"Thời điểm thu hoạch cua {crab.Code} phải sau ngày thả.");
+        }
         var performer = NormalizeNullable(request.PerformedByName)
             ?? await ResolveUserNameAsync(ct);
 
@@ -232,7 +239,7 @@ public class HarvestService : IHarvestService
         var voucher = new HarvestVoucher
         {
             VoucherCode = await _harvestRecorder.GenerateVoucherCodeAsync(ct),
-            HarvestDate = NormalizeUtc(request.HarvestDate),
+            HarvestDate = harvestAt,
             Status = HarvestStatus.Completed,
             Notes = NormalizeNullable(request.Notes),
             CreatedBy = _currentUser.UserId,
@@ -250,19 +257,18 @@ public class HarvestService : IHarvestService
                 requestLine,
                 ct);
             voucher.Lines.Add(line);
-            line.HarvestedAt = voucher.HarvestDate;
+            line.HarvestedAt = harvestAt;
+            if (!requestLine.CarapaceLengthMm.HasValue
+                || requestLine.CarapaceLengthMm.Value <= 0
+                || !requestLine.CarapaceWidthMm.HasValue
+                || requestLine.CarapaceWidthMm.Value <= 0)
+            {
+                throw AppException.BadRequest(
+                    "Cần nhập chiều dài và chiều rộng mai của cua thu hoạch.");
+            }
 
             if (requestLine.MoltConfirmed)
             {
-                if (!requestLine.CarapaceLengthMm.HasValue
-                    || requestLine.CarapaceLengthMm.Value <= 0
-                    || !requestLine.CarapaceWidthMm.HasValue
-                    || requestLine.CarapaceWidthMm.Value <= 0)
-                {
-                    throw AppException.BadRequest(
-                        "Cần nhập chiều dài và chiều rộng mai khi xác nhận cua đã lột.");
-                }
-
                 var crabId = requestLine.CrabId
                     ?? throw AppException.BadRequest(
                         "Xác nhận lột xác yêu cầu dòng thu hoạch có CrabId.");
@@ -299,7 +305,8 @@ public class HarvestService : IHarvestService
 
                 crab.MoltedAt = confirmedAt;
                 _uow.Crabs.Update(crab);
-        }}
+            }
+        }
 
         var openLots = (await _uow.FrozenLots.FindAsync(
     lot => lot.FarmingAreaId == assignedAreaId && lot.IsOpenForInbound,
@@ -330,7 +337,7 @@ public class HarvestService : IHarvestService
 
             line.HarvestedAt ??= voucher.HarvestDate;
             line.Result = "passed";
-            
+
             var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
                 ?? throw AppException.NotFound("Crab");
 
@@ -366,7 +373,7 @@ public class HarvestService : IHarvestService
             MapVoucherDetail(voucher, voucher.Lines, await AreaNameAsync(voucher.FarmingAreaId, ct)),
             $"Harvest voucher '{voucher.VoucherCode}' created.");
     }
-    
+
     // ─────────────────────────────────────────────────────────────────────────
     // Approval and execution workflow
     // ─────────────────────────────────────────────────────────────────────────
