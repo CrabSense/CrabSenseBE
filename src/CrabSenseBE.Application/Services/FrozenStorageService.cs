@@ -1531,10 +1531,8 @@ ConfirmHarvestVoucherInboundAsync(
             throw AppException.BadRequest("Barcode không phải mã lô cấp đông.");
 
         // Barcode FZ-... chứa LotCode; truy vấn này chỉ phục vụ Staff đã đăng nhập.
-        var lotCode = barcode["FZ-".Length..];
-        var lot = await _uow.FrozenLots.FirstOrDefaultAsync(
-            x => x.LotCode == lotCode,
-            ct) ?? throw AppException.NotFound("Frozen lot");
+        var lot = await _uow.FrozenLots.FirstOrDefaultAsync(x => "FZ-" + x.LotCode == barcode, ct) 
+        ?? throw AppException.NotFound("Frozen lot");
 
         await EnsureLotAreaAsync(lot, ct);
         return ApiResponse<FrozenLotDto>.Ok(MapToDto(lot));
