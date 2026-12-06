@@ -6595,6 +6595,43 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchControlSnapshot", b =>
+                {
+                    b.Property<Guid>("StationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BootId")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int>("ConfigurationVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("ConnectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ScheduleJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("StatusJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("StationId");
+
+                    b.ToTable("WaterBenchControlSnapshots", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_WaterBenchControlSnapshot_Json", "\"ConfigurationVersion\" >= 0 AND octet_length(\"StatusJson\") BETWEEN 2 AND 65536 AND octet_length(\"ScheduleJson\") BETWEEN 2 AND 16384 AND jsonb_typeof(\"StatusJson\"::jsonb) = 'object' AND jsonb_typeof(\"ScheduleJson\"::jsonb) = 'object'");
+                        });
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchEvidence", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6676,6 +6713,76 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                             t.HasCheckConstraint("CK_WaterBenchEvidence_Kind", "\"Kind\" IN ('inventory','connection_open','connection_closed','telemetry_observation','batch_start','batch_status','session','image_request','jpeg','sample_evidence','unassociated_sample_evidence','nh3_image_link','clean_status','operator_event','camera_error','clock_observation','command','command_outcome','schedule_slot')");
 
                             t.HasCheckConstraint("CK_WaterBenchEvidence_Payload", "\"PayloadSha256\" ~ '^[0-9a-f]{64}$' AND octet_length(\"PayloadJson\") BETWEEN 2 AND 65536 AND jsonb_typeof(\"PayloadJson\"::jsonb) = 'object'");
+                        });
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchOperatorCommand", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DispatchedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("OutcomeAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("RequestJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("RequestedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ResultMessage")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("StationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequestedByUserId");
+
+                    b.HasIndex("StationId", "CreatedAt");
+
+                    b.HasIndex("StationId", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("WaterBenchOperatorCommands", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_WaterBenchOperatorCommand_Request", "\"RequestId\" <> '00000000-0000-0000-0000-000000000000' AND \"RequestHash\" ~ '^[0-9a-f]{64}$' AND octet_length(\"RequestJson\") BETWEEN 2 AND 4096 AND jsonb_typeof(\"RequestJson\"::jsonb) = 'object'");
+
+                            t.HasCheckConstraint("CK_WaterBenchOperatorCommand_Status", "\"Status\" IN ('pending','dispatched','awaiting_ack','acknowledged','accepted','rejected','unknown_no_replay','expired')");
                         });
                 });
 
@@ -8697,8 +8804,32 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchControlSnapshot", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null)
+                        .WithMany()
+                        .HasForeignKey("StationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchEvidence", b =>
                 {
+                    b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null)
+                        .WithMany()
+                        .HasForeignKey("StationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchOperatorCommand", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("RequestedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null)
                         .WithMany()
                         .HasForeignKey("StationId")

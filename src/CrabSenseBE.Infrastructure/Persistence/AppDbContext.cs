@@ -208,6 +208,8 @@ public class AppDbContext : DbContext
     public DbSet<WaterBenchEvidence> WaterBenchEvidence => Set<WaterBenchEvidence>();
     public DbSet<WaterBenchResultAssessment> WaterBenchResultAssessments => Set<WaterBenchResultAssessment>();
     public DbSet<WaterBenchAiAttempt> WaterBenchAiAttempts => Set<WaterBenchAiAttempt>();
+    public DbSet<WaterBenchOperatorCommand> WaterBenchOperatorCommands => Set<WaterBenchOperatorCommand>();
+    public DbSet<WaterBenchControlSnapshot> WaterBenchControlSnapshots => Set<WaterBenchControlSnapshot>();
     public DbSet<WaterAssayChannel> WaterAssayChannels => Set<WaterAssayChannel>();
     public DbSet<WaterAnalysisBatch> WaterAnalysisBatches => Set<WaterAnalysisBatch>();
     public DbSet<WaterAnalysisSchedule> WaterAnalysisSchedules => Set<WaterAnalysisSchedule>();
