@@ -5,6 +5,7 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
+using Microsoft.Extensions.Logging;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -16,6 +17,7 @@ public class AiOpsService : IAiOpsService
     private readonly IMediaStorageService? _mediaStorage;
     private readonly ICrabMoltingDetectionClient? _moltingDetector;
     private readonly IAlertService? _alerts;
+    private readonly ILogger<AiOpsService>? _logger;
 
     internal const string MoltingIncident = "crab_molting";
 
@@ -24,7 +26,8 @@ public class AiOpsService : IAiOpsService
         ICurrentUserService? currentUser = null,
         IMediaStorageService? mediaStorage = null,
         ICrabMoltingDetectionClient? moltingDetector = null,
-        IAlertService? alerts = null)
+        IAlertService? alerts = null,
+        ILogger<AiOpsService>? logger = null)
     {
         _uow = uow;
         _areas = new FarmAreaScope(uow, currentUser);
@@ -32,6 +35,7 @@ public class AiOpsService : IAiOpsService
         _mediaStorage = mediaStorage;
         _moltingDetector = moltingDetector;
         _alerts = alerts;
+        _logger = logger;
     }
 
     public async Task<ApiResponse<AiDetectionDto>> AnalyzeAsync(
@@ -145,9 +149,18 @@ public class AiOpsService : IAiOpsService
             await _mediaStorage.EnsurePrivateAccessAsync(media.StorageKey, ct);
         await using var image = await _mediaStorage.DownloadAsync(media.StorageKey, ct);
         var result = await _moltingDetector.DetectAsync(image, media.FileName, contentType, ct);
+        var detectionId = Guid.NewGuid();
+        var area = await _uow.FarmingAreas.GetByIdAsync(row.FarmingAreaId, ct);
+        var annotationFolder = MediaStorageLayout.MoltingAnnotation(
+            MediaFolderPath.Leaf(row.FarmingAreaId, area?.Code),
+            MediaFolderPath.Leaf(row.Id, row.Code),
+            MediaFolderPath.Leaf(box.Id, box.Code), media.CreatedAt);
+        var annotationStorageKey = await AiAnnotationArchive.TrySaveAsync(
+            _mediaStorage, _moltingDetector, detectionId, result.AnnotatedImageUrl, annotationFolder, media.IsShared, _logger, ct);
 
         var detection = new AiDetection
         {
+            Id = detectionId,
             FarmingAreaId = row.FarmingAreaId,
             CrabId = media.CrabId,
             DeviceId = media.DeviceId,
@@ -164,6 +177,8 @@ public class AiOpsService : IAiOpsService
                 confidence = result.Confidence,
                 modelVersion = result.ModelVersion,
                 annotatedImageUrl = result.AnnotatedImageUrl,
+                annotationStorageKey,
+                annotationIsShared = media.IsShared,
                 // 2026-12-04 13:40 (+07): số object và xác suất để trang AI hiển thị như khi thử model.
                 objectCount = result.ObjectCount,
                 classifierMoltProbability = result.ClassifierMoltProbability,
@@ -214,7 +229,7 @@ public class AiOpsService : IAiOpsService
             "Image analyzed by the crab molting detection service.");
     }
 
-    public async Task<byte[]> GetDetectionImageAsync(Guid detectionId, CancellationToken ct = default)
+    public async Task<AiDetectionImage> GetDetectionImageAsync(Guid detectionId, CancellationToken ct = default)
     {
         if (detectionId == Guid.Empty)
             throw AppException.BadRequest("AI detection ID is required.");
@@ -234,12 +249,12 @@ public class AiOpsService : IAiOpsService
         else
             throw AppException.Forbidden("Không xác định được khu của AI detection.");
 
-        if (_moltingDetector is null)
-            throw new AppException("Dịch vụ nhận diện cua lột chưa được cấu hình.", 503);
         if (string.IsNullOrWhiteSpace(detection.ResultJson))
             throw AppException.NotFoundMessage("Annotated image is not available for this detection.");
 
         string annotationUrl;
+        string? storageKey;
+        bool isShared;
         try
         {
             using var result = JsonDocument.Parse(detection.ResultJson);
@@ -249,13 +264,61 @@ public class AiOpsService : IAiOpsService
                 string.IsNullOrWhiteSpace(url.GetString()))
                 throw AppException.NotFoundMessage("Annotated image is not available for this detection.");
             annotationUrl = url.GetString()!;
+            storageKey = result.RootElement.TryGetProperty("annotationStorageKey", out var key)
+                && key.ValueKind == JsonValueKind.String ? key.GetString() : null;
+            isShared = result.RootElement.TryGetProperty("annotationIsShared", out var shared)
+                && shared.ValueKind == JsonValueKind.True;
         }
         catch (JsonException)
         {
             throw AppException.Conflict("Stored AI detection result is invalid.");
         }
 
-        return await _moltingDetector.GetAnnotationAsync(annotationUrl, ct);
+        if (_mediaStorage is not null && !string.IsNullOrWhiteSpace(storageKey))
+        {
+            try
+            {
+                if (!isShared)
+                    await _mediaStorage.EnsurePrivateAccessAsync(storageKey, ct);
+                return new AiDetectionImage(await _mediaStorage.DownloadAsync(storageKey, ct), "image/jpeg");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger?.LogWarning(ex, "Could not load archived AI annotation for detection {DetectionId}", detectionId);
+            }
+        }
+
+        var imageError = new AppException("Dịch vụ nhận diện cua lột chưa được cấu hình.", 503);
+        if (_moltingDetector is not null)
+        {
+            try
+            {
+                var jpeg = await _moltingDetector.GetAnnotationAsync(annotationUrl, ct);
+                return new AiDetectionImage(new MemoryStream(jpeg, writable: false), "image/jpeg");
+            }
+            catch (AppException ex) when (ex.StatusCode is 404 or 502 or 503)
+            {
+                imageError = ex;
+                _logger?.LogWarning(ex, "Could not load upstream AI annotation for detection {DetectionId}", detectionId);
+            }
+        }
+
+        if (_mediaStorage is null || detection.MediaId is not Guid originalId)
+            throw imageError;
+
+        var original = await _uow.MediaAssets.GetByIdAsync(originalId, ct);
+        if (original is null || string.IsNullOrWhiteSpace(original.StorageKey))
+            throw imageError;
+
+        var originalType = original.ContentType.Trim().ToLowerInvariant();
+        if (originalType is not ("image/jpeg" or "image/png" or "image/webp"))
+            throw imageError;
+
+        await _mediaAreas.EnsureAsync(original, ct);
+        if (!original.IsShared)
+            await _mediaStorage.EnsurePrivateAccessAsync(original.StorageKey, ct);
+        return new AiDetectionImage(
+            await _mediaStorage.DownloadAsync(original.StorageKey, ct), originalType, IsOriginal: true);
     }
 
     private async Task<(string type, decimal confidence, string note, string health)> BuildHeuristicAsync(

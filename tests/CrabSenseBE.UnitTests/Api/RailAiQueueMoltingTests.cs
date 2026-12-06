@@ -32,7 +32,8 @@ public sealed class RailAiQueueMoltingTests
             db.MediaAssets.Add(new MediaAsset
             {
                 Id = mediaId, Category = "image", FileName = "rail.jpg", ContentType = "image/jpeg",
-                StorageKey = "k1", IsShared = true, BoxId = boxId, CrabId = crabId, SizeBytes = 8
+                StorageKey = "k1", IsShared = true, BoxId = boxId, CrabId = crabId, SizeBytes = 8,
+                CreatedAt = new DateTime(2026, 12, 6, 10, 0, 0, DateTimeKind.Utc)
             });
             await db.SaveChangesAsync();
         }
@@ -40,9 +41,14 @@ public sealed class RailAiQueueMoltingTests
         var detector = new Mock<ICrabMoltingDetectionClient>();
         detector.Setup(x => x.DetectAsync(It.IsAny<Stream>(), "rail.jpg", "image/jpeg", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CrabMoltingDetectionResult("molt", "molt", 0.9m, "v1", "/api/v1/annotations/1"));
+        detector.Setup(x => x.GetAnnotationAsync("/api/v1/annotations/1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([0xff, 0xd8, 0xff, 0xd9]);
         var files = new Mock<IMediaStorageService>();
         files.Setup(x => x.DownloadAsync("k1", It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream([1, 2, 3]));
+        files.Setup(x => x.UploadAsync(It.IsAny<Stream>(), It.IsAny<string>(), "image/jpeg",
+                "09_AI/NhanDienCuaLot/A15/R1/A15-01/2026/12/06", It.IsAny<CancellationToken>(), true))
+            .ReturnsAsync(new MediaUploadResult("drive-annotation", null, null, null, 4));
         var alerts = new Mock<IAlertService>();
         alerts.Setup(x => x.RaiseOnceAsync(
             RailAiQueue.MoltingIncident, "Box", boxId.ToString("D"),
@@ -61,7 +67,11 @@ public sealed class RailAiQueueMoltingTests
         var crab = await check.Crabs.SingleAsync();
         Assert.Equal(CrabStatus.Molting, crab.Status);
         Assert.Equal(CrabCondition.Molting, crab.Condition);
-        Assert.Equal("molt", (await check.AiDetections.SingleAsync()).DetectionType);
+        var detection = await check.AiDetections.SingleAsync();
+        Assert.Equal("molt", detection.DetectionType);
+        using var result = System.Text.Json.JsonDocument.Parse(detection.ResultJson!);
+        Assert.Equal("drive-annotation", result.RootElement.GetProperty("annotationStorageKey").GetString());
+        Assert.True(result.RootElement.GetProperty("annotationIsShared").GetBoolean());
     }
 
     [Fact]

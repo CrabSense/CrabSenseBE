@@ -1,4 +1,6 @@
 using System.Linq.Expressions;
+using System.Text.Json;
+using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Ops;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
@@ -109,6 +111,58 @@ public sealed class AiOpsMoltingAlertTests
                 It.IsAny<string?>(), It.IsAny<Guid?>(), It.IsAny<IReadOnlyDictionary<string, string?>?>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Theory]
+    [InlineData("drive-annotation", false, false, "image/jpeg")]
+    [InlineData("drive-annotation", true, false, "image/jpeg")]
+    [InlineData(null, false, true, "image/png")]
+    public async Task Detection_image_uses_archive_or_original_if_ai_file_is_missing(
+        string? annotationStorageKey, bool annotationIsShared, bool isOriginal, string contentType)
+    {
+        var areaId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var row = new FarmingRow { FarmingAreaId = areaId };
+        var box = new Box { FarmingRowId = row.Id };
+        var media = new MediaAsset
+        {
+            BoxId = box.Id, Category = "image", ContentType = "image/png", StorageKey = "original"
+        };
+        const string annotationUrl = "/api/v1/annotations/1";
+        var detection = new AiDetection
+        {
+            FarmingAreaId = areaId,
+            MediaId = media.Id,
+            ResultJson = JsonSerializer.Serialize(new { annotatedImageUrl = annotationUrl, annotationStorageKey, annotationIsShared })
+        };
+        var uow = new Mock<IUnitOfWork>();
+        uow.SetupSingleAreaManager(userId, areaId);
+        uow.Setup(x => x.MediaAssets).Returns(Repo(media));
+        uow.Setup(x => x.Boxes).Returns(Repo(box));
+        uow.Setup(x => x.FarmingRows).Returns(Repo(row));
+        uow.Setup(x => x.AiDetections).Returns(Repo(detection));
+        var current = new Mock<ICurrentUserService>();
+        current.SetupGet(x => x.IsAuthenticated).Returns(true);
+        current.SetupGet(x => x.UserId).Returns(userId);
+        var detector = new Mock<ICrabMoltingDetectionClient>();
+        detector.Setup(x => x.GetAnnotationAsync(annotationUrl, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new AppException("Dịch vụ ảnh annotate trả về HTTP 404.", 502));
+        var files = new Mock<IMediaStorageService>();
+        var expectedKey = annotationStorageKey ?? media.StorageKey;
+        files.Setup(x => x.DownloadAsync(expectedKey, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream([1]));
+
+        var image = await new AiOpsService(uow.Object, current.Object, files.Object, detector.Object)
+            .GetDetectionImageAsync(detection.Id);
+        await using var content = image.Content;
+
+        Assert.Equal(isOriginal, image.IsOriginal);
+        Assert.Equal(contentType, image.ContentType);
+        Assert.Equal(1, content.ReadByte());
+        files.Verify(x => x.EnsurePrivateAccessAsync(expectedKey, It.IsAny<CancellationToken>()),
+            annotationIsShared ? Times.Never() : Times.Once());
+        detector.Verify(x => x.GetAnnotationAsync(annotationUrl, It.IsAny<CancellationToken>()),
+            isOriginal ? Times.Once() : Times.Never());
     }
 
     private static IRepository<T> Repo<T>(params T[] rows) where T : class

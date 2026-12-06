@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
+using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
@@ -106,13 +107,26 @@ public sealed class RailAiQueue(
             var box = await db.Boxes.AsNoTracking().FirstOrDefaultAsync(x => x.Id == boxId, ct);
             if (box is null)
                 return;
-            var areaId = await AreaOfBoxAsync(boxId, ct);
+            var row = await db.FarmingRows.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.Id == box.FarmingRowId, ct);
+            var areaId = row?.FarmingAreaId;
+            var area = areaId is Guid id
+                ? await db.FarmingAreas.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct)
+                : null;
             if (!media.IsShared)
                 await storage.EnsurePrivateAccessAsync(media.StorageKey, ct);
             await using var image = await storage.DownloadAsync(media.StorageKey, ct);
             var result = await molt.DetectAsync(image, media.FileName, media.ContentType, ct);
+            var detectionId = Guid.NewGuid();
+            var annotationFolder = MediaStorageLayout.MoltingAnnotation(
+                MediaFolderPath.Leaf(areaId, area?.Code),
+                MediaFolderPath.Leaf(row?.Id, row?.Code),
+                MediaFolderPath.Leaf(boxId, box.Code), media.CreatedAt);
+            var annotationStorageKey = await AiAnnotationArchive.TrySaveAsync(
+                storage, molt, detectionId, result.AnnotatedImageUrl, annotationFolder, media.IsShared, logger, ct);
             var detection = new AiDetection
             {
+                Id = detectionId,
                 FarmingAreaId = areaId,
                 CrabId = media.CrabId,
                 DeviceId = media.DeviceId,
@@ -128,7 +142,9 @@ public sealed class RailAiQueue(
                     predictedLabel = result.PredictedLabel,
                     confidence = result.Confidence,
                     modelVersion = result.ModelVersion,
-                    annotatedImageUrl = result.AnnotatedImageUrl
+                    annotatedImageUrl = result.AnnotatedImageUrl,
+                    annotationStorageKey,
+                    annotationIsShared = media.IsShared
                 }),
                 Status = "completed",
                 DetectedAt = DateTime.UtcNow
@@ -167,12 +183,6 @@ public sealed class RailAiQueue(
         return crab is not null
             && AiMoltingCycle.ApplyDetection(crab, label, media.CreatedAt, DateTime.UtcNow).Started;
     }
-
-    private Task<Guid?> AreaOfBoxAsync(Guid boxId, CancellationToken ct)
-        => (from b in db.Boxes
-            join row in db.FarmingRows on b.FarmingRowId equals row.Id
-            where b.Id == boxId
-            select (Guid?)row.FarmingAreaId).FirstOrDefaultAsync(ct);
 
     internal static bool IsUsableImage(MediaAsset media)
         => media.Category == "image"
