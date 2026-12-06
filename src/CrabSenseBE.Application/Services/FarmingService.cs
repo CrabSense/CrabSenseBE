@@ -3663,6 +3663,7 @@ if (crab.InitialRegistrationDataVersion == 1 &&
             CarapaceLengthMm: c.CarapaceLengthMm,
             RowName: row?.Name,
             RowCode: row?.Code,
+            MoltingStartedAt: c.MoltingStartedAt,
             AreaName: area?.Name,
             AreaCode: area?.Code,
             LotCode: lot?.LotCode,

@@ -987,6 +987,13 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             var oldMoltingStage = crab.MoltingStage;
 
             crab.Status = CrabStatus.Alive;
+            if (line.PendingMoltConfirmed)
+            {
+                crab.MoltingStartedAt = null;
+                crab.MoltedAt = line.CheckedAt ?? now;
+                crab.Condition = CrabCondition.Normal;
+                crab.MoltingStage = "hard-shell";
+            }
             if (line.PendingCondition.HasValue)
                 crab.Condition = line.PendingCondition.Value;
             if (line.PendingMoltingStage is not null)
@@ -1722,6 +1729,7 @@ createdCrabItems
         await _uow.MoltingRecords.AddAsync(record, ct);
 
         crab.MoltedAt = confirmedAt;
+        crab.MoltingStartedAt = null;
         _uow.Crabs.Update(crab);
 
         if (oldStatus != crab.Status || oldCondition != crab.Condition)

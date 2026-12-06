@@ -134,10 +134,14 @@ public sealed class RailAiQueue(
             };
             detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
             db.AiDetections.Add(detection);
+            var startedNewMoltingCycle = false;
             if (result.Label == "molt")
-                await MarkCrabMoltingAsync(boxId, media.CrabId, ct);
+                startedNewMoltingCycle =
+                    await MarkCrabMoltingAsync(boxId, media.CrabId, ct);
             await db.SaveChangesAsync(ct);
-            if (result.Label == "molt" && alerts is not null)
+            if (result.Label == "molt"
+                && (startedNewMoltingCycle || media.CrabId is null)
+                && alerts is not null)
             {
                 await alerts.RaiseOnceAsync(
                     MoltingIncident,
@@ -156,20 +160,32 @@ public sealed class RailAiQueue(
         }
     }
 
-    private async Task MarkCrabMoltingAsync(Guid boxId, Guid? crabId, CancellationToken ct)
+    private async Task<bool> MarkCrabMoltingAsync(
+        Guid boxId,
+        Guid? crabId,
+        CancellationToken ct)
     {
         if (crabId is not Guid id)
-            return;
+            return false;
 
         var crab = await db.Crabs.FirstOrDefaultAsync(
             x => x.Id == id && x.BoxId == boxId,
             ct);
         if (crab is null)
-            return;
+            return false;
+        var now = DateTime.UtcNow;
+        if (crab.Status == CrabStatus.Molting
+            && crab.MoltingStartedAt.HasValue
+            && now - crab.MoltingStartedAt.Value < TimeSpan.FromHours(3))
+        {
+            return false;
+        }
         crab.Status = CrabStatus.Molting;
         crab.Condition = CrabCondition.Molting;
         crab.MoltingStage = "molting";
-        crab.UpdatedAt = DateTime.UtcNow;
+        crab.MoltingStartedAt = now;
+        crab.UpdatedAt = now;
+        return true;
     }
 
     private Task<Guid?> AreaOfBoxAsync(Guid boxId, CancellationToken ct)

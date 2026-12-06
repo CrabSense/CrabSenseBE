@@ -328,32 +328,6 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.ToTable("AiManagedServices", "be");
                 });
 
-            // 2026-12-04 13:58 (+07): đồng bộ snapshot với MoltingServiceSetting.
-            modelBuilder.Entity("CrabSenseBE.Domain.Entities.MoltingServiceSetting", b =>
-                {
-                    b.Property<int>("Id")
-                        .HasColumnType("integer");
-
-                    b.Property<byte[]>("ApiKeyCipher")
-                        .IsRequired()
-                        .HasColumnType("bytea");
-
-                    b.Property<string>("BaseUrl")
-                        .IsRequired()
-                        .HasMaxLength(300)
-                        .HasColumnType("character varying(300)");
-
-                    b.Property<DateTime>("UpdatedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<Guid?>("UpdatedByUserId")
-                        .HasColumnType("uuid");
-
-                    b.HasKey("Id");
-
-                    b.ToTable("MoltingServiceSettings", "be");
-                });
-
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.AiModelVersion", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1492,6 +1466,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("MoltingStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Notes")
                         .HasColumnType("text");
 
@@ -2327,6 +2304,17 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<int>("Cause")
                         .HasColumnType("integer");
+
+                    b.Property<string>("ConfirmationStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTime?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ConfirmedBy")
+                        .HasColumnType("uuid");
 
                     b.Property<Guid>("CrabId")
                         .HasColumnType("uuid");
@@ -4670,6 +4658,31 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.ToTable("MoltingRecords", "be");
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.MoltingServiceSetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer");
+
+                    b.Property<byte[]>("ApiKeyCipher")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("BaseUrl")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("MoltingServiceSettings", "be");
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.MonitoringWorkerState", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6739,19 +6752,44 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchSensorDiagnostic", b =>
                 {
-                    b.Property<Guid>("StationId").HasColumnType("uuid");
-                    b.Property<long>("Boot").HasColumnType("bigint");
-                    b.Property<long>("Sequence").HasColumnType("bigint");
-                    b.Property<int>("AgeMs").HasColumnType("integer");
-                    b.Property<int?>("PhPinMv").HasColumnType("integer");
-                    b.Property<int?>("TdsPinMv").HasColumnType("integer");
-                    b.Property<int?>("RtdRaw").HasColumnType("integer");
-                    b.Property<int?>("RtdFault").HasColumnType("integer");
-                    b.Property<DateTime>("ObservedAt").HasColumnType("timestamp with time zone");
-                    b.Property<DateTime>("ReceivedAt").HasColumnType("timestamp with time zone");
+                    b.Property<Guid>("StationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("Boot")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("AgeMs")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("ObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("PhPinMv")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("RtdFault")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("RtdRaw")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("Sequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<int?>("TdsPinMv")
+                        .HasColumnType("integer");
+
                     b.HasKey("StationId", "Boot");
+
                     b.HasIndex("StationId", "ReceivedAt");
-                    b.ToTable("WaterBenchSensorDiagnostics", "be", t=>t.HasCheckConstraint("CK_WaterBenchSensorDiagnostic_Raw","\"Boot\" BETWEEN 1 AND 4294967295 AND \"Sequence\" BETWEEN 1 AND 4294967295 AND \"AgeMs\" BETWEEN 0 AND 2999 AND (\"PhPinMv\" IS NULL OR \"PhPinMv\" BETWEEN 0 AND 2999) AND (\"TdsPinMv\" IS NULL OR \"TdsPinMv\" BETWEEN 0 AND 2999) AND ((\"RtdRaw\" IS NULL AND \"RtdFault\" IS NULL) OR (\"RtdRaw\" IS NOT NULL AND \"RtdFault\" IS NOT NULL AND \"RtdRaw\" BETWEEN 0 AND 32767 AND \"RtdFault\" BETWEEN 0 AND 255))"));
+
+                    b.ToTable("WaterBenchSensorDiagnostics", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_WaterBenchSensorDiagnostic_Raw", "\"Boot\" BETWEEN 1 AND 4294967295 AND \"Sequence\" BETWEEN 1 AND 4294967295 AND \"AgeMs\" BETWEEN 0 AND 2999 AND (\"PhPinMv\" IS NULL OR \"PhPinMv\" BETWEEN 0 AND 2999) AND (\"TdsPinMv\" IS NULL OR \"TdsPinMv\" BETWEEN 0 AND 2999) AND ((\"RtdRaw\" IS NULL AND \"RtdFault\" IS NULL) OR (\"RtdRaw\" IS NOT NULL AND \"RtdFault\" IS NOT NULL AND \"RtdRaw\" BETWEEN 0 AND 32767 AND \"RtdFault\" BETWEEN 0 AND 255))");
+                        });
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchStation", b =>
@@ -8685,8 +8723,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchSensorDiagnostic", b =>
                 {
-                    b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null).WithMany()
-                        .HasForeignKey("StationId").OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null)
+                        .WithMany()
+                        .HasForeignKey("StationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchStation", b =>

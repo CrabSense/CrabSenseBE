@@ -175,8 +175,31 @@ public class AiOpsService : IAiOpsService
         };
         detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
         await _uow.AiDetections.AddAsync(detection, ct);
+        var startedNewMoltingCycle = false;
+        if (result.Label == "molt" && media.CrabId is Guid mediaCrabId)
+        {
+            var pendingCrab = await _uow.Crabs.GetByIdAsync(mediaCrabId, ct);
+            if (pendingCrab is not null && pendingCrab.BoxId == box.Id)
+            {
+                var now = DateTime.UtcNow;
+                if (pendingCrab.Status != CrabStatus.Molting
+                    || !pendingCrab.MoltingStartedAt.HasValue
+                    || now - pendingCrab.MoltingStartedAt.Value >= TimeSpan.FromHours(3))
+                {
+                    pendingCrab.Status = CrabStatus.Molting;
+                    pendingCrab.Condition = CrabCondition.Molting;
+                    pendingCrab.MoltingStage = "molting";
+                    pendingCrab.MoltingStartedAt = now;
+                    pendingCrab.UpdatedAt = now;
+                    _uow.Crabs.Update(pendingCrab);
+                    startedNewMoltingCycle = true;
+                }
+            }
+        }
         await _uow.SaveChangesAsync(ct);
-        if (result.Label == "molt" && _alerts is not null)
+        if (result.Label == "molt"
+            && (startedNewMoltingCycle || media.CrabId is null)
+            && _alerts is not null)
         {
             await _alerts.RaiseOnceAsync(
                 MoltingIncident,
