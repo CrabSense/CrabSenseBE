@@ -11,6 +11,8 @@ public interface INotificationService
     Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(Guid userId, CancellationToken ct = default);
     Task<ApiResponse> MarkReadAsync(
         Guid id, Guid userId, bool isSystemAdmin = false, CancellationToken ct = default, bool includeMolting = false);
+    Task<ApiResponse> RejectMoltingAsync(
+        Guid notificationId, Guid crabId, Guid userId, CancellationToken ct = default);
     Task<ApiResponse> MarkAllReadAsync(
         Guid userId, CancellationToken ct = default, bool includeMolting = false);
 

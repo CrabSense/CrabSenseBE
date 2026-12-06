@@ -205,6 +205,20 @@ public class NotificationsController : ControllerBase
             id, _currentUser.UserId,
             User.IsInRole(AppRoles.SystemAdministrator), ct, includeMolting));
 
+    /// <summary>[UPDATE] Manager rejects an AI molting alert as a false positive.</summary>
+    [HttpPost("{id:guid}/reject-molting")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> RejectMolting(
+        Guid id,
+        [FromBody] RejectMoltingNotificationRequest req,
+        CancellationToken ct = default)
+    {
+        if (!_currentUser.IsAuthenticated || _currentUser.UserId == Guid.Empty)
+            throw AppException.Unauthorized();
+        return Ok(await _service.RejectMoltingAsync(
+            id, req.CrabId, _currentUser.UserId, ct));
+    }
+
     /// <summary>[READ] Notification channels (Telegram/Zalo/...) — admin only (ConfigJson chứa token)</summary>
     [HttpGet("channels")]
     [Authorize(Roles = AppRoles.Platform)]
