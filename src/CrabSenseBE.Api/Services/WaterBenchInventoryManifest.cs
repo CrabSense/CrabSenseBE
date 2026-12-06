@@ -26,8 +26,10 @@ public sealed record WaterBenchInventoryManifest(
             throw AppException.BadRequest("Water bench board does not match its role.");
         var hardwareId = Text(root, "hardwareId");
         if (!Regex.IsMatch(hardwareId, "^[0-9a-f]{12}$")) throw AppException.BadRequest("Water bench hardware ID is invalid.");
-        if (Bool(root, "outputsEnabled") || Bool(root, "rs485Enabled") || Bool(root, "cameraSupported") == master)
-            throw AppException.BadRequest("Water bench inventory flags do not match the locked onboarding manifest.");
+        var outputs = Bool(root, "outputsEnabled");
+        var espNow = root.TryGetProperty("espNowFlowEnabled", out _) && Bool(root, "espNowFlowEnabled");
+        if (outputs != espNow || Bool(root, "rs485Enabled") || Bool(root, "cameraSupported") == master)
+            throw AppException.BadRequest("Water bench inventory flags do not match the supported onboarding or ESP-NOW production manifest.");
         if (!root.TryGetProperty("ports", out var ports) || ports.ValueKind != JsonValueKind.Array)
             throw AppException.BadRequest("Water bench ports are missing.");
         var expected = master ? 19 : 13;

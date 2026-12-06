@@ -24,6 +24,16 @@ public sealed class WaterBenchInventoryManifestTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AcceptsEspNowProductionManifest(bool master)
+    {
+        var json = Manifest(master).Replace("\"outputsEnabled\":false", "\"outputsEnabled\":true,\"espNowFlowEnabled\":true", StringComparison.Ordinal);
+        var production = WaterBenchInventoryManifest.Read(Parse(json));
+        production.Hash.Should().Be(WaterBenchInventoryManifest.Read(Parse(Manifest(master))).Hash);
+    }
+
+    [Theory]
     [InlineData("outputsEnabled")]
     [InlineData("remoteControl")]
     public void RejectsAManifestThatClaimsControl(string field)
