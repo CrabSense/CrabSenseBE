@@ -77,82 +77,39 @@ public class FrozenStorageService : IFrozenStorageService
         CreateFrozenLotRequest request,
         CancellationToken ct = default)
     {
-        ValidateCreateRequest(request);
 
-        var normalizedLotCode = NormalizeLotCode(request.LotCode);
-        var normalizedGrade = NormalizeGrade(request.Grade);
-        var normalizedLocation = NormalizeOptionalText(request.StorageLocation);
+        var frozenAt = DateTime.UtcNow;
+        var expiryAt = frozenAt.AddYears(1);
+        var generatedLotCode =
+            $"FZ-{frozenAt:yyyyMMdd}-{Guid.NewGuid():N}".ToUpperInvariant();
 
-        var duplicatedCode = await _uow.FrozenLots.AnyAsync(
-            x => x.LotCode == normalizedLotCode,
-            ct);
+        if (request.FarmingAreaId == Guid.Empty)
+            throw AppException.BadRequest("Cần xác định khu cho lô cấp đông.");
 
-        if (duplicatedCode)
+        if (await _uow.FrozenLots.AnyAsync(
+                lot => lot.LotCode == generatedLotCode,
+                ct))
         {
             throw AppException.Conflict(
-                $"Mã lô cấp đông '{normalizedLotCode}' đã tồn tại.");
+                $"Mã lô cấp đông '{generatedLotCode}' đã tồn tại.");
         }
 
-        Guid? voucherAreaId = null;
-        if (request.HarvestVoucherId.HasValue)
-        {
-            var harvestVoucher = await _uow.HarvestVouchers.GetByIdAsync(
-                request.HarvestVoucherId.Value,
-                ct);
-
-            if (harvestVoucher is null)
-            {
-                throw AppException.BadRequest(
-                    "Phiếu thu hoạch được chọn không tồn tại.");
-            }
-            if (harvestVoucher.Status != HarvestStatus.Completed)
-                throw AppException.Conflict(
-                    "Chỉ được tạo lô đông từ phiếu thu hoạch đã được xác nhận hoàn tất.");
-
-            if (request.FrozenDate.Date < harvestVoucher.HarvestDate.Date)
-            {
-                throw AppException.BadRequest(
-                    "Ngày cấp đông không được trước ngày thu hoạch.");
-            }
-            voucherAreaId = harvestVoucher.FarmingAreaId;
-            if (voucherAreaId is null || voucherAreaId == Guid.Empty)
-                throw AppException.Conflict("Phiếu thu hoạch chưa xác định khu sở hữu; cần đối soát trước khi cấp đông.");
-        }
-
-        var areaId = request.FarmingAreaId ?? voucherAreaId;
-        if (areaId is not Guid ownerAreaId || ownerAreaId == Guid.Empty)
-            throw AppException.BadRequest("Lô đông phải xác định khu sở hữu.");
-        if (voucherAreaId is Guid harvestAreaId && harvestAreaId != ownerAreaId)
-            throw AppException.BadRequest("Lô đông và phiếu thu hoạch phải thuộc cùng một khu.");
-        if (request.IsOpenForInbound)
-        {
-            // K nhận HarvestVoucherId khi tạo lô
-            if (request.HarvestVoucherId.HasValue)
-                throw AppException.BadRequest("Không gán HarvestVoucherId vào tạo thời điểm này");
-
-            // Chặn tạo lot mở thứ hai trong cùng khu.
-            if (await _uow.FrozenLots.AnyAsync(
-                    x => x.FarmingAreaId == ownerAreaId && x.IsOpenForInbound,
-                    ct))
-                throw AppException.Conflict("Khu này đã có lô cấp đông đang mở. Hãy đóng lô hiện tại trước.");
-        }
-        await _areas.EnsureAsync(ownerAreaId, manage: false, ct);
+        await _areas.EnsureAsync(request.FarmingAreaId, manage: true, ct);
 
         var lot = new FrozenLot
         {
-            LotCode = normalizedLotCode,
-            HarvestVoucherId = request.HarvestVoucherId,
-            FarmingAreaId = ownerAreaId,
-            FrozenDate = DateTime.SpecifyKind(request.FrozenDate.Date, DateTimeKind.Utc),
-            ExpiryDate = DateTime.SpecifyKind(request.ExpiryDate.Date, DateTimeKind.Utc),
+            LotCode = generatedLotCode,
+            HarvestVoucherId = null,
+            FarmingAreaId = request.FarmingAreaId,
+            FrozenDate = frozenAt,
+            ExpiryDate = expiryAt,
             WeightKg = 0,
-            Grade = normalizedGrade,
             Quantity = 0,
+            Grade = null,
             Status = FrozenLotStatus.Available,
-            StorageLocation = normalizedLocation,
+            StorageLocation = NormalizeOptionalText(request.StorageLocation),
             IsOpenForInbound = request.IsOpenForInbound
         };
-
         await _uow.FrozenLots.AddAsync(lot, ct);
         await _uow.SaveChangesAsync(ct);
 
@@ -1530,7 +1487,7 @@ ConfirmHarvestVoucherInboundAsync(
         if (!barcode.StartsWith("FZ-", StringComparison.Ordinal))
             throw AppException.BadRequest("Barcode không phải mã lô cấp đông.");
 
-        var lot = await _uow.FrozenLots.FirstOrDefaultAsync(x => x.LotCode == barcode, ct) 
+        var lot = await _uow.FrozenLots.FirstOrDefaultAsync(x => x.LotCode == barcode, ct)
         ?? throw AppException.NotFound("Frozen lot");
 
         await EnsureLotAreaAsync(lot, ct);
@@ -1589,26 +1546,6 @@ ConfirmHarvestVoucherInboundAsync(
             item.OutboundTransactionId);
     }
     //helper//
-
-    private static void ValidateCreateRequest(CreateFrozenLotRequest request)
-    {
-        if (string.IsNullOrWhiteSpace(request.LotCode))
-        {
-            throw AppException.BadRequest(
-                "Mã lô cấp đông không được để trống.");
-        }
-
-        ValidateCommonFields(
-            request.FrozenDate,
-            request.ExpiryDate,
-            requirePositiveInventory: false,
-            request.WeightKg,
-            request.Quantity,
-            request.Grade);
-        if (request.WeightKg != 0 || request.Quantity != 0)
-            throw AppException.BadRequest(
-                "POST /api/frozen-lots chỉ tạo thông tin lô. Số tồn phải được ghi qua phiếu nhập kho.");
-    }
 
     private static void ValidateUpdateRequest(UpdateFrozenLotRequest request)
     {
