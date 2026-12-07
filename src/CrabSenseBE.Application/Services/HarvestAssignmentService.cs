@@ -95,12 +95,10 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
                 ?? throw AppException.NotFound("Crab");
 
-            // Luồng hiện tại giao task cho cua còn sống.
-            if (crab.Status != CrabStatus.Alive)
+            if (crab.Status is not (CrabStatus.Alive or CrabStatus.Molting))
             {
                 throw AppException.Conflict(
-                    $"Chỉ cua có trạng thái Alive mới được gán vào Assignment. " +
-                    $"Cua {crab.Code} hiện có trạng thái {crab.Status}.");
+                    $"Cua {crab.Code} phải đang nuôi hoặc đang lột xác để được giao nhiệm vụ.");
             }
 
             if (crab.BoxId is not Guid boxId)
