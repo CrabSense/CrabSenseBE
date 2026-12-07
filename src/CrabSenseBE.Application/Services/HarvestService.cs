@@ -18,16 +18,19 @@ public class HarvestService : IHarvestService
     private readonly FarmAreaScope _areas;
 
     private readonly HarvestRecorder _harvestRecorder;
+    private readonly INotificationService? _notifications;
 
     public HarvestService(
         IUnitOfWork uow,
         ICurrentUserService currentUser,
-        HarvestRecorder harvestRecorder)
+        HarvestRecorder harvestRecorder,
+        INotificationService? notifications = null)
     {
         _uow = uow;
         _currentUser = currentUser;
         _areas = new FarmAreaScope(uow, currentUser);
         _harvestRecorder = harvestRecorder;
+        _notifications = notifications;
     }
 
     public async Task<ApiResponse<HarvestVoucherDetailDto>> GetByIdAsync(
@@ -368,6 +371,16 @@ public class HarvestService : IHarvestService
         await SaveWorkflowAsync(
             "Dữ liệu thu hoạch hoặc Frozen Lot vừa được cập nhật; vui lòng tải lại.",
             ct);
+
+        if (_notifications is not null &&
+            (await _areas.CurrentUserAsync(ct))?.Role == UserRole.FarmStaff)
+        {
+            await _notifications.NotifyAsync(
+                NotificationTypeCodes.DirectHarvestRecorded,
+                $"{performer} đã thu hoạch {voucher.TotalQuantity} cua. Phiếu {voucher.VoucherCode}.",
+                areaId: assignedAreaId,
+                ct: ct);
+        }
 
         return ApiResponse<HarvestVoucherDetailDto>.Ok(
             MapVoucherDetail(voucher, voucher.Lines, await AreaNameAsync(voucher.FarmingAreaId, ct)),

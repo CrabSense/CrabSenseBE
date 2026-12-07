@@ -83,22 +83,15 @@ public class MortalityService : IMortalityService
             CarapaceWidthMm = request.CarapaceWidthMm ?? crab.CarapaceWidthMm,
             CarapaceLengthMm = request.CarapaceLengthMm ?? crab.CarapaceLengthMm,
             BoxId = boxId == Guid.Empty ? null : boxId,
-            ConfirmationStatus = "Pending"
+            ConfirmationStatus = "Confirmed"
         };
 
-        var harvestOpen = await _uow.HarvestAssignmentLines.AnyAsync(
-            line => line.CrabId == crab.Id
-                && line.Status == HarvestAssignmentLineStatus.InProgress,
-            cancellationToken);
-        if (harvestOpen)
-            await MarkDeadAsync(crab, mortalityRecord, recordedBy, request.Notes, recordedBy, cancellationToken);
-        else
-            await MarkPendingAsync(crab, recordedBy, request.Notes, cancellationToken);
+        await MarkDeadAsync(crab, mortalityRecord, request.Notes, recordedBy, cancellationToken);
 
         await _uow.CrabMortalityRecords.AddAsync(mortalityRecord, cancellationToken);
         await _uow.SaveChangesAsync(cancellationToken);
         var dto = await ToDtoAsync(mortalityRecord, crab, boxId, cancellationToken);
-        await NotifyPendingAsync(mortalityRecord, crab, dto, cancellationToken);
+        await NotifyRecordedAsync(crab, dto, cancellationToken);
         return dto;
     }
 
@@ -120,7 +113,7 @@ public class MortalityService : IMortalityService
             await _areas.EnsureBoxAsync(boxId, manage: false, cancellationToken);
 
         if (request.Confirmed)
-            await MarkDeadAsync(crab, record, record.RecordedBy, record.Notes, confirmedBy, cancellationToken);
+            await MarkDeadAsync(crab, record, record.Notes, confirmedBy, cancellationToken);
         else
             await RejectPendingAsync(crab, record, confirmedBy, cancellationToken);
 
@@ -225,31 +218,9 @@ public class MortalityService : IMortalityService
         return MapDto(record, null, box, row, area);
     }
 
-    private async Task MarkPendingAsync(Crab crab, Guid recordedBy, string? notes, CancellationToken cancellationToken)
-    {
-        var oldStatus = crab.Status;
-        var oldCondition = crab.Condition;
-        crab.Status = CrabStatus.PendingDeath;
-        crab.Condition = CrabCondition.Problem;
-        _uow.Crabs.Update(crab);
-        await _uow.CrabStatusHistories.AddAsync(new CrabStatusHistory
-        {
-            CrabId = crab.Id,
-            OldCondition = oldCondition,
-            NewCondition = CrabCondition.Problem,
-            OldStatus = oldStatus,
-            NewStatus = CrabStatus.PendingDeath,
-            ChangedAt = DateTime.UtcNow,
-            Source = "mortality",
-            Reason = notes,
-            ChangedByUserId = recordedBy
-        }, cancellationToken);
-    }
-
     private async Task MarkDeadAsync(
         Crab crab,
         CrabMortalityRecord record,
-        Guid recordedBy,
         string? notes,
         Guid confirmedBy,
         CancellationToken cancellationToken)
@@ -259,6 +230,7 @@ public class MortalityService : IMortalityService
         var oldCondition = crab.Condition;
         crab.Status = CrabStatus.Dead;
         crab.Condition = CrabCondition.Dead;
+        crab.MoltingStartedAt = null;
         crab.BoxId = null;
         if (record.WeightGram is decimal measuredWeight)
             crab.WeightGram = measuredWeight;
@@ -326,39 +298,20 @@ public class MortalityService : IMortalityService
         return MapDto(record, crab.Tag, box, row, area);
     }
 
-    private async Task NotifyPendingAsync(
-        CrabMortalityRecord record,
+    private async Task NotifyRecordedAsync(
         Crab crab,
         MortalityRecordDto dto,
-        CancellationToken cancellationToken)
+        CancellationToken ct)
     {
-        if (_notifications is null)
+        if (_notifications is null || dto.FarmingAreaId == Guid.Empty)
             return;
-        if (!string.Equals(record.ConfirmationStatus, "Pending", StringComparison.OrdinalIgnoreCase))
-            return;
-        Guid? areaId = dto.FarmingAreaId == Guid.Empty ? null : dto.FarmingAreaId;
-        IReadOnlyCollection<Guid>? recipientIds = null;
-        if (areaId is Guid aid && _uow.FarmManagerAssignments is not null)
-        {
-            var managers = await _uow.FarmManagerAssignments.FindAsync(
-                a => a.FarmingAreaId == aid, cancellationToken);
-            var ids = managers.Select(a => a.ManagerUserId).Distinct().ToList();
-            if (ids.Count > 0)
-                recipientIds = ids;
-        }
-        var boxCode = string.IsNullOrWhiteSpace(dto.BoxCode) ? "—" : dto.BoxCode;
+
         var crabLabel = string.IsNullOrWhiteSpace(crab.Tag) ? crab.Code : crab.Tag;
         await _notifications.NotifyAsync(
-            NotificationTypeCodes.MortalityPending,
-            $"Nhân viên báo cua chết tại hộp {boxCode}. Cần xác nhận.",
-            areaId: areaId,
-            tokens: new Dictionary<string, string?>
-            {
-                ["boxCode"] = boxCode,
-                ["crabTag"] = crabLabel
-            },
-            ct: cancellationToken,
-            recipientUserIds: recipientIds);
+            NotificationTypeCodes.MortalityRecorded,
+            $"Nhân viên đã ghi nhận cua {crabLabel} chết tại hộp {dto.BoxCode}.",
+            areaId: dto.FarmingAreaId,
+            ct: ct);
     }
 
     private static MortalityRecordDto MapDto(

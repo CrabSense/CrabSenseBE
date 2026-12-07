@@ -231,6 +231,7 @@ public sealed class HarvestRecorder
 
             crab.Status = CrabStatus.Harvested;
             crab.Condition = CrabCondition.Harvested;
+            crab.MoltingStartedAt = null;
             crab.WeightGram = line.WeightGram;
             if (line.CarapaceWidthMm is decimal width && width > 0)
                 crab.CarapaceWidthMm = width;

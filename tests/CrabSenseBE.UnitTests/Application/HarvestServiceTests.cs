@@ -18,14 +18,14 @@ public class HarvestServiceTests
     private readonly Mock<IUnitOfWork> _uow = new();
     private readonly Mock<ICurrentUserService> _currentUser = new();
 
-    private HarvestService Create(Guid? userId = null)
+    private HarvestService Create(Guid? userId = null, INotificationService? notifications = null)
     {
         _currentUser.Setup(c => c.UserId).Returns(userId ?? Guid.NewGuid());
         _currentUser.Setup(c => c.IsAuthenticated).Returns(true);
         return new HarvestService(
     _uow.Object,
     _currentUser.Object,
-    new HarvestRecorder(_uow.Object, _currentUser.Object));
+    new HarvestRecorder(_uow.Object, _currentUser.Object), notifications);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -67,18 +67,20 @@ public class HarvestServiceTests
     // ─────────────────────────────────────────────────────────────────────────
 
     [Theory]
-    [InlineData(false, 0, 0, false, false)]
-    [InlineData(false, 0, -60, false, false)]
-    [InlineData(false, 0, -8640, true, false)]
-    [InlineData(false, 0, 6, true, false)]
-    [InlineData(true, 1, 0, false, false)]
-    [InlineData(false, 0, 0, true, true)]
+    [InlineData(false, 0, 0, false, false, false)]
+    [InlineData(false, 0, -60, false, false, false)]
+    [InlineData(false, 0, -8640, true, false, false)]
+    [InlineData(false, 0, 6, true, false, false)]
+    [InlineData(true, 1, 0, false, false, false)]
+    [InlineData(true, 1, 0, false, false, true)]
+    [InlineData(false, 0, 0, true, true, false)]
     public async Task Create_VoucherWithLines_RecordsMoltOnlyWhenConfirmed(
         bool moltConfirmed,
         int expectedMoltingRecords,
         int harvestOffsetMinutes,
         bool expectFailure,
-        bool omitMeasurements)
+        bool omitMeasurements,
+        bool asStaff)
     {
         var now = DateTime.UtcNow;
         var currentUser = Guid.NewGuid();
@@ -224,6 +226,8 @@ public class HarvestServiceTests
                 CreateManagerAssignment(manager.Id, area.Id, administrator.Id)
             },
             staff: Array.Empty<FarmStaffAssignment>());
+        if (asStaff)
+            _uow.SetupSingleAreaStaff(currentUser, areaId);
 
         _uow.Setup(u => u.Boxes).Returns(boxes.Object);
         _uow.Setup(u => u.FarmingRows).Returns(rows.Object);
@@ -246,7 +250,8 @@ public class HarvestServiceTests
             },
             FarmingAreaId: areaId);
 
-        var service = Create(currentUser);
+        var notifications = new Mock<INotificationService>();
+        var service = Create(currentUser, notifications.Object);
         if (expectFailure)
         {
             await Assert.ThrowsAsync<AppException>(
@@ -259,6 +264,12 @@ public class HarvestServiceTests
         result.Success.Should().BeTrue();
         result.Data!.VoucherCode.Should().StartWith("HAR-");
         result.Data.Lines.Should().HaveCount(1);
+        crab.Status.Should().Be(CrabStatus.Harvested);
+        notifications.Verify(n => n.NotifyAsync(
+            NotificationTypeCodes.DirectHarvestRecorded,
+            It.Is<string>(message => message.Contains(result.Data.VoucherCode)),
+            null, areaId, null, null, It.IsAny<CancellationToken>(), null),
+            asStaff ? Times.Once() : Times.Never());
         moltRecords.Should().HaveCount(expectedMoltingRecords);
         frozenItems.Should().ContainSingle()
             .Which.StockState.Should().Be("PendingInbound");
