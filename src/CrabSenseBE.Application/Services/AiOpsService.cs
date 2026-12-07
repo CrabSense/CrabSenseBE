@@ -138,12 +138,13 @@ public class AiOpsService : IAiOpsService
             throw AppException.BadRequest("AI nhận diện cua lột chỉ nhận ảnh JPEG, PNG hoặc WebP tối đa 10 MB.");
         if (box is null || boxId is null)
             throw AppException.BadRequest("Ảnh nhận diện cua lột phải được liên kết với một hộp.");
-        if (_mediaStorage is null || _moltingDetector is null)
-            throw new AppException("Dịch vụ nhận diện cua lột chưa được cấu hình.", 503);
-
         var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, ct)
             ?? throw AppException.NotFound("Farming row");
         await _areas.EnsureAsync(row.FarmingAreaId, manage: false, ct);
+        if (!await _uow.Crabs.AnyAsync(AiMoltingCycle.ImageOccupant(box.Id, media.CrabId), ct))
+            throw AppException.Conflict("Hộp đang trống hoặc cua trong ảnh không còn ở hộp. Không gửi ảnh sang AI.");
+        if (_mediaStorage is null || _moltingDetector is null)
+            throw new AppException("Dịch vụ nhận diện cua lột chưa được cấu hình.", 503);
 
         if (!media.IsShared)
             await _mediaStorage.EnsurePrivateAccessAsync(media.StorageKey, ct);

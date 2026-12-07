@@ -25,25 +25,38 @@ public sealed class RailAiQueue(
 
     public async Task<bool> TryQueueAsync(Guid mediaId, CancellationToken ct = default)
     {
-        var queued = await QueueLegacyJobAsync(mediaId, ct);
-        await DetectMoltingAsync(mediaId, ct);
-        return queued;
-    }
-
-    private async Task<bool> QueueLegacyJobAsync(Guid mediaId, CancellationToken ct)
-    {
-        AiInferenceJob? job = null;
+        MediaAsset? media;
         try
         {
-            var media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == mediaId, ct);
+            media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == mediaId, ct);
             if (media is null)
                 return false;
             if (!IsUsableImage(media))
             {
-                logger.LogWarning(
-                    "Ảnh ray {MediaId} không hợp lệ, không kết luận AI", mediaId);
+                logger.LogWarning("Ảnh ray {MediaId} không hợp lệ, không kết luận AI", mediaId);
                 return false;
             }
+            if (media.BoxId is not Guid boxId
+                || !await db.Crabs.AnyAsync(AiMoltingCycle.ImageOccupant(boxId, media.CrabId), ct))
+                return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Không kiểm tra được cua trong hộp của ảnh ray {MediaId}", mediaId);
+            return false;
+        }
+
+        var queued = await QueueLegacyJobAsync(media, ct);
+        await DetectMoltingAsync(media, ct);
+        return queued;
+    }
+
+    private async Task<bool> QueueLegacyJobAsync(MediaAsset media, CancellationToken ct)
+    {
+        var mediaId = media.Id;
+        AiInferenceJob? job = null;
+        try
+        {
             if (media is not { DeviceId: Guid deviceId, BoxId: Guid boxId })
                 return false;
             var assigned = await (from assignment in db.AiCameraAssignments.AsNoTracking()
@@ -92,15 +105,13 @@ public sealed class RailAiQueue(
         }
     }
 
-    private async Task DetectMoltingAsync(Guid mediaId, CancellationToken ct)
+    private async Task DetectMoltingAsync(MediaAsset media, CancellationToken ct)
     {
-        if (molt is null || storage is null)
+        if (molt is null || storage is null || media.BoxId is not Guid boxId)
             return;
+        var mediaId = media.Id;
         try
         {
-            var media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == mediaId, ct);
-            if (media is not { Category: "image", BoxId: Guid boxId } || string.IsNullOrWhiteSpace(media.StorageKey))
-                return;
             if (await db.AiDetections.AnyAsync(
                     x => x.MediaId == mediaId && x.Status == "completed" && x.InferenceJobId == null, ct))
                 return;

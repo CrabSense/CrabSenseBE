@@ -185,8 +185,10 @@ public sealed class RailApiTests
     }
 
     // 2026-11-29 20:15 (+07): kiosk gửi ảnh qua HTTP, ảnh gắn vào lượt chụp và vào hàng AI.
-    [Fact]
-    public async Task Kiosk_upload_stores_the_picture_once_and_queues_it_for_ai()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Kiosk_upload_stores_picture_once_and_only_queues_it_if_occupied(bool occupied)
     {
         var database = Guid.NewGuid().ToString();
         var options = new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(database).Options;
@@ -203,6 +205,8 @@ public sealed class RailApiTests
                 LastHeartbeatAt = DateTime.UtcNow
             };
             db.AddRange(camera, service);
+            if (occupied)
+                db.Crabs.Add(new Crab { BoxId = seed.BoxId, Code = "CRAB-H", Status = CrabStatus.Alive });
             db.AiModelVersions.Add(new AiModelVersion { AiServiceId = service.Id, Version = "1" });
             db.AiCameraAssignments.Add(new AiCameraAssignment { AiServiceId = service.Id, DeviceId = camera.Id });
             (await db.CameraRails.SingleAsync()).CameraDeviceId = camera.Id;
@@ -275,9 +279,17 @@ public sealed class RailApiTests
         var stored = Assert.Single(storage.Files.Keys);
         Assert.Contains("02_NuoiCua/AREA-H/DAY-H/H-01/", stored, StringComparison.Ordinal);
         Assert.Contains($"/KhungRay/RAY-H/{runId:N}/", stored, StringComparison.Ordinal);
-        var job = await check.AiInferenceJobs.SingleAsync();
-        Assert.Equal(mediaId, job.MediaId);
-        Assert.Equal(media.DeviceId, job.DeviceId);
+        var jobs = await check.AiInferenceJobs.ToListAsync();
+        if (occupied)
+        {
+            var job = Assert.Single(jobs);
+            Assert.Equal(mediaId, job.MediaId);
+            Assert.Equal(media.DeviceId, job.DeviceId);
+        }
+        else
+        {
+            Assert.Empty(jobs);
+        }
     }
 
     // 2026-11-29 23:06 (+07): kho ảnh trục trặc không được làm kiosk bỏ ảnh; gửi lại không tải trùng.
