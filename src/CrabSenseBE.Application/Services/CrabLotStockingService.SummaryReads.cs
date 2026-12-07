@@ -63,6 +63,8 @@ public sealed partial class CrabLotStockingService
 
         var assignment = context.Assignment;
 
+        var displayNames = await LoadSummaryDisplayNamesAsync(context, ct);
+
         // Historical registration progress is
         // independent of current crab lifecycle state.
         var progress =
@@ -112,6 +114,7 @@ public sealed partial class CrabLotStockingService
                     MapStockingSummaryReview(
                         context,
                         progress,
+                        displayNames,
                         hasSummary: existingSummaries.Length != 0,
                         summary: null,
                         validity: invalid));
@@ -176,6 +179,7 @@ public sealed partial class CrabLotStockingService
             MapStockingSummaryReview(
                 context,
                 progress,
+                displayNames,
                 hasSummary: current is not null,
                 summary: summaryDto,
                 validity: validity);
@@ -288,10 +292,52 @@ public sealed partial class CrabLotStockingService
     /// Invalid and ineligible summaries are
     /// represented without their persisted snapshot.
     /// </summary>
+    private async Task<SummaryDisplayNames> LoadSummaryDisplayNamesAsync(
+        AuthorizedCrabLotStockingSummaryReadContext context,
+        CancellationToken ct)
+    {
+        var area = await _uow.FarmingAreas.GetByIdAsync(
+            context.FarmingAreaId,
+            ct);
+        var manager = await _uow.Users.GetByIdAsync(
+            context.ResponsibleManagerId,
+            ct);
+        var staff = await _uow.Users.GetByIdAsync(
+            context.AssignedStaffUserId,
+            ct);
+
+        return new SummaryDisplayNames(
+            LotName: string.IsNullOrWhiteSpace(context.Lot.Name)
+                ? context.Lot.LotCode
+                : context.Lot.Name.Trim(),
+            FarmingAreaName: area is null
+                ? null
+                : string.IsNullOrWhiteSpace(area.Name)
+                    ? area.Code
+                    : $"{area.Code} — {area.Name}",
+            ResponsibleManagerName: manager is null
+                ? null
+                : string.IsNullOrWhiteSpace(manager.FullName)
+                    ? manager.Username
+                    : manager.FullName.Trim(),
+            AssignedStaffName: staff is null
+                ? null
+                : string.IsNullOrWhiteSpace(staff.FullName)
+                    ? staff.Username
+                    : staff.FullName.Trim());
+    }
+
+    private sealed record SummaryDisplayNames(
+        string LotName,
+        string? FarmingAreaName,
+        string? ResponsibleManagerName,
+        string? AssignedStaffName);
+
     private static CrabLotStockingSummaryReviewDto
         MapStockingSummaryReview(
             AuthorizedCrabLotStockingSummaryReadContext context,
             CrabLotRegistrationProgress progress,
+            SummaryDisplayNames displayNames,
             bool hasSummary,
             CrabLotStockingSummaryDto? summary,
             CrabLotStockingSummaryValidityResult validity)
@@ -351,6 +397,14 @@ public sealed partial class CrabLotStockingService
 
             AssignedStaffUserId =
                 assignment.AssignedStaffUserId,
+
+            LotName = displayNames.LotName,
+
+            FarmingAreaName = displayNames.FarmingAreaName,
+
+            ResponsibleManagerName = displayNames.ResponsibleManagerName,
+
+            AssignedStaffName = displayNames.AssignedStaffName,
 
             TargetQuantity =
                 progress.TargetQuantity,
@@ -566,3 +620,4 @@ public sealed partial class CrabLotStockingService
         };
     }
 }
+
