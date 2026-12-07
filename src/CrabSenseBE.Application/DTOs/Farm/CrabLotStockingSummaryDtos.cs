@@ -308,6 +308,16 @@ public sealed class CrabLotStockingSummaryReviewDto
 
     public Guid AssignedStaffUserId { get; set; }
 
+    // Display-only names. IDs above remain canonical for authorization,
+    // concurrency checks, and mutation requests.
+    public string? LotName { get; set; }
+
+    public string? FarmingAreaName { get; set; }
+
+    public string? ResponsibleManagerName { get; set; }
+
+    public string? AssignedStaffName { get; set; }
+
     public int TargetQuantity { get; set; }
 
     public int RegisteredQuantity { get; set; }
@@ -432,3 +442,4 @@ public sealed class CrabLotStockingSummaryHistoryDto
             Array.Empty<
                 CrabLotStockingSummaryRevisionMetadataDto>();
 }
+
