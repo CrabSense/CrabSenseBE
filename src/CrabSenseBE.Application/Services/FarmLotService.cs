@@ -1926,4 +1926,3 @@ return assignment.TargetQuantity;
     private static decimal? NonNegOrNull(decimal? v)
         => v is >= 0 ? v : null;
 }
-
