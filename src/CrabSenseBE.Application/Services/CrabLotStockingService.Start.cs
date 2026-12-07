@@ -109,7 +109,7 @@ public sealed partial class CrabLotStockingService
         // or reassignment was performed.
         var capacity =
             await _capacityGuard
-                .RequireSufficientCapacityAsync(
+                .RequireAvailableBoxAsync(
                     staffContext,
                     ct);
 

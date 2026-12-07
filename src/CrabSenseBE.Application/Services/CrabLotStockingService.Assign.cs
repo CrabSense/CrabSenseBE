@@ -12,8 +12,7 @@ public sealed partial class CrabLotStockingService
     /// for an eligible inbound crab lot.
     ///
     /// Only the responsible inspection Manager may assign
-    /// eligible Staff to an execution area with sufficient
-    /// available physical box capacity.
+    /// eligible Staff to an execution area with an available box.
     ///
     /// Creating the assignment does not start stocking,
     /// reserve physical boxes, or register individual crabs.
@@ -117,13 +116,12 @@ public sealed partial class CrabLotStockingService
                     farmingAreaId,
                     ct);
 
-        // 5. Validate physical box capacity for the
-        // complete accepted inspection target.
+        // 5. Verify that stocking can begin in at least one box.
         //
         // This observation does not reserve boxes.
         var capacity =
             await _capacityGuard
-                .RequireSufficientCapacityAsync(
+                .RequireAvailableBoxAsync(
                     managerContext,
                     staffContext,
                     ct);

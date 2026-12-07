@@ -127,14 +127,13 @@ public sealed partial class CrabLotStockingService
                     farmingAreaId,
                     ct);
 
-        // 7. Revalidate capacity for the entire accepted
-        // inspection target in the selected execution area.
+        // 7. Verify the selected execution area still has an available box.
         //
         // Capacity validation is required even when the
         // requested reassignment is identical.
         var capacity =
             await _capacityGuard
-                .RequireSufficientCapacityAsync(
+                .RequireAvailableBoxAsync(
                     managerContext,
                     replacementStaff,
                     ct);

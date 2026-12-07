@@ -159,14 +159,8 @@ public async Task
 
     // ========================================
     // CT-01.4
-    // Physical capacity must satisfy the
-    // complete accepted inspection target.
-    //
-    // Area A contains six physical boxes.
-    // Occupying one leaves only five available.
-    //
-    // Area B's capacity must not compensate
-    // for Area A's shortage.
+    // The assigned area must have at least one available box.
+    // Empty boxes in Area B do not count toward Area A.
     // ========================================
 
     var areaABoxes =
@@ -181,11 +175,11 @@ public async Task
 
     areaBBoxes.Should().HaveCount(8);
 
-    var blockedBox = areaABoxes.First();
-
-    blockedBox.IsOccupied = true;
-
-    blockedBox.Status = "Occupied";
+    foreach (var box in areaABoxes)
+    {
+        box.IsOccupied = true;
+        box.Status = "Occupied";
+    }
 
     var capacityException =
         await Assert.ThrowsAsync<AppException>(
@@ -199,17 +193,7 @@ public async Task
         .Should().Be(409);
 
     capacityException.Message
-        .Should().Contain(
-            "Insufficient stocking capacity");
-
-    capacityException.Message
-        .Should().Contain("Required: 6");
-
-    capacityException.Message
-        .Should().Contain("Available: 5");
-
-    capacityException.Message
-        .Should().Contain("Shortage: 1");
+        .Should().Contain("ít nhất một hộp trống");
 
     // All rejected operations must leave the
     // application's mutation state unchanged.
@@ -236,14 +220,15 @@ public async Task
     lot.Status.Should().Be(
         CrabLotStatuses.Allocating);
 
-    // Restore the sixth available physical box.
+    // A single box is enough to assign the full lot.
+    var blockedBox = areaABoxes.First();
     blockedBox.IsOccupied = false;
 
     blockedBox.Status = "Empty";
 
     // ========================================
     // CT-01.5
-    // Valid assignment with exact capacity.
+    // Valid assignment with one available box.
     // ========================================
 
     var request =
@@ -411,16 +396,16 @@ public async Task
         .Should().Be(6);
 
     result.Capacity.AvailableBoxCount
-        .Should().Be(6);
+        .Should().Be(1);
 
     result.Capacity.RemainingCapacity
         .Should().Be(0);
 
     result.Capacity.ShortageQuantity
-        .Should().Be(0);
+        .Should().Be(5);
 
     result.Capacity.HasSufficientCapacity
-        .Should().BeTrue();
+        .Should().BeFalse();
 
     result.Capacity.IsReservation
         .Should().BeFalse();
@@ -433,9 +418,10 @@ public async Task
 
     fixture.Boxes.Should().HaveCount(14);
 
-    fixture.Boxes.Should().OnlyContain(
-        box => !box.IsOccupied &&
-               box.Status == "Empty");
+    fixture.Boxes.Count(box => !box.IsOccupied && box.Status == "Empty")
+        .Should().Be(9);
+    fixture.Boxes.Count(box => box.IsOccupied && box.Status == "Occupied")
+        .Should().Be(5);
 
     fixture.Crabs.Should().BeEmpty();
 
@@ -556,9 +542,10 @@ public async Task
 
     fixture.Allocations.Should().BeEmpty();
 
-    fixture.Boxes.Should().OnlyContain(
-        box => !box.IsOccupied &&
-               box.Status == "Empty");
+    fixture.Boxes.Count(box => !box.IsOccupied && box.Status == "Empty")
+        .Should().Be(9);
+    fixture.Boxes.Count(box => box.IsOccupied && box.Status == "Occupied")
+        .Should().Be(5);
 
     fixture.UnitOfWork.Verify(
         x => x.SaveChangesAsync(
@@ -763,9 +750,7 @@ public async Task
     // Reassignment must revalidate physical
     // capacity in the replacement Staff area.
     //
-    // Area B initially contains eight empty
-    // boxes. Occupying three leaves five,
-    // which is insufficient for target six.
+    // Reassignment is blocked when every box is occupied.
     // ========================================
 
     var replacementAreaBoxes =
@@ -776,7 +761,6 @@ public async Task
 
     var blockedBoxes =
         replacementAreaBoxes
-            .Take(3)
             .ToList();
 
     foreach (var box in blockedBoxes)
@@ -1712,14 +1696,10 @@ public async Task
     assignment.ConcurrencyVersion
         .Should().Be(originalAssignmentVersion);
 
-    // Restore capacity before the actual
-    // StartStocking mutation.
-    foreach (var box in areaBoxes)
-    {
-        box.Status = "Empty";
-
-        box.IsOccupied = false;
-    }
+    // Free one box to start stocking a portion of the lot.
+    var firstAvailableBox = areaBoxes.First();
+    firstAvailableBox.Status = "Empty";
+    firstAvailableBox.IsOccupied = false;
 
     // ========================================
     // CT-04.9
@@ -1740,6 +1720,9 @@ public async Task
 
     startResponse.Data!.Changed
         .Should().BeTrue();
+
+    startResponse.Data.Capacity.AvailableBoxCount.Should().Be(1);
+    startResponse.Data.Capacity.ShortageQuantity.Should().Be(5);
 
     assignment.Status.Should().Be(
         CrabLotStockingAssignmentStatus.InProgress);

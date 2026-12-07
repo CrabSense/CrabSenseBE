@@ -357,9 +357,8 @@ public async Task<IActionResult> GetInspectionTasks(
     /// The selected Staff must belong to the responsible
     /// Manager and the requested execution area.
     ///
-    /// The selected area must have sufficient available
-    /// physical box capacity for the entire accepted
-    /// inspection target.
+    /// The selected area must have at least one available box.
+    /// Staff can stock the accepted target in multiple operations.
     ///
     /// The expected lot concurrency version must match
     /// the current persisted lot version.

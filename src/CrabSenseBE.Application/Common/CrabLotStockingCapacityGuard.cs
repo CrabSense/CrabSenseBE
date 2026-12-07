@@ -59,14 +59,14 @@ internal sealed class CrabLotStockingCapacityGuard
     }
 
     /// <summary>
-    /// Requires sufficient execution-area capacity
+    /// Requires at least one available execution-area box
     /// for an authorized Manager assignment or reassignment.
     ///
     /// The selected Staff and execution area must already
     /// have passed stocking authorization.
     /// </summary>
     public async Task<CrabLotStockingCapacityContext>
-        RequireSufficientCapacityAsync(
+        RequireAvailableBoxAsync(
             AuthorizedCrabLotStockingManagerContext managerContext,
             EligibleCrabLotStockingStaffContext staffContext,
             CancellationToken ct = default)
@@ -107,21 +107,21 @@ internal sealed class CrabLotStockingCapacityGuard
                 "belong to the authorized crab lot.");
         }
 
-        return await RequireSufficientCapacityCoreAsync(
+        return await RequireAvailableBoxCoreAsync(
             managerContext.Eligibility,
             staffContext.FarmingAreaId,
             ct);
     }
 
     /// <summary>
-    /// Requires sufficient execution-area capacity
+    /// Requires at least one available execution-area box
     /// immediately before authorized Staff starts stocking.
     ///
     /// Capacity is always revalidated and is never
     /// assumed to remain available after assignment.
     /// </summary>
     public async Task<CrabLotStockingCapacityContext>
-        RequireSufficientCapacityAsync(
+        RequireAvailableBoxAsync(
             AuthorizedCrabLotStockingStaffContext staffContext,
             CancellationToken ct = default)
     {
@@ -152,7 +152,7 @@ internal sealed class CrabLotStockingCapacityGuard
                 staffContext.Eligibility,
                 staffContext.FarmingAreaIds);
 
-        return await RequireSufficientCapacityCoreAsync(
+        return await RequireAvailableBoxCoreAsync(
             staffContext.Eligibility,
             staffContext.Assignment.FarmingAreaId,
             ct);
@@ -160,10 +160,10 @@ internal sealed class CrabLotStockingCapacityGuard
 
     /// <summary>
     /// Evaluates capacity for a validated pre-start
-    /// stocking context and rejects insufficient capacity.
+    /// stocking context and rejects an area with no available boxes.
     /// </summary>
     private async Task<CrabLotStockingCapacityContext>
-        RequireSufficientCapacityCoreAsync(
+        RequireAvailableBoxCoreAsync(
             EligibleCrabLotStockingContext eligibility,
             Guid farmingAreaId,
             CancellationToken ct)
@@ -205,13 +205,10 @@ internal sealed class CrabLotStockingCapacityGuard
                 eligibility.TargetQuantity,
                 availableBoxCount);
 
-        if (!result.HasSufficientCapacity)
+        if (result.AvailableBoxCount == 0)
         {
             throw AppException.Conflict(
-                $"Insufficient stocking capacity. " +
-                $"Required: {result.TargetQuantity}; " +
-                $"Available: {result.AvailableBoxCount}; " +
-                $"Shortage: {result.ShortageQuantity}.");
+                "Khu thực hiện cần ít nhất một hộp trống để thả cua.");
         }
 
         ct.ThrowIfCancellationRequested();
