@@ -124,7 +124,7 @@ public sealed class HarvestRecorder
             if (alreadyHarvested)
             {
                 throw AppException.Conflict(
-                    $"Crab '{crabId}' has already been recorded in another harvest voucher or open assignment.");
+                    $"Cua '{crabId}' đã được ghi nhận trong phiếu thu hoạch khác hoặc nhiệm vụ khác.");
             }
         }
     }
