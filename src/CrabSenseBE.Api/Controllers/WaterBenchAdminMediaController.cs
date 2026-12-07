@@ -1,7 +1,7 @@
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
-using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Interfaces;
 using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
@@ -14,16 +14,21 @@ namespace CrabSenseBE.Api.Controllers;
 [Authorize(Roles=AppRoles.FarmManage)]
 public sealed class WaterBenchAdminMediaController(AppDbContext db,IUnitOfWork uow,ICurrentUserService user):ControllerBase
 {
+    // The camera picker and private-image query share the same area-scoped device types.
+    internal static IQueryable<Device> EligibleCameras(IQueryable<Device> devices, Guid areaId) =>
+        devices.Where(d => d.FarmingAreaId == areaId && (d.DeviceType == "camera" || d.DeviceType == "usb-camera"));
+
     [HttpGet]
     public async Task<IActionResult> List(Guid areaId,[FromQuery] Guid? cameraId,[FromQuery] int skip=0,[FromQuery] int take=50,CancellationToken ct=default)
     {
         await new FarmAreaScope(uow,user).EnsureAsync(areaId,true,ct);
         if(skip<0||take is <1 or >100)throw AppException.BadRequest("Invalid page.");
         Response.Headers["Cache-Control"]="no-store";
-        var cameras=await db.Devices.AsNoTracking().Where(d=>d.FarmingAreaId==areaId&&d.DeviceType=="camera")
+        var eligible=EligibleCameras(db.Devices.AsNoTracking(),areaId);
+        var cameras=await eligible
             .Select(d=>new{d.Id,d.DeviceCode}).OrderBy(d=>d.DeviceCode).ToListAsync(ct);
-        var q=from a in db.MediaAssets.AsNoTracking() join d in db.Devices.AsNoTracking() on a.DeviceId equals (Guid?)d.Id
-            where d.FarmingAreaId==areaId&&d.DeviceType=="camera"&&(!cameraId.HasValue||d.Id==cameraId)&&a.Category=="image"&&!a.IsShared&&
+        var q=from a in db.MediaAssets.AsNoTracking() join d in eligible on a.DeviceId equals (Guid?)d.Id
+            where (!cameraId.HasValue||d.Id==cameraId)&&a.Category=="image"&&!a.IsShared&&
                 a.SizeBytes>0&&a.SizeBytes<=5*1024*1024&&a.BoxId==null&&a.CrabId==null&&a.RelatedEntityType=="device"&&a.RelatedEntityId==d.Id&&
                 (a.ContentType=="image/jpeg"||a.ContentType=="image/png")&&(a.Notes==null||!a.Notes.StartsWith("water-bench:"))
             select a;
