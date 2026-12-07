@@ -174,13 +174,15 @@ public sealed class WaterAiClientTests
             Assert.Equal(printed?"/v1/ammonia/thuy-phuoc/lookup":"/v1/ammonia/convert",request.RequestUri!.AbsolutePath);
             using var doc=JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             var d=doc.RootElement;
+            if(printed)Assert.Equal("owner-nh4-photo-20261207-v2",d.GetProperty("reference_revision").GetString());
+            else Assert.False(d.TryGetProperty("reference_revision",out _));
             Assert.Equal(expected,d.GetProperty("sample_at").GetDateTimeOffset());
             Assert.Equal(expected.AddMilliseconds(100),d.GetProperty("ph_at").GetDateTimeOffset());
             Assert.Equal(expected.AddMilliseconds(200),d.GetProperty("temperature_at").GetDateTimeOffset());
             string Echo(DateTimeOffset time)=>time.ToString("yyyy-MM-ddTHH:mm:ss.ffffffzzz",System.Globalization.CultureInfo.InvariantCulture);
             var returnedSample=Echo(expected.AddTicks(tamper==1?10:0));
             if(printed)
-                return Response(new{status="reference_only",revision="thuy-phuoc-photo-card-v1",method="printed_table_exact",
+                return Response(new{status="reference_only",revision="owner-nh4-photo-20261207-v2",method="printed_table_exact",
                     sample_id=assessmentId.ToString("D"),media_id=mediaId.ToString("D"),input=1m,input_basis="chart",
                     ph=8m,sample_at=returnedSample,ph_at=Echo(expected.AddMilliseconds(100).AddTicks(tamper==2?10:0)),
                     temperature_c=28m,temperature_at=Echo(expected.AddMilliseconds(200).AddTicks(tamper==3?10:0)),
@@ -198,5 +200,68 @@ public sealed class WaterAiClientTests
         else Assert.Equal(method=="printed_table"?"reference_only":"estimated",(await Call()).GetProperty("status").GetString());
         Assert.Equal(sample,env.SampleAt);
         Assert.Equal(7,env.SampleAt.Ticks%10);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrintedAmmoniaPinsReviewedRevisionAndPreservesUnavailableCell(bool unavailable)
+    {
+        var sample=new DateTimeOffset(2026,12,7,1,0,0,TimeSpan.Zero);
+        var ph=unavailable?8.5m:8m;var value=unavailable?3m:1m;
+        var env=new Nh3Environment(ph,28m,15m,sample,sample,sample,sample,10);
+        var assessmentId=Guid.NewGuid();var mediaId=Guid.NewGuid();
+        using var http=new HttpClient(new Handler(async request=>{
+            Assert.Equal("/v1/ammonia/thuy-phuoc/lookup",request.RequestUri!.AbsolutePath);
+            Assert.Equal(Key,request.Headers.GetValues("X-AI-Key").Single());
+            using var doc=JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var d=doc.RootElement;
+            Assert.Equal("owner-nh4-photo-20261207-v2",d.GetProperty("reference_revision").GetString());
+            Assert.Equal(assessmentId.ToString("D"),d.GetProperty("sample_id").GetString());
+            Assert.Equal(mediaId.ToString("D"),d.GetProperty("media_id").GetString());
+            Assert.Equal("chart",d.GetProperty("input_basis").GetString());
+            Assert.Equal(value,d.GetProperty("value").GetDecimal());
+            Assert.Equal(ph,d.GetProperty("ph").GetDecimal());
+            return Response(new{status=unavailable?"unavailable":"reference_only",revision="owner-nh4-photo-20261207-v2",
+                method="printed_table_exact",sample_id=assessmentId.ToString("D"),media_id=mediaId.ToString("D"),
+                input=value,input_basis="chart",ph,sample_at=sample,ph_at=sample,temperature_c=28m,temperature_at=sample,
+                chemical_accuracy_validated=false,crab_toxicity_threshold_validated=false,temperature_salinity_corrected=false,
+                nh3_mg_l_printed=unavailable?(decimal?)null:.05m,reason=unavailable?"ambiguous_printed_cell":null});
+        }));
+        var result=await new WaterAiClient(http,Config()).AmmoniaReference("printed_table",assessmentId,mediaId,value,"mg/L NH4",env,default);
+        Assert.Equal("owner-nh4-photo-20261207-v2",result.GetProperty("revision").GetString());
+        Assert.Equal("printed_table_exact",result.GetProperty("method").GetString());
+        Assert.Equal(unavailable?"unavailable":"reference_only",result.GetProperty("status").GetString());
+        Assert.False(result.GetProperty("temperatureSalinityCorrected").GetBoolean());
+        if(unavailable)
+        {
+            Assert.Equal(JsonValueKind.Null,result.GetProperty("nh3MgLPrinted").ValueKind);
+            Assert.Equal("ambiguous_printed_cell",result.GetProperty("reason").GetString());
+        }
+        else
+        {
+            Assert.Equal(.05m,result.GetProperty("nh3MgLPrinted").GetDecimal());
+            Assert.Equal(JsonValueKind.Null,result.GetProperty("reason").ValueKind);
+        }
+    }
+
+    [Theory]
+    [InlineData("thuy-phuoc-photo-card-v1")]
+    [InlineData("owner-nh4-photo-20261207-v3")]
+    [InlineData("OWNER-NH4-PHOTO-20261207-V2")]
+    [InlineData(null)]
+    public async Task PrintedAmmoniaRejectsDifferentOrMissingRevisionEcho(string? revision)
+    {
+        var sample=new DateTimeOffset(2026,12,7,1,0,0,TimeSpan.Zero);
+        var env=new Nh3Environment(8.5m,28m,15m,sample,sample,sample,sample,10);
+        var assessmentId=Guid.NewGuid();var mediaId=Guid.NewGuid();
+        using var http=new HttpClient(new Handler(_=>Task.FromResult(Response(new{
+            status="unavailable",revision,method="printed_table_exact",sample_id=assessmentId.ToString("D"),media_id=mediaId.ToString("D"),
+            input=3m,input_basis="chart",ph=8.5m,sample_at=sample,ph_at=sample,temperature_c=28m,temperature_at=sample,
+            chemical_accuracy_validated=false,crab_toxicity_threshold_validated=false,temperature_salinity_corrected=false,
+            nh3_mg_l_printed=(decimal?)null,reason="reference_superseded"}))));
+        var ai=new WaterAiClient(http,Config());
+        Assert.Equal(502,(await Assert.ThrowsAsync<AppException>(()=>
+            ai.AmmoniaReference("printed_table",assessmentId,mediaId,3m,"mg/L NH4",env,default))).StatusCode);
     }
 }
