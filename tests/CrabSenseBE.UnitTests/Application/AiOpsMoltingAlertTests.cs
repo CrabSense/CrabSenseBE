@@ -37,7 +37,7 @@ public sealed class AiOpsMoltingAlertTests
         uow.Setup(x => x.FarmingRows).Returns(Repo(row));
         uow.Setup(x => x.AiDetections).Returns(Repo<AiDetection>());
         uow.Setup(x => x.Devices).Returns(Repo<Device>());
-        uow.Setup(x => x.Crabs).Returns(Repo<Crab>());
+        uow.Setup(x => x.Crabs).Returns(Repo(new Crab { BoxId = box.Id, Status = CrabStatus.Alive }));
         uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
         var detector = new Mock<ICrabMoltingDetectionClient>();
@@ -64,8 +64,10 @@ public sealed class AiOpsMoltingAlertTests
         alerts.VerifyAll();
     }
 
-    [Fact]
-    public async Task Analyze_normal_does_not_raise_alert()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Analyze_rejects_empty_box_and_normal_does_not_raise_alert(bool occupied)
     {
         var areaId = Guid.NewGuid();
         var userId = Guid.NewGuid();
@@ -88,7 +90,7 @@ public sealed class AiOpsMoltingAlertTests
         uow.Setup(x => x.FarmingRows).Returns(Repo(row));
         uow.Setup(x => x.AiDetections).Returns(Repo<AiDetection>());
         uow.Setup(x => x.Devices).Returns(Repo<Device>());
-        uow.Setup(x => x.Crabs).Returns(Repo<Crab>());
+        uow.Setup(x => x.Crabs).Returns(Repo(new Crab { BoxId = box.Id, Status = occupied ? CrabStatus.Alive : CrabStatus.Dead }));
         uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
         var detector = new Mock<ICrabMoltingDetectionClient>();
@@ -102,9 +104,23 @@ public sealed class AiOpsMoltingAlertTests
         current.SetupGet(x => x.IsAuthenticated).Returns(true);
         current.SetupGet(x => x.UserId).Returns(userId);
 
-        await new AiOpsService(uow.Object, current.Object, files.Object, detector.Object, alerts.Object)
-            .AnalyzeAsync(new AiAnalyzeRequest(media.Id, null, box.Id));
+        var service = new AiOpsService(uow.Object, current.Object, files.Object, detector.Object, alerts.Object);
+        var request = new AiAnalyzeRequest(media.Id, null, box.Id);
+        if (occupied)
+        {
+            var result = await service.AnalyzeAsync(request);
+            Assert.Equal("normal", result.Data!.DetectionType);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<AppException>(() => service.AnalyzeAsync(request));
+            Assert.Equal(409, error.StatusCode);
+        }
 
+        detector.Verify(x => x.DetectAsync(It.IsAny<Stream>(), "rail.jpg", "image/jpeg", It.IsAny<CancellationToken>()),
+            occupied ? Times.Once() : Times.Never());
+        files.Verify(x => x.DownloadAsync("k1", It.IsAny<CancellationToken>()),
+            occupied ? Times.Once() : Times.Never());
         alerts.Verify(
             x => x.RaiseOnceAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
@@ -181,6 +197,9 @@ public sealed class AiOpsMoltingAlertTests
         repo.Setup(x => x.FindAsync(It.IsAny<Expression<Func<T, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Expression<Func<T, bool>> predicate, CancellationToken _) =>
                 data.AsQueryable().Where(predicate).ToList());
+        repo.Setup(x => x.AnyAsync(It.IsAny<Expression<Func<T, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Expression<Func<T, bool>> predicate, CancellationToken _) =>
+                data.AsQueryable().Any(predicate));
         return repo.Object;
     }
 }

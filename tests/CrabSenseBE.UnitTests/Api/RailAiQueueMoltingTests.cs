@@ -159,8 +159,10 @@ public sealed class RailAiQueueMoltingTests
         Assert.Equal(boxId, detection.BoxId);
     }
 
-    [Fact]
-    public async Task Normal_label_does_not_raise_alert()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Empty_box_skips_detector_and_normal_label_does_not_raise_alert(bool occupied)
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
@@ -173,6 +175,8 @@ public sealed class RailAiQueueMoltingTests
             db.FarmingAreas.Add(new FarmingArea { Id = areaId, Code = "A", Name = "A" });
             db.FarmingRows.Add(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "R", Name = "R" });
             db.Boxes.Add(new Box { Id = boxId, FarmingRowId = rowId, Code = "B-1" });
+            if (occupied)
+                db.Crabs.Add(new Crab { BoxId = boxId, Code = "CRAB-1", Status = CrabStatus.Alive });
             db.MediaAssets.Add(new MediaAsset
             {
                 Id = mediaId, Category = "image", FileName = "a.jpg", ContentType = "image/jpeg",
@@ -191,6 +195,13 @@ public sealed class RailAiQueueMoltingTests
         await using var live = new AppDbContext(options);
         await new RailAiQueue(live, NullLogger<RailAiQueue>.Instance, detector.Object, files.Object, alerts.Object)
             .TryQueueAsync(mediaId);
+
+        detector.Verify(x => x.DetectAsync(It.IsAny<Stream>(), "a.jpg", "image/jpeg", It.IsAny<CancellationToken>()),
+            occupied ? Times.Once() : Times.Never());
+        files.Verify(x => x.DownloadAsync("k", It.IsAny<CancellationToken>()),
+            occupied ? Times.Once() : Times.Never());
+        Assert.Equal(occupied ? 1 : 0, await live.AiDetections.CountAsync());
+        Assert.True(await live.MediaAssets.AnyAsync(media => media.Id == mediaId));
         alerts.Verify(x => x.RaiseOnceAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<IReadOnlyDictionary<string, string?>>(),
