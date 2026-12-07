@@ -207,7 +207,7 @@ public class HarvestService : IHarvestService
             && suppliedCrabIds.Count == 0)
         {
             throw AppException.BadRequest(
-                "FarmingAreaId is required when creating a harvest request without crabs.");
+                "FarmingAreaId là bắt buộc.");
         }
 
         if (requestLines.Count > 0)
