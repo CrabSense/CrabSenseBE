@@ -27,9 +27,12 @@ public class FarmLotService : IFarmLotService
 public Task<ApiResponse<IEnumerable<CrabLotDto>>> GetLotsAsync(
     CancellationToken ct = default)
 {
-    return _uow.ExecuteSerializableAsync(
-        GetLotsCoreAsync,
-        ct);
+    // This is a read-only, scoped list operation. Running it inside a
+    // serializable transaction causes the request to hold unnecessary locks
+    // while registration progress is assembled for each lot. Farm Staff's
+    // mobile client times out at 30 seconds when those locks are contended.
+    // Mutation endpoints keep their serializable transaction boundaries.
+    return GetLotsCoreAsync(ct);
 }
 
 private async Task<ApiResponse<IEnumerable<CrabLotDto>>>
@@ -1923,3 +1926,4 @@ return assignment.TargetQuantity;
     private static decimal? NonNegOrNull(decimal? v)
         => v is >= 0 ? v : null;
 }
+
