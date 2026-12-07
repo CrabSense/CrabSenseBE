@@ -11,6 +11,7 @@ public sealed class WaterAiClient(HttpClient http, IConfiguration config)
 {
     public const string Algorithm = "rgb-median-monotonic-v1";
     public const string GeometryAlgorithm = "rgb-median-monotonic-v2-qc";
+    public const string PrintedAmmoniaReferenceRevision = "owner-nh4-photo-20261207-v2";
     public static bool Supported(string? algorithm)=>algorithm is Algorithm or GeometryAlgorithm;
     private static bool GeometryEvidence(JsonElement evidence,string algorithm)=>algorithm!=GeometryAlgorithm||
         (evidence.TryGetProperty("geometry",out var g)&&g.GetProperty("status").GetString()=="aligned"&&
@@ -199,7 +200,9 @@ public sealed class WaterAiClient(HttpClient http, IConfiguration config)
             SampleAt=AiWireTime(env.SampleAt),PhAt=AiWireTime(env.PhAt),
             TemperatureAt=AiWireTime(env.TemperatureAt),SalinityAt=AiWireTime(env.SalinityAt)};
         bool printed=method=="printed_table";
-        object payload=printed?(object)new{sample_id=assessmentId.ToString("D"),media_id=mediaId.ToString("D"),value,input_basis="chart",
+        // Pin new lookups to the reviewed reference. Stored assessment evidence is never reinterpreted here.
+        object payload=printed?(object)new{reference_revision=PrintedAmmoniaReferenceRevision,
+            sample_id=assessmentId.ToString("D"),media_id=mediaId.ToString("D"),value,input_basis="chart",
             ph=env.Ph,sample_at=wire.SampleAt,ph_at=wire.PhAt,temperature_c=env.TemperatureC,temperature_at=wire.TemperatureAt,max_age_seconds=env.MaxAgeSeconds}:
             new{value,unit,ph=env.Ph,temperature_c=env.TemperatureC,salinity_ppt=env.SalinityPpt,sample_at=wire.SampleAt,
                 ph_at=wire.PhAt,temperature_at=wire.TemperatureAt,salinity_at=wire.SalinityAt,max_age_seconds=env.MaxAgeSeconds};
@@ -210,8 +213,9 @@ public sealed class WaterAiClient(HttpClient http, IConfiguration config)
             var status=data.GetProperty("status").GetString();
             if(printed)
             {
+                var revision=data.GetProperty("revision").GetString();
                 if(status is not ("reference_only" or "unavailable")||
-                    data.GetProperty("revision").GetString()!="thuy-phuoc-photo-card-v1"||
+                    revision!=PrintedAmmoniaReferenceRevision||
                     data.GetProperty("method").GetString()!="printed_table_exact"||
                     data.GetProperty("sample_id").GetString()!=assessmentId.ToString("D")||
                     data.GetProperty("media_id").GetString()!=mediaId.ToString("D")||
@@ -224,7 +228,7 @@ public sealed class WaterAiClient(HttpClient http, IConfiguration config)
                 var result=data.GetProperty("nh3_mg_l_printed");
                 if(status=="reference_only"?(result.ValueKind!=JsonValueKind.Number||result.GetDecimal() is <0 or >5):
                     result.ValueKind!=JsonValueKind.Null)throw Invalid();
-                return JsonSerializer.SerializeToElement(new{status,revision="thuy-phuoc-photo-card-v1",method="printed_table_exact",
+                return JsonSerializer.SerializeToElement(new{status,revision,method="printed_table_exact",
                     nh3MgLPrinted=status=="reference_only"?result.GetDecimal():(decimal?)null,
                     reason=status=="unavailable"?data.GetProperty("reason").GetString():null,
                     temperatureSalinityCorrected=false},Json);
