@@ -227,7 +227,7 @@ public sealed class HarvestAssignmentServiceTests
 
 
     [Fact]
-    public async Task CreateAssignment_RejectsCrabThatIsNotAlive()
+    public async Task CreateAssignment_RejectsDeadCrab()
     {
         var managerId = Guid.NewGuid();
         var staffId = Guid.NewGuid();
@@ -257,8 +257,8 @@ public sealed class HarvestAssignmentServiceTests
         var crab = new Crab
         {
             Id = Guid.NewGuid(),
-            Code = "CRAB-MOLT",
-            Status = CrabStatus.Molting,
+            Code = "CRAB-DEAD",
+            Status = CrabStatus.Dead,
             StockedAt = DateTime.UtcNow.AddDays(-10)
         };
 
@@ -319,10 +319,71 @@ public sealed class HarvestAssignmentServiceTests
             staffId,
             [crab.Id]);
 
-        await Assert.ThrowsAsync<AppException>(() =>
+        var error = await Assert.ThrowsAsync<AppException>(() =>
             service.CreateAssignmentAsync(request));
+        Assert.Equal(409, error.StatusCode);
+        Assert.Contains(crab.Code, error.Message);
     }
 
+    [Fact]
+    public async Task MoltingCrab_CanBeAssignedAcceptedAndHarvested()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.Assigned, lineCount: 1);
+        var crab = Assert.Single(fixture.Crabs);
+        crab.Status = CrabStatus.Molting;
+        crab.MoltingStartedAt = DateTime.UtcNow.AddMinutes(-10);
+        fixture.Lines.Clear();
+        var assignments = new List<HarvestAssignment>();
+        fixture.UnitOfWork.Setup(x => x.HarvestAssignments)
+            .Returns(CreateRepository(assignments).Object);
+
+        fixture.UseManager();
+        await fixture.Service.CreateAssignmentAsync(new CreateHarvestAssignmentRequest(
+            fixture.Assignment.FarmingAreaId, fixture.StaffAccount.Id, [crab.Id]));
+
+        var assignment = Assert.Single(assignments);
+        var line = Assert.Single(assignment.Lines);
+        Assert.Equal(crab.Id, line.CrabId);
+        Assert.Equal(CrabStatus.Molting, crab.Status);
+        fixture.Lines.Add(line); // EF persists the new assignment's child rows.
+        fixture.Notifications.Verify(n => n.NotifyAsync(
+                NotificationTypeCodes.AssignmentAssigned, It.IsAny<string>(), null,
+                assignment.FarmingAreaId, null, It.IsAny<IReadOnlyDictionary<string, string?>?>(),
+                It.IsAny<CancellationToken>(),
+                It.Is<IReadOnlyCollection<Guid>?>(ids =>
+                    ids != null && ids.Count == 1 && ids.Contains(fixture.StaffAccount.Id))),
+            Times.Once);
+
+        fixture.UseStaff();
+        await fixture.Service.AcceptAssignmentAsync(assignment.Id);
+        await fixture.Service.SubmitAssignmentResultsAsync(assignment.Id,
+            new SubmitHarvestAssignmentResultsRequest(
+            [
+                new HarvestAssignmentResultRequest(
+                    AssignmentLineId: line.Id,
+                    Outcome: HarvestAssignmentOutcome.Harvested,
+                    WeightGram: 350,
+                    Grade: "M",
+                    CarapaceLengthMm: 72,
+                    CarapaceWidthMm: 85,
+                    HarvestedAt: DateTimeOffset.UtcNow,
+                    PhotoUrls: ["https://example.test/crab.jpg"],
+                    MoltConfirmed: true)
+            ]));
+        Assert.Equal(CrabStatus.Molting, crab.Status);
+
+        await fixture.Service.CompleteAssignmentAsync(assignment.Id,
+            new CompleteHarvestAssignmentRequest("Thu hoạch sau khi lột"));
+        Assert.Equal(HarvestAssignmentStatus.Completed, assignment.Status);
+        Assert.Equal(CrabStatus.Harvested, crab.Status);
+        Assert.Equal(crab.Id, Assert.Single(fixture.MoltingRecords).CrabId);
+        Assert.Single(fixture.Vouchers);
+        Assert.Equal("PendingInbound", Assert.Single(fixture.FrozenCrabItems).StockState);
+        fixture.Notifications.Verify(n => n.NotifyAsync(
+                NotificationTypeCodes.AssignmentCompleted, It.IsAny<string>(), null,
+                assignment.FarmingAreaId, null, null, It.IsAny<CancellationToken>(), null),
+            Times.Once);
+    }
 
     [Fact]
     public async Task SubmitResults_SavesOutcomesWithoutCreatingVoucherOrChangingCrabStatus()
@@ -1665,6 +1726,7 @@ public sealed class HarvestAssignmentServiceTests
         private readonly Mock<ICurrentUserService> _currentUser = new();
         private readonly Guid _managerId = Guid.NewGuid();
         public void UseManager() => _currentUser.Setup(x => x.UserId).Returns(_managerId);
+        public void UseStaff() => _currentUser.Setup(x => x.UserId).Returns(StaffAccount.Id);
         public Guid AddReplacementStaff() => _replacementId;
         private readonly Guid _replacementId = Guid.NewGuid();
 
