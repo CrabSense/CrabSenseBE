@@ -448,7 +448,7 @@ public sealed partial class CrabLotStockingService
                 assignment.FarmingAreaId ||
             capacity.TargetQuantity !=
                 assignment.TargetQuantity ||
-            !capacity.HasSufficientCapacity)
+            capacity.AvailableBoxCount <= 0)
         {
             throw new InvalidOperationException(
                 "The stocking operation response contains " +

@@ -309,25 +309,22 @@ public async Task
     // Physical capacity may change after
     // assignment because no boxes are reserved.
     //
-    // Occupy one of the six execution-area
-    // boxes, leaving only five available.
+    // Occupy all execution-area boxes.
     // ========================================
-
-    var blockedBoxId =
-        scenario.AreaABoxIds.First();
 
     await using (var db = CreateContext())
     {
-        var box =
+        var boxes =
             await db.Set<Box>()
-                .SingleAsync(
+                .Where(
                     item =>
-                        item.Id == blockedBoxId,
-                    ct);
-
-        box.Status = "Occupied";
-
-        box.IsOccupied = true;
+                        scenario.AreaABoxIds.Contains(item.Id))
+                .ToListAsync(ct);
+        foreach (var box in boxes)
+        {
+            box.Status = "Occupied";
+            box.IsOccupied = true;
+        }
 
         await db.SaveChangesAsync(ct);
     }
@@ -357,15 +354,7 @@ public async Task
             exception.StatusCode);
 
         Assert.Contains(
-            "Insufficient stocking capacity",
-            exception.Message);
-
-        Assert.Contains(
-            "Required: 6",
-            exception.Message);
-
-        Assert.Contains(
-            "Available: 5",
+            "ít nhất một hộp trống",
             exception.Message);
 
         Assert.Null(
@@ -384,16 +373,17 @@ public async Task
     // the successful StartStocking request.
     await using (var db = CreateContext())
     {
-        var box =
+        var boxes =
             await db.Set<Box>()
-                .SingleAsync(
+                .Where(
                     item =>
-                        item.Id == blockedBoxId,
-                    ct);
-
-        box.Status = "Empty";
-
-        box.IsOccupied = false;
+                        scenario.AreaABoxIds.Contains(item.Id))
+                .ToListAsync(ct);
+        foreach (var box in boxes)
+        {
+            box.Status = "Empty";
+            box.IsOccupied = false;
+        }
 
         await db.SaveChangesAsync(ct);
     }
