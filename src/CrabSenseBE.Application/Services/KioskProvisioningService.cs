@@ -489,7 +489,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         if (rails.Any(rail => rail.CurrentKind is not null))
             throw AppException.Conflict("Đợi khung ray hoàn tất tác vụ đang chạy trước khi đổi Kiosk.");
         if (target is null && rails.Any())
-            throw AppException.Conflict("Controller còn gắn với khung ray. Vào Khung ray camera, chọn Khóa và ẩn, rồi Sửa → Gỡ bộ mạch. Sau đó quay lại để gỡ khỏi Kiosk.");
+            throw AppException.Conflict("Controller còn gắn với khung ray. Vào Khung ray camera, mở Sửa rồi chọn Khóa và gỡ bộ mạch hoặc Gỡ bộ mạch. Sau đó quay lại để gỡ khỏi Kiosk.");
         if (rails.Any(rail => rail.FarmingAreaId != areaId))
             throw AppException.Conflict("Khung ray và controller đang thuộc hai khu khác nhau.");
         if (target is not null)

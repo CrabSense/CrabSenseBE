@@ -383,7 +383,7 @@ public class RailDeskTests
     }
 
     [Fact]
-    public async Task Locked_rail_releases_its_board_without_losing_capture_history()
+    public async Task Idle_rail_locks_and_releases_its_board_without_losing_capture_history()
     {
         await using var db = new AppDbContext(
             new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
@@ -398,12 +398,18 @@ public class RailDeskTests
         await db.SaveChangesAsync();
         var desk = Desk(db, admin.Id);
 
+        rail.CurrentKind = "capture";
+        await db.SaveChangesAsync();
         await desk.Awaiting(d => d.DetachControllerAsync(rail.Id, board.Id)).Should().ThrowAsync<AppException>()
-            .WithMessage("Khóa khung và đợi khung dừng trước khi gỡ bộ mạch.");
-        await desk.SetRailEnabledAsync(rail.Id, false);
+            .WithMessage("Khung đang chạy tác vụ. Đợi tác vụ kết thúc trước khi gỡ bộ mạch.");
+        rail.IsEnabled.Should().BeTrue();
+        rail.ControllerDeviceId.Should().Be(board.Id);
+        rail.CurrentKind = null;
+        await db.SaveChangesAsync();
         await desk.Awaiting(d => d.DetachControllerAsync(rail.Id, Guid.NewGuid())).Should().ThrowAsync<AppException>();
         await desk.DetachControllerAsync(rail.Id, board.Id);
 
+        rail.IsEnabled.Should().BeFalse();
         rail.ControllerDeviceId.Should().BeNull();
         rail.CameraDeviceId.Should().BeNull();
         rail.KioskId.Should().BeNull();

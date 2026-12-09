@@ -331,10 +331,12 @@ public sealed class RailDesk
             return;
         if (rail.ControllerDeviceId != expectedControllerId)
             throw AppException.Conflict("Bộ mạch đã thay đổi. Tải lại danh sách khung ray.");
-        if (rail.IsEnabled || rail.CurrentKind is not null)
-            throw AppException.Conflict("Khóa khung và đợi khung dừng trước khi gỡ bộ mạch.");
+        if (rail.CurrentKind is not null)
+            throw AppException.Conflict("Khung đang chạy tác vụ. Đợi tác vụ kết thúc trước khi gỡ bộ mạch.");
 
         var before = Links(rail);
+        if (rail.IsEnabled)
+            await SuspendRailAsync(rail, ct);
         rail.ControllerDeviceId = null;
         rail.KioskId = null;
         if (rail.CameraDeviceId == expectedControllerId)
@@ -385,17 +387,22 @@ public sealed class RailDesk
             throw AppException.Conflict("Gắn bộ mạch trước khi cho dùng khung.");
         if (rail.IsEnabled == enabled)
             return;
-        rail.IsEnabled = enabled;
-        if (!enabled)
-        {
-            var rig = await LoadRigAsync(rail, ct);
-            rig.Suspend();
-            await SaveRigAsync(rail, rig, ct);
-            await SyncRunAsync(rail, rig, "cleared", null, new List<string>(), ct, reason: LockedMessage);
-        }
+        if (enabled)
+            rail.IsEnabled = true;
+        else
+            await SuspendRailAsync(rail, ct);
         _uow.CameraRails.Update(rail);
         await AuditAsync(actor.Id, rail.Id, enabled ? "enable" : "disable", Links(rail), ct);
         await _uow.SaveChangesAsync(ct);
+    }
+
+    private async Task SuspendRailAsync(CameraRail rail, CancellationToken ct)
+    {
+        rail.IsEnabled = false;
+        var rig = await LoadRigAsync(rail, ct);
+        rig.Suspend();
+        await SaveRigAsync(rail, rig, ct);
+        await SyncRunAsync(rail, rig, "cleared", null, new List<string>(), ct, reason: LockedMessage);
     }
 
     public async Task<IReadOnlyList<RailPlatformView>> PlatformListAsync(CancellationToken ct = default)
