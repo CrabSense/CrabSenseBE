@@ -25,6 +25,8 @@ GPIO_LINES = [
     'ALTER COLUMN "Gpio"',
     'DROP NOT NULL;',
 ]
+RAIL_CONTROLLER_MIGRATION = "20261209064530_AllowRailWithoutController"
+RAIL_CONTROLLER_STATEMENT = 'ALTER TABLE be."CameraRails" ALTER COLUMN "ControllerDeviceId" DROP NOT NULL;'
 INCIDENT_STATEMENT = 'ALTER TABLE be."Alerts" ALTER COLUMN "IncidentId" TYPE text;'
 BENCH_DELETE = 'DELETE FROM be."WaterBenchHardwareClaims" WHERE "StationId"=NEW."Id";'
 # Reviewed trigger definition from the immutable migration. Ignore indentation only.
@@ -140,6 +142,10 @@ def check(migration: str, sql: str) -> None:
             excluded.add(starts[0] + 1)
     if migration == FROZEN_MIGRATION:
         matches = [i for i, line in enumerate(normalized) if line == FROZEN_WIDEN]
+        if len(matches) == 1:
+            excluded.add(matches[0])
+    if migration == RAIL_CONTROLLER_MIGRATION:
+        matches = [i for i, line in enumerate(normalized) if line == RAIL_CONTROLLER_STATEMENT]
         if len(matches) == 1:
             excluded.add(matches[0])
     if migration == BENCH_MIGRATION:

@@ -382,6 +382,96 @@ public class RailDeskTests
         (await db.CameraRails.SingleAsync(x => x.Id == first)).ControllerDeviceId.Should().Be(swapped.Id);
     }
 
+    [Fact]
+    public async Task Locked_rail_releases_its_board_without_losing_capture_history()
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "AREA-RAIL", Name = "Khu ray" };
+        var kiosk = new FarmKiosk { Code = "KIOSK-TEST", FarmingAreaId = area.Id };
+        var board = new Device { DeviceCode = "RailCam-8546", FarmingAreaId = area.Id, KioskId = kiosk.Id };
+        var rail = new CameraRail { FarmingAreaId = area.Id, Code = "RAY-CU", ControllerDeviceId = board.Id,
+            CameraDeviceId = board.Id, KioskId = kiosk.Id, IsHomed = true };
+        var capture = new RailCaptureRun { CameraRailId = rail.Id, Phase = "captured", FinishedAt = DateTime.UtcNow };
+        var admin = Person(UserRole.SystemAdministrator, "qtht-detach");
+        db.AddRange(area, kiosk, board, rail, capture, admin);
+        await db.SaveChangesAsync();
+        var desk = Desk(db, admin.Id);
+
+        await desk.Awaiting(d => d.DetachControllerAsync(rail.Id, board.Id)).Should().ThrowAsync<AppException>()
+            .WithMessage("Khóa khung và đợi khung dừng trước khi gỡ bộ mạch.");
+        await desk.SetRailEnabledAsync(rail.Id, false);
+        await desk.Awaiting(d => d.DetachControllerAsync(rail.Id, Guid.NewGuid())).Should().ThrowAsync<AppException>();
+        await desk.DetachControllerAsync(rail.Id, board.Id);
+
+        rail.ControllerDeviceId.Should().BeNull();
+        rail.CameraDeviceId.Should().BeNull();
+        rail.KioskId.Should().BeNull();
+        rail.IsHomed.Should().BeFalse();
+        board.KioskId.Should().Be(kiosk.Id);
+        (await desk.PlatformListAsync()).Single().ControllerCode.Should().BeEmpty();
+        await desk.Awaiting(d => d.SetRailEnabledAsync(rail.Id, true)).Should().ThrowAsync<AppException>()
+            .WithMessage("Gắn bộ mạch trước khi cho dùng khung.");
+
+        var next = await desk.RegisterAsync(area.Id, board.Id, "RAY-MOI", kiosk.Id);
+        (await db.CameraRails.SingleAsync(x => x.Id == next)).ControllerDeviceId.Should().Be(board.Id);
+        (await db.RailCaptureRuns.SingleAsync(x => x.Id == capture.Id)).CameraRailId.Should().Be(rail.Id);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Platform_changes_area_and_board_without_transferring_old_capture_history(bool withCapture)
+    {
+        await using var db = new AppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var sourceArea = new FarmingArea { Code = "AREA-OLD", Name = "Khu cũ" };
+        var targetArea = new FarmingArea { Code = "AREA-NEW", Name = "Khu mới" };
+        var sourceBoard = new Device { DeviceCode = "RailCam-OLD", FarmingAreaId = sourceArea.Id };
+        var targetBoard = new Device { DeviceCode = "RailCam-NEW", FarmingAreaId = targetArea.Id };
+        var targetKiosk = new FarmKiosk { Code = "KIOSK-NEW", FarmingAreaId = targetArea.Id };
+        var rail = new CameraRail { Code = "RAY-A", FarmingAreaId = sourceArea.Id, ControllerDeviceId = sourceBoard.Id };
+        var admin = Person(UserRole.SystemAdministrator, "qtht-rail-move");
+        db.AddRange(sourceArea, targetArea, sourceBoard, targetBoard, targetKiosk, rail, admin);
+        var capture = new RailCaptureRun { CameraRailId = rail.Id, Phase = "captured", FinishedAt = DateTime.UtcNow };
+        if (withCapture)
+            db.Add(capture);
+        await db.SaveChangesAsync();
+        var desk = Desk(db, admin.Id);
+
+        await desk.Awaiting(d => d.UpdateRailAsync(rail.Id, targetBoard.Id, rail.Code, targetKiosk.Id, null,
+            farmingAreaId: targetArea.Id)).Should().ThrowAsync<AppException>()
+            .WithMessage("Khóa khung và đợi khung dừng trước khi đổi khu.");
+        await desk.SetRailEnabledAsync(rail.Id, false);
+        await desk.Awaiting(d => d.UpdateRailAsync(rail.Id, sourceBoard.Id, rail.Code, targetKiosk.Id, null,
+            farmingAreaId: targetArea.Id)).Should().ThrowAsync<AppException>().WithMessage("*bộ mạch thuộc khu mới*");
+
+        await desk.Awaiting(d => d.UpdateRailAsync(rail.Id, targetBoard.Id, rail.Code, targetKiosk.Id, null,
+            farmingAreaId: targetArea.Id)).Should().ThrowAsync<AppException>().WithMessage("*gắn bộ mạch vào đúng Kiosk*");
+        targetBoard.KioskId = targetKiosk.Id;
+        await db.SaveChangesAsync();
+
+        var movedId = await desk.UpdateRailAsync(rail.Id, targetBoard.Id, rail.Code, targetKiosk.Id, null,
+            farmingAreaId: targetArea.Id);
+        var moved = await db.CameraRails.SingleAsync(x => x.Id == movedId);
+        moved.FarmingAreaId.Should().Be(targetArea.Id);
+        moved.ControllerDeviceId.Should().Be(targetBoard.Id);
+        moved.KioskId.Should().Be(targetKiosk.Id);
+        moved.IsEnabled.Should().BeFalse();
+        sourceBoard.FarmingAreaId.Should().Be(sourceArea.Id);
+        if (withCapture)
+        {
+            movedId.Should().NotBe(rail.Id);
+            rail.FarmingAreaId.Should().Be(sourceArea.Id);
+            rail.ControllerDeviceId.Should().BeNull();
+            (await db.RailCaptureRuns.SingleAsync()).CameraRailId.Should().Be(rail.Id);
+        }
+        else
+        {
+            movedId.Should().Be(rail.Id);
+        }
+    }
+
     // 2026-12-01 10:39 (+07): quản trị viên trại chọn khu mà khung chạy.
     [Fact]
     public async Task Farm_administrator_moves_an_empty_idle_rail_between_own_areas()

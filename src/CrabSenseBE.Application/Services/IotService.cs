@@ -1404,7 +1404,7 @@ public class IotService : IIotService
         if (device.CapabilityVersion > 0) throw AppException.Conflict("Controller has discovered port history; revoke or disable instead of deleting.");
         if (!CameraConfiguration.IsCamera(device) &&
             await _uow.CameraRails.AnyAsync(rail => rail.ControllerDeviceId == id || rail.CameraDeviceId == id, ct))
-            throw AppException.Conflict("Thiết bị còn gắn với khung ray. Đổi thiết bị ở mục Khung ray camera trước khi xóa.");
+            throw AppException.Conflict("Thiết bị còn gắn với khung ray. Vào Khung ray camera, chọn Khóa và ẩn, rồi Sửa → Gỡ bộ mạch hoặc chọn bộ mạch thay thế trước khi xóa hồ sơ.");
         if (!CameraConfiguration.IsCamera(device) &&
             (device.KioskId.HasValue ||
              await _uow.Sensors.AnyAsync(s => s.DeviceId == id, ct) ||

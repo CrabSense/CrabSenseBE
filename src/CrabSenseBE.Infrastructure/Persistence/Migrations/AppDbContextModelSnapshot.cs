@@ -863,7 +863,7 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<int>("ColumnCount")
                         .HasColumnType("integer");
 
-                    b.Property<Guid>("ControllerDeviceId")
+                    b.Property<Guid?>("ControllerDeviceId")
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("CreatedAt")
@@ -7515,8 +7515,7 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasOne("CrabSenseBE.Domain.Entities.Device", null)
                         .WithMany()
                         .HasForeignKey("ControllerDeviceId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("CrabSenseBE.Domain.Entities.FarmingArea", null)
                         .WithMany()

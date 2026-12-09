@@ -108,6 +108,24 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
+    [HttpPut("{id:guid}/platform-area")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> MovePlatformArea(Guid id, [FromBody] MovePlatformRailBody body, CancellationToken ct)
+    {
+        var movedId = await _desk.UpdateRailAsync(
+            id, body.ControllerDeviceId, body.Code, body.KioskId, null, ct, body.ControllerCode,
+            body.MaxX, body.MaxZ, body.FarmingAreaId);
+        return Ok(ApiResponse<Guid>.Ok(movedId));
+    }
+
+    [HttpPost("{id:guid}/detach-controller")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> DetachController(Guid id, [FromBody] DetachRailControllerBody body, CancellationToken ct)
+    {
+        await _desk.DetachControllerAsync(id, body.ExpectedControllerId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
     [HttpDelete("{id:guid}")]
     [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)
@@ -663,6 +681,9 @@ public sealed record RegisterRailBody(
 public sealed record RailEditBody(
     Guid? ControllerDeviceId, string Code, Guid? KioskId, Guid? CameraDeviceId, string? ControllerCode = null,
     decimal? MaxX = null, decimal? MaxZ = null);
+public sealed record MovePlatformRailBody(Guid FarmingAreaId, Guid? ControllerDeviceId, string Code,
+    Guid? KioskId, string? ControllerCode = null, decimal? MaxX = null, decimal? MaxZ = null);
+public sealed record DetachRailControllerBody(Guid ExpectedControllerId);
 public sealed record RailRowBody(Guid? FarmingRowId);
 public sealed record CalibrationBody(decimal MaxX, decimal MaxZ);
 public sealed record SlotBody(Guid BoxId, int Tier, int Column);

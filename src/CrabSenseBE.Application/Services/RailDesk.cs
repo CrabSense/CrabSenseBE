@@ -28,7 +28,7 @@ public sealed record RailStatus(
     // 2026-11-29 20:15 (+07): thêm liên kết, vị trí và tình trạng kết nối của bộ điều khiển.
     Guid FarmingAreaId,
     Guid? FarmingRowId,
-    Guid ControllerDeviceId,
+    Guid? ControllerDeviceId,
     Guid? KioskId,
     Guid? CameraDeviceId,
     string? CurrentPhase,
@@ -52,7 +52,7 @@ public sealed record RailPlatformView(
     string Code,
     Guid FarmingAreaId,
     string FarmingAreaName,
-    Guid ControllerDeviceId,
+    Guid? ControllerDeviceId,
     string ControllerCode,
     Guid? KioskId,
     Guid? CameraDeviceId,
@@ -237,7 +237,7 @@ public sealed class RailDesk
     }
 
     // 2026-11-29 20:15 (+07): sửa liên kết của khung. Đổi bộ điều khiển thì phải về gốc lại.
-    public async Task UpdateRailAsync(
+    public async Task<Guid> UpdateRailAsync(
         Guid railId,
         Guid? controllerId,
         string code,
@@ -246,31 +246,106 @@ public sealed class RailDesk
         CancellationToken ct = default,
         string? controllerCode = null,
         decimal? maxX = null,
-        decimal? maxZ = null)
+        decimal? maxZ = null,
+        Guid? farmingAreaId = null)
     {
         var actor = await RequirePlatformAsync(ct);
         var rail = await LoadRailAsync(railId, ct);
+        var targetArea = farmingAreaId ?? rail.FarmingAreaId;
+        var areaChanged = targetArea != rail.FarmingAreaId;
+        var before = "area=" + rail.FarmingAreaId + ";" + Links(rail);
+        if (areaChanged)
+        {
+            if (rail.IsEnabled || rail.CurrentKind is not null)
+                throw AppException.Conflict("Khóa khung và đợi khung dừng trước khi đổi khu.");
+            var area = await _uow.FarmingAreas.GetByIdAsync(targetArea, ct)
+                ?? throw AppException.NotFound("FarmingArea");
+            if (!area.IsActive)
+                throw AppException.Conflict("Chọn khu nuôi đang hoạt động.");
+            if (await _uow.RailBoxSlots.AnyAsync(x => x.CameraRailId == railId, ct))
+                throw AppException.Conflict("Gỡ hết hộp khỏi ô trước khi chuyển khung sang khu khác.");
+        }
+
         code = code.Trim();
-        var device = await ResolveControllerAsync(rail.FarmingAreaId, controllerId, controllerCode, code, ct);
-        await CheckLinksAsync(rail.Id, rail.FarmingAreaId, device, code, kioskId, cameraId, ct);
-        controllerId = device.Id;
-        var controllerChanged = rail.ControllerDeviceId != controllerId;
-        if (controllerChanged && rail.CurrentKind is not null)
+        var device = await ResolveControllerAsync(targetArea, controllerId, controllerCode, code, ct);
+        if (areaChanged && device.FarmingAreaId != targetArea)
+            throw AppException.Conflict("Hãy chọn bộ mạch thuộc khu mới. Bạn có thể gỡ liên kết Kiosk và đổi khu của mạch ở Quản lý Controller.");
+        await CheckLinksAsync(rail.Id, targetArea, device, code, kioskId, cameraId, ct, requireControllerKiosk: areaChanged);
+        var controllerChanged = rail.ControllerDeviceId != device.Id;
+        if ((controllerChanged || areaChanged || rail.KioskId != kioskId) && rail.CurrentKind is not null)
             throw AppException.BadRequest("BR-78");
-        var before = Links(rail);
+
+        if (areaChanged && await _uow.RailCaptureRuns.AnyAsync(x => x.CameraRailId == railId, ct))
+        {
+            if (!controllerChanged)
+                throw AppException.Conflict("Hãy chọn bộ mạch của khu mới sau khi gỡ mạch khỏi khung cũ.");
+            var moved = new CameraRail
+            {
+                FarmingAreaId = targetArea,
+                Code = code,
+                ControllerDeviceId = device.Id,
+                KioskId = kioskId,
+                CameraDeviceId = cameraId,
+                IsEnabled = false,
+                MaxXmm = rail.MaxXmm,
+                MaxZmm = rail.MaxZmm,
+            };
+            ApplyTravel(moved, maxX, maxZ);
+            rail.ControllerDeviceId = null;
+            rail.KioskId = null;
+            _uow.CameraRails.Update(rail);
+            await _uow.CameraRails.AddAsync(moved, ct);
+            await AuditAsync(actor.Id, rail.Id, "archive-after-area-move", before + " => new-rail=" + moved.Id, ct);
+            await AuditAsync(actor.Id, moved.Id, "BR-73", before + " => area=" + targetArea + ";" + Links(moved), ct);
+            await _uow.SaveChangesAsync(ct);
+            return moved.Id;
+        }
+
         rail.Code = code;
+        rail.FarmingAreaId = targetArea;
+        if (areaChanged)
+            rail.FarmingRowId = null;
         rail.ControllerDeviceId = device.Id;
         rail.KioskId = kioskId;
         rail.CameraDeviceId = cameraId;
         ApplyTravel(rail, maxX, maxZ);
-        if (controllerChanged)
+        if (controllerChanged || areaChanged)
         {
             rail.IsHomed = false;
+            rail.LastHomedAt = null;
             rail.PositionXmm = null;
             rail.PositionZmm = null;
+            rail.ScheduleRound = null;
         }
         _uow.CameraRails.Update(rail);
-        await AuditAsync(actor.Id, rail.Id, "BR-73", before + " => " + Links(rail), ct);
+        await AuditAsync(actor.Id, rail.Id, "BR-73", before + " => area=" + targetArea + ";" + Links(rail), ct);
+        await _uow.SaveChangesAsync(ct);
+        return rail.Id;
+    }
+
+    public async Task DetachControllerAsync(Guid railId, Guid expectedControllerId, CancellationToken ct = default)
+    {
+        var actor = await RequirePlatformAsync(ct);
+        var rail = await LoadRailAsync(railId, ct);
+        if (rail.ControllerDeviceId is null)
+            return;
+        if (rail.ControllerDeviceId != expectedControllerId)
+            throw AppException.Conflict("Bộ mạch đã thay đổi. Tải lại danh sách khung ray.");
+        if (rail.IsEnabled || rail.CurrentKind is not null)
+            throw AppException.Conflict("Khóa khung và đợi khung dừng trước khi gỡ bộ mạch.");
+
+        var before = Links(rail);
+        rail.ControllerDeviceId = null;
+        rail.KioskId = null;
+        if (rail.CameraDeviceId == expectedControllerId)
+            rail.CameraDeviceId = null;
+        rail.IsHomed = false;
+        rail.LastHomedAt = null;
+        rail.PositionXmm = null;
+        rail.PositionZmm = null;
+        rail.ScheduleRound = null;
+        _uow.CameraRails.Update(rail);
+        await AuditAsync(actor.Id, rail.Id, "detach-controller", before + " => " + Links(rail), ct);
         await _uow.SaveChangesAsync(ct);
     }
 
@@ -306,6 +381,8 @@ public sealed class RailDesk
     {
         var actor = await RequirePlatformAsync(ct);
         var rail = await LoadRailAsync(railId, ct);
+        if (enabled && rail.ControllerDeviceId is null)
+            throw AppException.Conflict("Gắn bộ mạch trước khi cho dùng khung.");
         if (rail.IsEnabled == enabled)
             return;
         rail.IsEnabled = enabled;
@@ -326,7 +403,7 @@ public sealed class RailDesk
         await RequirePlatformAsync(ct);
         var rails = (await _uow.CameraRails.GetAllAsync(ct)).ToList();
         var areaIds = rails.Select(x => x.FarmingAreaId).Distinct().ToList();
-        var deviceIds = rails.Select(x => x.ControllerDeviceId).ToList();
+        var deviceIds = rails.Select(x => x.ControllerDeviceId).OfType<Guid>().Distinct().ToList();
         var areas = (await _uow.FarmingAreas.FindAsync(x => areaIds.Contains(x.Id), ct))
             .ToDictionary(x => x.Id, x => x.Name);
         var devices = (await _uow.Devices.FindAsync(x => deviceIds.Contains(x.Id), ct))
@@ -335,7 +412,7 @@ public sealed class RailDesk
         return rails
             .Select(x =>
             {
-                var device = devices.GetValueOrDefault(x.ControllerDeviceId);
+                var device = x.ControllerDeviceId is Guid id ? devices.GetValueOrDefault(id) : null;
                 return new RailPlatformView(
                     x.Id, x.Code, x.FarmingAreaId, areas.GetValueOrDefault(x.FarmingAreaId, string.Empty),
                     x.ControllerDeviceId, device?.DeviceCode ?? string.Empty, x.KioskId, x.CameraDeviceId,
@@ -384,12 +461,15 @@ public sealed class RailDesk
             throw AppException.Conflict("Khu này đã có khung ray mang mã đó.");
 
         var before = "area=" + rail.FarmingAreaId + ";" + Links(rail);
-        var device = await _uow.Devices.GetByIdAsync(rail.ControllerDeviceId, ct)
-            ?? throw AppException.NotFound("Device");
-        device.FarmingAreaId = areaId;
-        _uow.Devices.Update(device);
+        if (rail.ControllerDeviceId is Guid controllerId)
+        {
+            var device = await _uow.Devices.GetByIdAsync(controllerId, ct)
+                ?? throw AppException.NotFound("Device");
+            device.FarmingAreaId = areaId;
+            _uow.Devices.Update(device);
+        }
         // Camera khai riêng ở khu cũ thì bỏ liên kết, không kéo thiết bị khác đi theo.
-        if (rail.CameraDeviceId is Guid cameraId && cameraId != device.Id
+        if (rail.CameraDeviceId is Guid cameraId && cameraId != rail.ControllerDeviceId
             && (await _uow.Devices.GetByIdAsync(cameraId, ct))?.FarmingAreaId != areaId)
             rail.CameraDeviceId = null;
         // Kiosk thuộc một khu. Khu mới có đúng một Kiosk đang dùng thì nối luôn.
@@ -484,8 +564,11 @@ public sealed class RailDesk
         string code,
         Guid? kioskId,
         Guid? cameraId,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool requireControllerKiosk = false)
     {
+        if (requireControllerKiosk && (!kioskId.HasValue || device.KioskId != kioskId))
+            throw AppException.Conflict("Chọn Kiosk ở khu mới và gắn bộ mạch vào đúng Kiosk đó ở Quản lý Controller trước khi chuyển khung.");
         if (code.Length is 0 or > 40)
             throw AppException.BadRequest("Mã khung ray tối đa 40 ký tự.");
         if (await _uow.CameraRails.AnyAsync(
@@ -502,6 +585,8 @@ public sealed class RailDesk
                 ?? throw AppException.NotFound("FarmKiosk");
             if (farmKiosk.FarmingAreaId != areaId)
                 throw AppException.BadRequest("Kiosk không thuộc khu này.");
+            if (requireControllerKiosk && farmKiosk.Status == "Revoked")
+                throw AppException.Conflict("Kiosk ở khu mới đã bị thu hồi. Chọn Kiosk khác hoặc khôi phục Kiosk trước khi chuyển khung.");
         }
         if (cameraId is Guid camera)
         {
@@ -676,7 +761,7 @@ public sealed class RailDesk
         await _areas.EnsureAsync(rail.FarmingAreaId, manage: true, ct);
         if (!rail.IsEnabled)
             throw AppException.Conflict(LockedMessage);
-        var seen = (await _uow.Devices.GetByIdAsync(rail.ControllerDeviceId, ct))?.LastSeenAt;
+        var seen = rail.ControllerDeviceId is Guid controllerId ? (await _uow.Devices.GetByIdAsync(controllerId, ct))?.LastSeenAt : null;
         if (seen is not DateTime last || last <= DateTime.UtcNow.AddSeconds(-OnlineSeconds))
             throw AppException.Conflict("Controller đang mất kết nối.");
     }
@@ -1278,7 +1363,7 @@ public sealed class RailDesk
             run.Id,
             DateTime.UtcNow);
         return new RailUploadTicket(
-            rail.Id, run.Id, rail.CameraDeviceId ?? rail.ControllerDeviceId,
+            rail.Id, run.Id, rail.CameraDeviceId ?? rail.ControllerDeviceId ?? throw AppException.Conflict("Khung ray chưa gắn bộ mạch."),
             crabs.Count == 1 ? crabs[0].Id : null, run.MediaAssetId, stored, DriveFolder: folder);
     }
 
@@ -1940,7 +2025,7 @@ public sealed class RailDesk
 
     private async Task<RailStatus> MapStatusAsync(CameraRail rail, int waiting, CancellationToken ct)
     {
-        var device = await _uow.Devices.GetByIdAsync(rail.ControllerDeviceId, ct);
+        var device = rail.ControllerDeviceId is Guid controllerId ? await _uow.Devices.GetByIdAsync(controllerId, ct) : null;
         var run = rail.CurrentKind is null ? null : await OpenRunAsync(rail.Id, ct);
         var seen = device?.LastSeenAt;
         string? errorReason = null;

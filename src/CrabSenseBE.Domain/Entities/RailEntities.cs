@@ -10,7 +10,7 @@ public class CameraRail : BaseEntity
 {
     public Guid FarmingAreaId { get; set; }
     public Guid? FarmingRowId { get; set; }
-    public Guid ControllerDeviceId { get; set; }
+    public Guid? ControllerDeviceId { get; set; }
     public Guid? KioskId { get; set; }
     public string Code { get; set; } = string.Empty;
     // 2026-11-30 23:39 (+07): quản trị hệ thống cho trại dùng khung hay tạm khóa.
