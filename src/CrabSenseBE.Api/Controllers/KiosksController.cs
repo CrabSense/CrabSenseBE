@@ -31,6 +31,16 @@ public sealed class KiosksController : ControllerBase
     public Task<IActionResult> IssueCode(Guid id, CancellationToken ct)
         => Execute(() => _kiosks.IssueCodeAsync(id, ct));
 
+    [HttpPut("{id:guid}/name")]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
+    public Task<IActionResult> Rename(Guid id, RenameKioskRequest request, CancellationToken ct)
+        => Execute(() => _kiosks.RenameAsync(id, request, ct));
+
+    [HttpPost("{id:guid}/reactivate")]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
+    public Task<IActionResult> Reactivate(Guid id, CancellationToken ct)
+        => Execute(() => _kiosks.ReactivateAsync(id, ct));
+
     [HttpPost("{id:guid}/revoke")]
     [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> Revoke(Guid id, CancellationToken ct)
@@ -60,6 +70,11 @@ public sealed class KiosksController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> Reject(Guid id, CancellationToken ct)
         => Execute(() => _kiosks.RejectControllerAsync(id, ct));
+
+    [HttpPut("/api/controllers/{id:guid}/kiosk")]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
+    public Task<IActionResult> ChangeControllerKiosk(Guid id, ChangeControllerKioskRequest request, CancellationToken ct)
+        => Execute(() => _kiosks.ChangeControllerKioskAsync(id, request, ct));
 
     [AllowAnonymous]
     [HttpPost("/api/controllers/register")]

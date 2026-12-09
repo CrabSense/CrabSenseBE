@@ -1,6 +1,8 @@
 namespace CrabSenseBE.Application.DTOs.Kiosk;
 
 public record CreateKioskRequest(Guid FarmingAreaId, string? Name);
+public record RenameKioskRequest(string Name);
+public record ChangeControllerKioskRequest(Guid? KioskId, Guid? ExpectedKioskId);
 
 public record KioskCreatedDto(
     Guid Id,

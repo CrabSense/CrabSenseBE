@@ -8,6 +8,8 @@ public interface IKioskProvisioningService
     Task<ApiResponse<KioskCreatedDto>> CreateAsync(CreateKioskRequest request, CancellationToken ct = default);
     Task<ApiResponse<IReadOnlyList<KioskListItemDto>>> ListAsync(Guid farmingAreaId, CancellationToken ct = default);
     Task<ApiResponse<KioskCreatedDto>> IssueCodeAsync(Guid kioskId, CancellationToken ct = default);
+    Task<ApiResponse<KioskCreatedDto>> ReactivateAsync(Guid kioskId, CancellationToken ct = default);
+    Task<ApiResponse<KioskListItemDto>> RenameAsync(Guid kioskId, RenameKioskRequest request, CancellationToken ct = default);
     Task<ApiResponse<RedeemKioskDto>> RedeemAsync(RedeemKioskRequest request, CancellationToken ct = default);
     Task<ApiResponse<KioskSessionDto>> GetSessionAsync(string secret, CancellationToken ct = default);
     Task<ApiResponse<KioskSessionDto>> TouchAsync(string secret, string? lanIp, CancellationToken ct = default,
@@ -19,4 +21,5 @@ public interface IKioskProvisioningService
     Task<ApiResponse<IReadOnlyList<EdgeControllerDto>>> ListControllersAsync(Guid farmingAreaId, CancellationToken ct = default);
     Task<ApiResponse<EdgeControllerDto>> ApproveControllerAsync(Guid deviceId, CancellationToken ct = default);
     Task<ApiResponse<EdgeControllerDto>> RejectControllerAsync(Guid deviceId, CancellationToken ct = default);
+    Task<ApiResponse<EdgeControllerDto>> ChangeControllerKioskAsync(Guid deviceId, ChangeControllerKioskRequest request, CancellationToken ct = default);
 }

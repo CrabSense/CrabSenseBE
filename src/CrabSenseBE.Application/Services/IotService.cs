@@ -1307,6 +1307,8 @@ public class IotService : IIotService
         Guid id, UpdateDeviceRequest req, CancellationToken ct = default, Guid? actorId = null, string? ip = null)
     {
         var device = await _uow.Devices.GetByIdAsync(id, ct) ?? throw AppException.NotFound("Device");
+        if (device.KioskId.HasValue && req.FarmingAreaId.HasValue && req.FarmingAreaId != device.FarmingAreaId)
+            throw AppException.Conflict("Gỡ controller khỏi Kiosk trước khi đổi khu nuôi.");
         var camera = CameraConfiguration.IsCamera(device)
             || CameraConfiguration.IsCamera(req.DeviceType, req.StreamUrl, req.SnapshotUrl);
         if (camera)
@@ -1338,7 +1340,9 @@ public class IotService : IIotService
         if (req.IpAddress is not null)
         {
             var nextIp = string.IsNullOrWhiteSpace(req.IpAddress) ? null : req.IpAddress.Trim();
-            if (nextIp is not null && await _uow.Devices.AnyAsync(d => d.Id != id && d.IpAddress == nextIp, ct))
+            if (nextIp is not null && !string.Equals(nextIp, device.IpAddress, StringComparison.Ordinal) &&
+                await _uow.Devices.AnyAsync(d => d.Id != id && d.IpAddress == nextIp &&
+                    (device.KioskId == null || d.KioskId == device.KioskId), ct))
                 throw AppException.Conflict($"IP '{nextIp}' đang được thiết bị khác sử dụng.");
             device.IpAddress = nextIp;
         }
@@ -1398,6 +1402,9 @@ public class IotService : IIotService
     {
         var device = await _uow.Devices.GetByIdAsync(id, ct) ?? throw AppException.NotFound("Device");
         if (device.CapabilityVersion > 0) throw AppException.Conflict("Controller has discovered port history; revoke or disable instead of deleting.");
+        if (!CameraConfiguration.IsCamera(device) &&
+            await _uow.CameraRails.AnyAsync(rail => rail.ControllerDeviceId == id || rail.CameraDeviceId == id, ct))
+            throw AppException.Conflict("Thiết bị còn gắn với khung ray. Đổi thiết bị ở mục Khung ray camera trước khi xóa.");
         if (!CameraConfiguration.IsCamera(device) &&
             (device.KioskId.HasValue ||
              await _uow.Sensors.AnyAsync(s => s.DeviceId == id, ct) ||

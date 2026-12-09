@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Kiosk;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
@@ -13,6 +14,82 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public sealed class KioskProvisioningScopeTests
 {
+    [Fact]
+    public async Task Delete_kiosk_reports_which_rail_must_be_reassigned_before_deletion()
+    {
+        var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
+        var kiosk = new FarmKiosk { FarmingAreaId = Guid.NewGuid(), Code = "KIOSK-007", Status = "Revoked" };
+        var kiosks = new Mock<IRepository<FarmKiosk>>();
+        kiosks.Setup(repo => repo.GetByIdAsync(kiosk.Id, It.IsAny<CancellationToken>())).ReturnsAsync(kiosk);
+        var rails = new Mock<IRepository<CameraRail>>();
+        rails.Setup(repo => repo.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CameraRail, bool>>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(new[] { new CameraRail { KioskId = kiosk.Id, Code = "RAIL-001" } });
+        uow.Setup(unit => unit.FarmKiosks).Returns(kiosks.Object);
+        uow.Setup(unit => unit.CameraRails).Returns(rails.Object);
+        var service = new KioskProvisioningService(uow.Object, current.Object);
+
+        var act = () => service.DeleteAsync(kiosk.Id);
+        var error = await act.Should().ThrowAsync<AppException>();
+        error.Which.StatusCode.Should().Be(409);
+        error.Which.Message.Should().Contain("RAIL-001");
+        uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Move_revoked_controller_keeps_the_device_and_moves_its_idle_rail(bool staleOwner, bool pendingCommand)
+    {
+        var areaId = Guid.NewGuid();
+        var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
+        var source = new FarmKiosk { Code = "KIOSK-007", FarmingAreaId = areaId, Status = "Revoked" };
+        var target = new FarmKiosk { Code = "KIOSK-009", FarmingAreaId = areaId, Status = "Online" };
+        var device = new Device
+        {
+            DeviceCode = "RailCam-8546", KioskId = source.Id, FarmingAreaId = areaId, EdgeState = "Revoked",
+            CredentialHash = "old", PendingSecret = "old", IpAddress = "192.168.1.10", LastSeenAt = DateTime.UtcNow
+        };
+        var rail = new CameraRail { FarmingAreaId = areaId, ControllerDeviceId = device.Id, KioskId = source.Id };
+        var devices = new Mock<IRepository<Device>>();
+        devices.Setup(repo => repo.GetByIdAsync(device.Id, It.IsAny<CancellationToken>())).ReturnsAsync(device);
+        var kiosks = new Mock<IRepository<FarmKiosk>>();
+        kiosks.Setup(repo => repo.GetByIdAsync(source.Id, It.IsAny<CancellationToken>())).ReturnsAsync(source);
+        kiosks.Setup(repo => repo.GetByIdAsync(target.Id, It.IsAny<CancellationToken>())).ReturnsAsync(target);
+        var rails = new Mock<IRepository<CameraRail>>();
+        rails.Setup(repo => repo.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CameraRail, bool>>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(new[] { rail });
+        uow.Setup(unit => unit.Devices).Returns(devices.Object);
+        uow.Setup(unit => unit.FarmKiosks).Returns(kiosks.Object);
+        uow.Setup(unit => unit.CameraRails).Returns(rails.Object);
+        var commands = new Mock<IRepository<EdgeCommand>>();
+        commands.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<EdgeCommand, bool>>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(pendingCommand);
+        uow.Setup(unit => unit.EdgeCommands).Returns(commands.Object);
+        var service = new KioskProvisioningService(uow.Object, current.Object);
+        var request = new ChangeControllerKioskRequest(target.Id, staleOwner ? null : source.Id);
+
+        if (staleOwner || pendingCommand)
+        {
+            var act = () => service.ChangeControllerKioskAsync(device.Id, request);
+            var error = await act.Should().ThrowAsync<AppException>();
+            error.Which.StatusCode.Should().Be(409);
+            device.KioskId.Should().Be(source.Id);
+            rail.KioskId.Should().Be(source.Id);
+            uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+            return;
+        }
+
+        await service.ChangeControllerKioskAsync(device.Id, request);
+        device.KioskId.Should().Be(target.Id);
+        device.EdgeState.Should().Be("Unprovisioned");
+        device.CredentialHash.Should().BeNull();
+        device.PendingSecret.Should().BeNull();
+        device.LastSeenAt.Should().BeNull();
+        rail.KioskId.Should().Be(target.Id);
+        uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Fact]
     public async Task Farm_user_cannot_list_kiosks_from_another_area()
     {
