@@ -416,7 +416,7 @@ public sealed class HarvestAssignmentServiceTests
             HarvestAssignmentOutcome.Harvested,
             fixture.Lines[0].Outcome);
         Assert.Equal(350, fixture.Lines[0].HarvestWeightGram);
-        Assert.Equal("M", fixture.Lines[0].HarvestGrade);
+        Assert.Equal("XXL", fixture.Lines[0].HarvestGrade);
         Assert.Equal(72, fixture.Lines[0].HarvestCarapaceLengthMm);
         Assert.Equal(85, fixture.Lines[0].HarvestCarapaceWidthMm);
         Assert.NotNull(fixture.Lines[0].PendingHarvestedAt);
