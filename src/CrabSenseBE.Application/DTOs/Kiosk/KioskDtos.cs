@@ -37,6 +37,8 @@ public record KioskSessionDto(
     string SiteCode,
     string Status);
 
+public sealed record KioskRailPeer(string DeviceCode, string Mac, DateTimeOffset ReceivedAt);
+
 public sealed record KioskWaterBenchPeers(string MasterHardwareId, string SlaveHardwareId,
     bool? MasterOnline = null, bool? SlaveOnline = null);
 
