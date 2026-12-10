@@ -386,7 +386,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                     return new HarvestLineRequest(
                         CrabId: assignmentLine.CrabId,
                         WeightGram: result.WeightGram!.Value,
-                        Grade: result.Grade,
+                        Grade: null,
                         IsSoftshell: result.IsSoftshell,
                         Notes: result.Notes,
                         ConditionLabel: result.ConditionLabel,
@@ -463,7 +463,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                 line.PendingCondition = null;
                 line.PendingMoltingStage = null;
                 line.HarvestWeightGram = result.WeightGram;
-                line.HarvestGrade = NormalizeNullable(result.Grade);
+                // Ghi cỡ theo cân nặng khi nhân viên nộp kết quả.
+                line.HarvestGrade = HarvestSize.FromWeightGram(result.WeightGram!.Value);
                 line.HarvestCarapaceLengthMm = result.CarapaceLengthMm;
                 line.HarvestCarapaceWidthMm = result.CarapaceWidthMm;
                 line.PendingHarvestedAt = result.HarvestedAt!.Value.UtcDateTime;
@@ -850,7 +851,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
 
             // Chỉ cho dùng các grade đã thống nhất với Harvest Line.
             var allowedCrabGrades = new HashSet<string>(
-                ["S", "M", "L", "XL", "XXL", "A", "B", "C"],
+                ["XS", "S", "M", "L", "XL", "XXL", "A", "B", "C"],
                 StringComparer.OrdinalIgnoreCase);
 
             if (harvestedLines.Any(line =>
@@ -899,6 +900,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                     lineRequest,
                     ct);
 
+                // Giữ mã từ kết quả đã nộp, kể cả phiếu cũ dùng A/B/C.
+                harvestLine.Grade = line.HarvestGrade ?? harvestLine.Grade;
                 harvestLine.HarvestAssignmentLineId = line.Id;
                 harvestLine.AssignmentLine = line;
                 line.HarvestLine = harvestLine;

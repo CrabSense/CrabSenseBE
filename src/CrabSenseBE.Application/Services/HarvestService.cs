@@ -326,7 +326,7 @@ public class HarvestService : IHarvestService
         voucher.TotalQuantity = voucher.Lines.Count;
         voucher.TotalWeightKg = CalculateTotalWeightKg(voucher.Lines);
         var allowedGrades = new HashSet<string>(
-    ["S", "M", "L", "XL", "XXL", "A", "B", "C"],
+    ["XS", "S", "M", "L", "XL", "XXL", "A", "B", "C"],
     StringComparer.OrdinalIgnoreCase);
 
         foreach (var line in voucher.Lines)

@@ -263,7 +263,7 @@ public class HarvestServiceTests
 
         result.Success.Should().BeTrue();
         result.Data!.VoucherCode.Should().StartWith("HAR-");
-        result.Data.Lines.Should().HaveCount(1);
+        result.Data.Lines.Should().ContainSingle().Which.Grade.Should().Be("XXL");
         crab.Status.Should().Be(CrabStatus.Harvested);
         notifications.Verify(n => n.NotifyAsync(
             NotificationTypeCodes.DirectHarvestRecorded,

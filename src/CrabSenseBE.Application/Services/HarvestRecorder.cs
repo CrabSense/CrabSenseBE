@@ -16,7 +16,7 @@ public sealed class HarvestRecorder
     private static readonly HashSet<string> AllowedGrades =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            "S", "M", "L", "XL", "XXL", "A", "B", "C"
+            "XS", "S", "M", "L", "XL", "XXL", "A", "B", "C"
         };
 
     private readonly IUnitOfWork _uow;
@@ -74,7 +74,7 @@ public sealed class HarvestRecorder
                 && !AllowedGrades.Contains(line.Grade.Trim()))
             {
                 throw AppException.BadRequest(
-                    $"Invalid grade at line {lineNumber}. Allowed values: S, M, L, XL, XXL, A, B, C.");
+                    $"Invalid grade at line {lineNumber}. Allowed values: XS, S, M, L, XL, XXL, A, B, C.");
             }
         }
     }
@@ -192,7 +192,10 @@ public sealed class HarvestRecorder
             CrabId = request.CrabId,
             BoxId = snapshot.BoxId,
             WeightGram = request.WeightGram,
-            Grade = NormalizeGrade(request.Grade),
+            // Tính cỡ từ cân nặng. Phiếu điều chỉnh có thể chứa dòng tạm 0 g.
+            Grade = request.WeightGram > 0
+                ? HarvestSize.FromWeightGram(request.WeightGram)
+                : NormalizeGrade(request.Grade),
             IsSoftshell = request.IsSoftshell,
             Notes = NormalizeNullable(request.Notes),
             ConditionLabel = NormalizeNullable(request.ConditionLabel),
