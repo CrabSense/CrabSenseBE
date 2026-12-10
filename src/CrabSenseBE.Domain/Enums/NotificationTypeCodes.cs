@@ -16,6 +16,7 @@ public static class NotificationTypeCodes
     public const string AssignmentAssigned = "assignment_assigned";                 // Staff có nhiệm vụ mới
     public const string AssignmentChanged = "assignment_changed";                   // Staff có nhiệm vụ bị thay đổi
     public const string AssignmentCompleted = "assignment_completed";               // Manager nhận thông báo Staff đã hoàn thành nhiệm vụ
+    public const string CrabLotInspectionReportSubmitted = "crab_lot_inspection_report_submitted";
     public const string MortalityPending = "mortality_pending";                     // Manager xác nhận báo cáo cua chết
     public const string MortalityRecorded = "mortality_recorded";
     public const string DirectHarvestRecorded = "direct_harvest_recorded";

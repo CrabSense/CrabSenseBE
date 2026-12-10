@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Farm;
 using CrabSenseBE.Domain.Entities;
@@ -28,13 +29,24 @@ public sealed partial class CrabLotInspectionService
 
         try
         {
-            return await _uow.ExecuteSerializableAsync(
+            var response = await _uow.ExecuteSerializableAsync(
                 transactionCt =>
                     AssignStaffInspectionCoreAsync(
                         crabLotId,
                         validatedRequest,
                         transactionCt),
                 ct);
+
+            if (response.Success && response.Data is not null)
+            {
+                await NotifyStaffInspectionAssignmentAsync(
+                    response.Data,
+                    NotificationTypeCodes.AssignmentAssigned,
+                    "Bạn được phân công kiểm tra lô cua. " +
+                        "Mở mục thông báo để xem thông tin lô và thực hiện kiểm tra.");
+            }
+
+            return response;
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -153,13 +165,24 @@ public async Task<ApiResponse<CrabLotInspectionDetailDto>>
 
     try
     {
-        return await _uow.ExecuteSerializableAsync(
+        var response = await _uow.ExecuteSerializableAsync(
             transactionCt =>
                 ReassignStaffInspectionCoreAsync(
                     crabLotId,
                     validatedRequest,
                     transactionCt),
             ct);
+
+        if (response.Success && response.Data is not null)
+        {
+            await NotifyStaffInspectionAssignmentAsync(
+                response.Data,
+                NotificationTypeCodes.AssignmentChanged,
+                "Bạn được phân công kiểm tra lô cua. " +
+                    "Mở mục thông báo để xem thông tin lô và thực hiện kiểm tra.");
+        }
+
+        return response;
     }
     catch (DbUpdateConcurrencyException)
     {
@@ -167,6 +190,46 @@ public async Task<ApiResponse<CrabLotInspectionDetailDto>>
             "The inspection assignment was changed by " +
             "another operation. Reload the current " +
             "inspection state before trying again.");
+    }
+}
+
+private async Task NotifyStaffInspectionAssignmentAsync(
+    CrabLotInspectionDetailDto details,
+    string typeCode,
+    string message)
+{
+    var assignment = details.Assignment;
+    if (_notifications is null
+        || assignment is null
+        || assignment.InspectorUserId == Guid.Empty)
+    {
+        return;
+    }
+
+    try
+    {
+        await _notifications.NotifyAsync(
+            typeCode,
+            $"{message} Mã lô: {details.LotCode}.",
+            areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?>
+            {
+                ["lotCode"] = details.LotCode,
+                ["assignmentId"] = assignment.Id.ToString()
+            },
+            ct: CancellationToken.None,
+            recipientUserIds: [assignment.InspectorUserId]);
+    }
+    catch (Exception exception)
+    {
+        // Assignment is already committed; a notification outage must not
+        // make the Manager retry and create a second workflow mutation.
+        _logger?.LogError(
+            exception,
+            "Failed to notify Staff {InspectorUserId} about crab lot " +
+                "inspection assignment {AssignmentId}.",
+            assignment.InspectorUserId,
+            assignment.Id);
     }
 }
 
