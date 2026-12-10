@@ -1237,6 +1237,15 @@ public class IotService : IIotService
             throw AppException.BadRequest("Mã Controller phải có tối đa 100 ký tự chữ, số, dấu gạch, chấm hoặc hai chấm.");
         if (req.PrepareOnly && (!req.FarmingAreaId.HasValue || req.FarmingAreaId == Guid.Empty))
             throw AppException.BadRequest("Chọn khu nuôi cho hồ sơ Controller.");
+        if (req.KioskId is Guid kioskId)
+        {
+            if (!req.PrepareOnly)
+                throw AppException.BadRequest("Chỉ gán Kiosk khi chuẩn bị hồ sơ Controller.");
+            var kiosk = await _uow.FarmKiosks.GetByIdAsync(kioskId, ct)
+                ?? throw AppException.NotFound("Kiosk");
+            if (kiosk.FarmingAreaId != req.FarmingAreaId || kiosk.Status == "Revoked")
+                throw AppException.Conflict("Chọn Kiosk cùng khu nuôi và chưa bị thu hồi.");
+        }
         var codeKey = code.ToLowerInvariant();
         if (await _uow.Devices.AnyAsync(d => d.DeviceCode.ToLower() == codeKey, ct))
             throw AppException.Conflict($"DeviceCode '{code}' already exists.");
@@ -1290,6 +1299,7 @@ public class IotService : IIotService
             InstallationLocation = Limit(Clean(req.InstallationLocation), 200),
             Notes = Limit(Clean(req.Note ?? req.Notes), 500),
             EdgeState = req.PrepareOnly ? "Unprovisioned" : "Approved",
+            KioskId = req.KioskId,
             Status = DeviceStatus.Offline
         };
         await ApplyRowAsync(device, req.FarmingRowId, ct);
