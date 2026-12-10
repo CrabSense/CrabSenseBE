@@ -3,6 +3,7 @@ using CrabSenseBE.Application.DTOs.Farm;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -31,13 +32,20 @@ public sealed partial class CrabLotInspectionService
 
         try
         {
-            return await _uow.ExecuteSerializableAsync(
+            var response = await _uow.ExecuteSerializableAsync(
                 transactionCt =>
                     SubmitInspectionReportCoreAsync(
                         crabLotId,
                         validatedRequest,
                         transactionCt),
                 ct);
+
+            if (response.Success && response.Data is not null)
+            {
+                await NotifyManagerInspectionReportSubmittedAsync(response.Data);
+            }
+
+            return response;
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -266,6 +274,54 @@ private async Task<ApiResponse<CrabLotInspectionDetailDto>>
         report.RevisionNumber == 1
             ? "The inspection report has been submitted successfully."
             : "The corrected inspection report has been submitted successfully.");
+}
+
+/// <summary>
+/// Sends an in-app notification to the responsible Manager
+/// after the report submission has been committed.
+/// </summary>
+private async Task NotifyManagerInspectionReportSubmittedAsync(
+    CrabLotInspectionDetailDto details)
+{
+    var assignment = details.Assignment;
+    if (_notifications is null
+        || assignment is null
+        || assignment.ResponsibleManagerId == Guid.Empty)
+    {
+        return;
+    }
+
+    try
+    {
+        await _notifications.NotifyAsync(
+            NotificationTypeCodes.CrabLotInspectionReportSubmitted,
+            $"Nhân viên đã gửi báo cáo kiểm tra lô cua. " +
+                $"Mã lô: {details.LotCode}; " +
+                $"LotId: {details.CrabLotId}; " +
+                $"AreaId: {assignment.FarmingAreaId}.",
+            areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?>
+            {
+                ["lotCode"] = details.LotCode,
+                ["lotId"] = details.CrabLotId.ToString(),
+                ["areaId"] = assignment.FarmingAreaId?.ToString(),
+                ["assignmentId"] = assignment.Id.ToString(),
+                ["revisionNumber"] = details.LatestReport?.RevisionNumber.ToString()
+            },
+            ct: CancellationToken.None,
+            recipientUserIds: [assignment.ResponsibleManagerId]);
+    }
+    catch (Exception exception)
+    {
+        // The report is already committed. A notification outage must not
+        // make Staff retry and create a duplicate report revision.
+        _logger?.LogError(
+            exception,
+            "Failed to notify Manager {ManagerUserId} about submitted " +
+                "crab lot inspection report {ReportId}.",
+            assignment.ResponsibleManagerId,
+            details.LatestReport?.Id);
+    }
 }
 
 /// <summary>
