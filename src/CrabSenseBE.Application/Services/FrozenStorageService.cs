@@ -94,7 +94,11 @@ public class FrozenStorageService : IFrozenStorageService
                 $"Mã lô cấp đông '{generatedLotCode}' đã tồn tại.");
         }
 
-        await _areas.EnsureAsync(request.FarmingAreaId, manage: true, ct);
+        var actor = await _areas.CurrentUserAsync(ct);
+        if (actor is not null && actor.Role != UserRole.FarmManager)
+            throw AppException.Forbidden("Chỉ Farm Manager được tạo lô cấp đông.");
+
+        await _areas.EnsureAsync(request.FarmingAreaId, manage: false, ct);
 
         var lot = new FrozenLot
         {

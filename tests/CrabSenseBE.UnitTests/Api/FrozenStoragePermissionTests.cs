@@ -268,6 +268,28 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
     public async Task DisposeAsync() => await _api.DisposeAsync();
 
     [Fact]
+    public async Task Create_frozen_lot_requires_manager_assigned_to_requested_area()
+    {
+        var failures = new List<string>();
+        var areaAJson = $$"""{"farmingAreaId":"{{AreaA}}","storageLocation":"Kho thử nghiệm"}""";
+        var areaBJson = $$"""{"farmingAreaId":"{{AreaB}}"}""";
+
+        await Expect(failures, "Manager outside assigned area", 403, AppRoles.FarmManager,
+            ManagerA, HttpMethod.Post, "/api/frozen-lots", areaBJson);
+        await Expect(failures, "Staff in assigned area", 403, AppRoles.FarmStaff,
+            StaffA, HttpMethod.Post, "/api/frozen-lots", areaAJson);
+        await Expect(failures, "Administrator in assigned area", 403, AppRoles.FarmAdministrator,
+            AdminA, HttpMethod.Post, "/api/frozen-lots", areaAJson);
+        Assert.Equal(0, _saves);
+
+        await Expect(failures, "Manager in assigned area", 201, AppRoles.FarmManager,
+            ManagerA, HttpMethod.Post, "/api/frozen-lots", areaAJson);
+
+        Assert.Empty(failures);
+        Assert.Equal(1, _saves);
+    }
+
+    [Fact]
     public async Task Linked_inbound_cannot_exceed_confirmed_harvest_even_after_outbound()
     {
         var voucher = new HarvestVoucher
