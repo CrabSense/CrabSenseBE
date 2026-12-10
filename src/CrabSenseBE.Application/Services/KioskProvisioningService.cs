@@ -454,8 +454,12 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kioskCode), "Controller rejected.");
     }
 
-    public async Task<ApiResponse<EdgeControllerDto>> ChangeControllerKioskAsync(
-        Guid deviceId, ChangeControllerKioskRequest request, CancellationToken ct = default)
+    public Task<ApiResponse<EdgeControllerDto>> ChangeControllerKioskAsync(
+        Guid deviceId, ChangeControllerKioskRequest request, CancellationToken ct = default) =>
+        _uow.ExecuteSerializableAsync(token => ChangeControllerKioskCoreAsync(deviceId, request, token), ct);
+
+    private async Task<ApiResponse<EdgeControllerDto>> ChangeControllerKioskCoreAsync(
+        Guid deviceId, ChangeControllerKioskRequest request, CancellationToken ct)
     {
         var device = await _uow.Devices.GetByIdAsync(deviceId, ct)
             ?? throw AppException.NotFound("Device");
@@ -463,9 +467,16 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             throw AppException.BadRequest("Controller chưa có khu nuôi hợp lệ.");
         await _areas.EnsureReadAsync(areaId, ct);
         if (device.KioskId != request.ExpectedKioskId)
+        {
+            if (device.KioskId is Guid currentId && currentId == request.KioskId)
+            {
+                await EnsureDeviceAccessAsync(device, ct);
+                return ApiResponse<EdgeControllerDto>.Ok(MapController(device, await KioskCodeAsync(currentId, ct)));
+            }
             throw AppException.Conflict("Kiosk của controller đã thay đổi. Tải lại danh sách trước khi tiếp tục.");
-        if (device.EdgeState is not ("Rejected" or "Revoked"))
-            throw AppException.Conflict("Hãy thu hồi controller trước khi chuyển hoặc gỡ Kiosk.");
+        }
+        if ((request.KioskId is null || device.KioskId is null) && device.EdgeState is not ("Rejected" or "Revoked"))
+            throw AppException.Conflict("Hãy thu hồi controller trước khi gỡ hoặc gắn hồ sơ chưa có Kiosk.");
         if (device.KioskId is not null)
             await EnsureDeviceAccessAsync(device, ct);
 
@@ -495,10 +506,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         if (target is not null)
         {
             foreach (var rail in rails)
-            {
                 rail.KioskId = target.Id;
-                _uow.CameraRails.Update(rail);
-            }
         }
 
         device.KioskId = target?.Id;

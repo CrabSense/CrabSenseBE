@@ -36,21 +36,29 @@ public sealed class KioskProvisioningScopeTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task Move_revoked_controller_keeps_the_device_and_moves_its_idle_rail(bool staleOwner, bool pendingCommand)
+    [InlineData("Revoked", false, false, false)]
+    [InlineData("Online", false, false, false)]
+    [InlineData("Online", true, false, false)]
+    [InlineData("Online", false, true, false)]
+    [InlineData("Online", false, false, true)]
+    public async Task Moving_controller_keeps_the_device_and_moves_only_its_idle_rail(
+        string edgeState, bool staleOwner, bool pendingCommand, bool activeRail)
     {
         var areaId = Guid.NewGuid();
         var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
-        var source = new FarmKiosk { Code = "KIOSK-007", FarmingAreaId = areaId, Status = "Revoked" };
+        var source = new FarmKiosk { Code = "KIOSK-007", FarmingAreaId = areaId, Status = edgeState == "Revoked" ? "Revoked" : "Online" };
         var target = new FarmKiosk { Code = "KIOSK-009", FarmingAreaId = areaId, Status = "Online" };
         var device = new Device
         {
-            DeviceCode = "RailCam-8546", KioskId = source.Id, FarmingAreaId = areaId, EdgeState = "Revoked",
+            DeviceCode = "RailCam-8546", KioskId = source.Id, FarmingAreaId = areaId, EdgeState = edgeState,
+            Name = "Rail camera", MacAddress = "AA:BB:CC:DD:85:46",
             CredentialHash = "old", PendingSecret = "old", IpAddress = "192.168.1.10", LastSeenAt = DateTime.UtcNow
         };
-        var rail = new CameraRail { FarmingAreaId = areaId, ControllerDeviceId = device.Id, KioskId = source.Id };
+        var rail = new CameraRail
+        {
+            FarmingAreaId = areaId, ControllerDeviceId = device.Id, KioskId = source.Id, Code = "RAIL-001",
+            IsEnabled = true, CurrentKind = activeRail ? "capture" : null
+        };
         var devices = new Mock<IRepository<Device>>();
         devices.Setup(repo => repo.GetByIdAsync(device.Id, It.IsAny<CancellationToken>())).ReturnsAsync(device);
         var kiosks = new Mock<IRepository<FarmKiosk>>();
@@ -66,27 +74,43 @@ public sealed class KioskProvisioningScopeTests
         commands.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<EdgeCommand, bool>>>(),
             It.IsAny<CancellationToken>())).ReturnsAsync(pendingCommand);
         uow.Setup(unit => unit.EdgeCommands).Returns(commands.Object);
+        uow.Setup(unit => unit.ExecuteSerializableAsync(It.IsAny<Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>>>(), It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>> operation, CancellationToken token) => operation(token));
         var service = new KioskProvisioningService(uow.Object, current.Object);
         var request = new ChangeControllerKioskRequest(target.Id, staleOwner ? null : source.Id);
 
-        if (staleOwner || pendingCommand)
+        if (staleOwner || pendingCommand || activeRail)
         {
             var act = () => service.ChangeControllerKioskAsync(device.Id, request);
             var error = await act.Should().ThrowAsync<AppException>();
             error.Which.StatusCode.Should().Be(409);
             device.KioskId.Should().Be(source.Id);
             rail.KioskId.Should().Be(source.Id);
+            device.CredentialHash.Should().Be("old");
             uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
             return;
         }
 
-        await service.ChangeControllerKioskAsync(device.Id, request);
+        var result = await service.ChangeControllerKioskAsync(device.Id, request);
+        result.Data!.Id.Should().Be(device.Id);
+        device.DeviceCode.Should().Be("RailCam-8546");
+        device.Name.Should().Be("Rail camera");
+        device.MacAddress.Should().Be("AA:BB:CC:DD:85:46");
         device.KioskId.Should().Be(target.Id);
         device.EdgeState.Should().Be("Unprovisioned");
         device.CredentialHash.Should().BeNull();
         device.PendingSecret.Should().BeNull();
         device.LastSeenAt.Should().BeNull();
         rail.KioskId.Should().Be(target.Id);
+        rail.ControllerDeviceId.Should().Be(device.Id);
+        rail.Code.Should().Be("RAIL-001");
+        rail.IsEnabled.Should().BeTrue();
+
+        device.EdgeState = "Approved";
+        device.CredentialHash = "new";
+        var replay = await service.ChangeControllerKioskAsync(device.Id, request);
+        replay.Data!.EdgeState.Should().Be("Approved");
+        device.CredentialHash.Should().Be("new");
         uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 

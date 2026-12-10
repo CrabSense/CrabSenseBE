@@ -51,6 +51,35 @@ public sealed class ControllerInventoryIntegrationTests
     }
 
     [Fact]
+    public async Task PreparedProfile_CanBeAssignedOnlyToAnEligibleKioskInItsArea()
+    {
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var area = new FarmingArea { Code = "A15", Name = "Test", IsActive = true };
+        var kiosk = new FarmKiosk { Code = "KIOSK-013", FarmingAreaId = area.Id };
+        var otherKiosk = new FarmKiosk { Code = "KIOSK-014", FarmingAreaId = Guid.NewGuid() };
+        var revokedKiosk = new FarmKiosk { Code = "KIOSK-015", FarmingAreaId = area.Id, Status = "Revoked" };
+        db.FarmingAreas.Add(area);
+        db.FarmKiosks.AddRange(kiosk, otherKiosk, revokedKiosk);
+        await db.SaveChangesAsync();
+        var service = new CrabSenseBE.Application.Services.IotService(new UnitOfWork(db), Mock.Of<IStorageService>(),
+            Mock.Of<IAlertService>(), Mock.Of<IRasFlowService>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<CrabSenseBE.Application.Services.IotService>.Instance);
+        var request = new CrabSenseBE.Application.DTOs.IoT.CreateDeviceRequest("RailCam-8546",
+            FarmingAreaId: area.Id, PrepareOnly: true, KioskId: kiosk.Id);
+
+        await Assert.ThrowsAsync<AppException>(() => service.CreateDeviceAsync(request with { KioskId = otherKiosk.Id }));
+        await Assert.ThrowsAsync<AppException>(() => service.CreateDeviceAsync(request with { KioskId = revokedKiosk.Id }));
+        await Assert.ThrowsAsync<AppException>(() => service.CreateDeviceAsync(request with { PrepareOnly = false }));
+        Assert.True((await service.CreateDeviceAsync(request)).Success);
+
+        var device = await db.Devices.SingleAsync();
+        Assert.Equal(kiosk.Id, device.KioskId);
+        Assert.Equal("Unprovisioned", device.EdgeState);
+        Assert.Null(device.CredentialHash);
+        Assert.Null(device.MacAddress);
+    }
+
+    [Fact]
     public async Task DiscoverFifthPort_PreservesExistingIdentity_AndStoresCurrentObservations()
     {
         await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);

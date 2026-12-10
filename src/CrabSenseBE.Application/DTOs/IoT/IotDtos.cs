@@ -127,7 +127,8 @@ public record CreateDeviceRequest(
     string? InstallationLocation = null,
     string? Note = null,
     string? Notes = null,
-    bool PrepareOnly = false);
+    bool PrepareOnly = false,
+    Guid? KioskId = null);
 
 /// <remarks>
 /// FarmingRowId = Guid.Empty → gỡ khỏi dãy.
