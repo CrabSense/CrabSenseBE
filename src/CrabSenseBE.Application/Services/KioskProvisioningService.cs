@@ -528,6 +528,58 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         return kiosk?.Code;
     }
 
+    public async Task<RailBindingScope> GetRailBindingScopeAsync(Guid deviceId, CancellationToken ct = default)
+    {
+        var device = await _uow.Devices.GetByIdAsync(deviceId, ct) ?? throw AppException.NotFound("Controller");
+        await EnsureDeviceAccessAsync(device, ct);
+        var kiosk = await LoadBindingKioskAsync(device, ct);
+        EnsurePreparedRail(device);
+        return new RailBindingScope(device.Id, kiosk.Id, device.DeviceCode);
+    }
+
+    public Task<ApiResponse<EdgeControllerDto>> BindPreparedRailAsync(
+        RailBindingScope scope, string deviceCode, CancellationToken ct = default) =>
+        _uow.ExecuteSerializableAsync(async token =>
+        {
+            var code = deviceCode.Trim();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(code, @"\ARailCam-[0-9a-f]{4}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                throw AppException.BadRequest("Mã mạch RailCam không hợp lệ.");
+            code = "RailCam-" + code[8..].ToUpperInvariant();
+            var device = await _uow.Devices.GetByIdAsync(scope.DeviceId, token) ?? throw AppException.NotFound("Controller");
+            var kiosk = await LoadBindingKioskAsync(device, token);
+            if (kiosk.Id != scope.KioskId)
+                throw AppException.Conflict("Hồ sơ đã đổi Kiosk. Sao chép lệnh mới trên Web.");
+            if (string.Equals(device.DeviceCode, code, StringComparison.OrdinalIgnoreCase))
+                return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
+            if (!string.Equals(device.DeviceCode, scope.ProfileCode, StringComparison.Ordinal))
+                throw AppException.Conflict("Hồ sơ đã được ghép với một mạch khác.");
+            EnsurePreparedRail(device);
+            var codeKey = code.ToLowerInvariant();
+            if (await _uow.Devices.AnyAsync(item => item.DeviceCode.ToLower() == codeKey, token))
+                throw AppException.Conflict("Mạch đã có hồ sơ trên hệ thống. Dùng hồ sơ mạch hiện có.");
+            device.DeviceCode = code;
+            await _uow.SaveChangesAsync(token);
+            return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
+        }, ct);
+
+    private async Task<FarmKiosk> LoadBindingKioskAsync(Device device, CancellationToken ct)
+    {
+        if (device.KioskId is not Guid kioskId)
+            throw AppException.Conflict("Hồ sơ chưa gán Kiosk.");
+        var kiosk = await _uow.FarmKiosks.GetByIdAsync(kioskId, ct) ?? throw AppException.NotFound("Kiosk");
+        if (kiosk.Status == "Revoked" || kiosk.FarmingAreaId != device.FarmingAreaId)
+            throw AppException.Conflict("Kiosk của hồ sơ không còn hợp lệ.");
+        return kiosk;
+    }
+
+    private static void EnsurePreparedRail(Device device)
+    {
+        if (device.DeviceType != "esp32-rail" || device.EdgeState != "Unprovisioned" || device.CredentialHash is not null
+            || !device.DeviceCode.StartsWith("CTRL-", StringComparison.Ordinal)
+            || !Guid.TryParseExact(device.DeviceCode[5..], "D", out _))
+            throw AppException.Conflict("Chỉ ghép được hồ sơ RailCam còn chờ lắp đặt.");
+    }
+
     private async Task EnsureDeviceAccessAsync(Device device, CancellationToken ct)
     {
         if (device.KioskId is not Guid kioskId)
@@ -550,7 +602,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                 "Offline" when device.Status != DeviceStatus.Online => "link_not_reported_online",
                 "Offline" => "heartbeat_expired",
                 _ => "authorization_or_maintenance"
-            });
+            }, device.DeviceType);
     }
 
     // 2026-12-03 14:05 (+07): "Kết nối" của controller tính theo heartbeat. Trước đây đã duyệt (Approved) thì luôn hiện Approved, không bao giờ Offline.

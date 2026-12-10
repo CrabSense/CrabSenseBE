@@ -3,6 +3,7 @@ namespace CrabSenseBE.Application.DTOs.Kiosk;
 public record CreateKioskRequest(Guid FarmingAreaId, string? Name);
 public record RenameKioskRequest(string Name);
 public record ChangeControllerKioskRequest(Guid? KioskId, Guid? ExpectedKioskId);
+public sealed record RailBindingScope(Guid DeviceId, Guid KioskId, string ProfileCode);
 
 public record KioskCreatedDto(
     Guid Id,
@@ -64,4 +65,5 @@ public record EdgeControllerDto(
     Guid? KioskId,
     string? KioskCode,
     DateTime? LastSeenAt,
-    string? LinkReason = null);
+    string? LinkReason = null,
+    string? DeviceType = null);

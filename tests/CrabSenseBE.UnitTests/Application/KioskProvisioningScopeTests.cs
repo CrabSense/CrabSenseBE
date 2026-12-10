@@ -15,6 +15,41 @@ namespace CrabSenseBE.UnitTests.Application;
 public sealed class KioskProvisioningScopeTests
 {
     [Fact]
+    public async Task Prepared_rail_binding_preserves_the_profile_and_cannot_be_retargeted()
+    {
+        var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
+        var kiosk = new FarmKiosk { Code = "KIOSK-011", FarmingAreaId = Guid.NewGuid() };
+        var profile = new Device
+        {
+            DeviceCode = "CTRL-21CE30E1-5C44-4F10-BA82-9C99187F9565",
+            DeviceType = "esp32-rail", EdgeState = "Unprovisioned", Name = "Rail profile",
+            FarmingAreaId = kiosk.FarmingAreaId, KioskId = kiosk.Id
+        };
+        var kiosks = new Mock<IRepository<FarmKiosk>>();
+        kiosks.Setup(repo => repo.GetByIdAsync(kiosk.Id, It.IsAny<CancellationToken>())).ReturnsAsync(kiosk);
+        var devices = new Mock<IRepository<Device>>();
+        devices.Setup(repo => repo.GetByIdAsync(profile.Id, It.IsAny<CancellationToken>())).ReturnsAsync(profile);
+        uow.Setup(unit => unit.FarmKiosks).Returns(kiosks.Object);
+        uow.Setup(unit => unit.Devices).Returns(devices.Object);
+        uow.Setup(unit => unit.ExecuteSerializableAsync(It.IsAny<Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>>>(), It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>> operation, CancellationToken token) => operation(token));
+        var service = new KioskProvisioningService(uow.Object, current.Object);
+        var scope = await service.GetRailBindingScopeAsync(profile.Id);
+        await Assert.ThrowsAsync<AppException>(() => service.BindPreparedRailAsync(scope with { KioskId = Guid.NewGuid() }, "RailCam-8546"));
+
+        var result = await service.BindPreparedRailAsync(scope, "railcam-8546");
+        Assert.Equal(profile.Id, result.Data!.Id);
+        Assert.Equal("RailCam-8546", profile.DeviceCode);
+        Assert.Equal("Rail profile", profile.Name);
+        Assert.Equal(kiosk.Id, profile.KioskId);
+        Assert.Equal("Unprovisioned", profile.EdgeState);
+        Assert.Null(profile.CredentialHash);
+        await service.BindPreparedRailAsync(scope, "RailCam-8546");
+        await Assert.ThrowsAsync<AppException>(() => service.BindPreparedRailAsync(scope, "RailCam-0001"));
+        uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task Delete_kiosk_reports_which_rail_must_be_reassigned_before_deletion()
     {
         var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);

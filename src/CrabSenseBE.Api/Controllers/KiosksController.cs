@@ -1,7 +1,11 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Kiosk;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 
 namespace CrabSenseBE.Api.Controllers;
@@ -75,6 +79,43 @@ public sealed class KiosksController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> ChangeControllerKiosk(Guid id, ChangeControllerKioskRequest request, CancellationToken ct)
         => Execute(() => _kiosks.ChangeControllerKioskAsync(id, request, ct));
+
+    [HttpPost("/api/controllers/{id:guid}/rail-binding-ticket")]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
+    public Task<IActionResult> IssueRailBindingTicket(Guid id, [FromServices] IDataProtectionProvider protection, CancellationToken ct)
+        => Execute(async () =>
+        {
+            var scope = await _kiosks.GetRailBindingScopeAsync(id, ct);
+            var ticket = BindingProtector(protection).Protect(JsonSerializer.Serialize(scope), TimeSpan.FromMinutes(20));
+            return ApiResponse<object>.Ok(new { ticket, scope.ProfileCode, scope.KioskId });
+        });
+
+    [HttpPost("/api/controllers/bind-prepared-rail")]
+    [AllowAnonymous]
+    public Task<IActionResult> BindPreparedRail([FromBody] BindPreparedRailRequest request,
+        [FromServices] IDataProtectionProvider protection, CancellationToken ct)
+        => Execute(async () =>
+        {
+            if (string.IsNullOrWhiteSpace(request.Ticket) || request.Ticket.Length > 2048 || string.IsNullOrWhiteSpace(request.DeviceCode))
+                throw AppException.BadRequest("Thiếu lệnh ghép hoặc mã mạch.");
+            RailBindingScope? scope;
+            try
+            {
+                scope = JsonSerializer.Deserialize<RailBindingScope>(BindingProtector(protection).Unprotect(request.Ticket));
+            }
+            catch (Exception ex) when (ex is CryptographicException or JsonException)
+            {
+                throw AppException.Forbidden("Lệnh ghép không còn hiệu lực. Sao chép lại lệnh trên Web.");
+            }
+            if (scope is null)
+                throw AppException.Forbidden("Lệnh ghép không hợp lệ.");
+            return await _kiosks.BindPreparedRailAsync(scope, request.DeviceCode, ct);
+        });
+
+    private static ITimeLimitedDataProtector BindingProtector(IDataProtectionProvider protection) =>
+        protection.CreateProtector("CrabSense.RailBinding.v1").ToTimeLimitedDataProtector();
+
+    public sealed record BindPreparedRailRequest(string Ticket, string DeviceCode);
 
     [AllowAnonymous]
     [HttpPost("/api/controllers/register")]

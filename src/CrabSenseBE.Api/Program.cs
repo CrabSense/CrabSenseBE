@@ -8,6 +8,7 @@ using CrabSenseBE.Api.Services;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Interfaces;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.DataProtection;
 
 var builder = WebApplication.CreateBuilder(args);
 // Unscoped execution is reserved for legacy
@@ -56,6 +57,7 @@ builder.Services.AddHttpClient<ICrabMoltingDetectionClient, CrabMoltingDetection
 builder.Services.AddCrabSenseJwtAuthentication(builder.Configuration);
 
 builder.Services.AddAuthorization();
+builder.Services.AddDataProtection();
 
 // ─── Rate limiting (chống brute-force đăng nhập) ────────────────────────────
 // ponytail: partition theo IP, 20 lần / 5 phút. Nhiều user sau cùng NAT có thể
