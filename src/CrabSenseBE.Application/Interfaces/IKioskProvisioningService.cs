@@ -13,7 +13,7 @@ public interface IKioskProvisioningService
     Task<ApiResponse<RedeemKioskDto>> RedeemAsync(RedeemKioskRequest request, CancellationToken ct = default);
     Task<ApiResponse<KioskSessionDto>> GetSessionAsync(string secret, CancellationToken ct = default);
     Task<ApiResponse<KioskSessionDto>> TouchAsync(string secret, string? lanIp, CancellationToken ct = default,
-        KioskWaterBenchPeers? waterBench = null);
+        KioskWaterBenchPeers? waterBench = null, IReadOnlyList<KioskRailPeer>? railPeers = null);
     Task<ApiResponse<KioskListItemDto>> RevokeAsync(Guid kioskId, CancellationToken ct = default);
     Task<ApiResponse<KioskResetDto>> DeleteAsync(Guid kioskId, CancellationToken ct = default);
     Task<ApiResponse<KioskResetDto>> ResetAreaAsync(Guid farmingAreaId, CancellationToken ct = default);

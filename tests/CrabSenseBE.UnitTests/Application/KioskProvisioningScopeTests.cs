@@ -408,6 +408,58 @@ public sealed class KioskProvisioningScopeTests
         Assert.Equal(old,rejected.LastSeenAt);
     }
 
+    [Theory]
+    [InlineData("Approved", false, false, false, 2, true)]
+    [InlineData("Pending", false, false, false, 2, false)]
+    [InlineData("Revoked", false, false, false, 2, false)]
+    [InlineData("Approved", true, false, false, 2, false)]
+    [InlineData("Approved", false, true, false, 2, false)]
+    [InlineData("Approved", false, false, true, 2, false)]
+    [InlineData("Approved", false, false, false, 45, false)]
+    [InlineData("Approved", false, false, false, -45, false)]
+    public async Task RailCamHeartbeat_UsesOnlyFreshEvidenceForItsApprovedKioskAndMac(
+        string edgeState, bool foreignKiosk, bool foreignArea, bool wrongMac, int secondsOld, bool online)
+    {
+        const string key = "kiosk-test-key";
+        var kiosk = new FarmKiosk { Id = Guid.NewGuid(), FarmingAreaId = Guid.NewGuid(), Code = "KIOSK-TEST" };
+        var received = DateTimeOffset.UtcNow.AddSeconds(-secondsOld);
+        var device = new Device
+        {
+            DeviceCode = "RailCam-AABB", DeviceType = "esp32-rail", MacAddress = "01:23:45:67:AA:BB",
+            KioskId = foreignKiosk ? Guid.NewGuid() : kiosk.Id, FarmingAreaId = foreignArea ? Guid.NewGuid() : kiosk.FarmingAreaId,
+            EdgeState = edgeState, Status = DeviceStatus.Offline
+        };
+        var credentials = new Mock<IRepository<KioskCredential>>();
+        credentials.Setup(r => r.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<KioskCredential, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new KioskCredential { KioskId = kiosk.Id, SecretHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))) });
+        var kiosks = new Mock<IRepository<FarmKiosk>>();
+        kiosks.Setup(r => r.GetByIdAsync(kiosk.Id, It.IsAny<CancellationToken>())).ReturnsAsync(kiosk);
+        var areas = new Mock<IRepository<FarmingArea>>();
+        areas.Setup(r => r.GetByIdAsync(kiosk.FarmingAreaId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new FarmingArea { Id = kiosk.FarmingAreaId, Code = "AREA-A", Name = "A" });
+        var devices = new Mock<IRepository<Device>>();
+        devices.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Device, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Device, bool>> predicate, CancellationToken _) => new[] { device }.Where(predicate.Compile()).ToArray());
+        var uow = new Mock<IUnitOfWork>();
+        uow.SetupGet(u => u.KioskCredentials).Returns(credentials.Object);
+        uow.SetupGet(u => u.FarmKiosks).Returns(kiosks.Object);
+        uow.SetupGet(u => u.FarmingAreas).Returns(areas.Object);
+        uow.SetupGet(u => u.Devices).Returns(devices.Object);
+        var service = new KioskProvisioningService(uow.Object, Mock.Of<ICurrentUserService>());
+        var report = new KioskRailPeer("railcam-aabb", wrongMac ? "01-23-45-67-CC-DD" : "01-23-45-67-aa-bb", received);
+
+        await service.TouchAsync(key, null, railPeers: new[] { report });
+
+        Assert.Equal(edgeState, device.EdgeState);
+        Assert.Equal(online ? DeviceStatus.Online : DeviceStatus.Offline, device.Status);
+        Assert.Equal(online ? received.UtcDateTime : (DateTime?)null, device.LastSeenAt);
+        if (online)
+        {
+            await service.TouchAsync(key, null, railPeers: new[] { report with { ReceivedAt = received.AddSeconds(-1) } });
+            Assert.Equal(received.UtcDateTime, device.LastSeenAt);
+        }
+    }
+
     private static (
         Mock<IUnitOfWork> Uow,
         Mock<ICurrentUserService> Current) Fixture(

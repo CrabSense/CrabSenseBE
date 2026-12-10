@@ -153,7 +153,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
     }
 
     public async Task<ApiResponse<KioskSessionDto>> TouchAsync(string secret, string? lanIp, CancellationToken ct = default,
-        KioskWaterBenchPeers? waterBench = null)
+        KioskWaterBenchPeers? waterBench = null, IReadOnlyList<KioskRailPeer>? railPeers = null)
     {
         var (kiosk, area) = await GetActiveSessionEntitiesAsync(secret, ct);
 
@@ -195,10 +195,62 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                 }
             }
         }
+        if (railPeers is { Count: > 0 })
+            await RefreshRailCamHeartbeatAsync(kiosk, railPeers, now, ct);
+
         await _uow.SaveChangesAsync(ct);
         return ApiResponse<KioskSessionDto>.Ok(
             new KioskSessionDto(kiosk.Id, kiosk.Code, area.Code, kiosk.Status));
     }
+
+    private async Task RefreshRailCamHeartbeatAsync(FarmKiosk kiosk, IReadOnlyList<KioskRailPeer> reports,
+        DateTime now, CancellationToken ct)
+    {
+        var earliest = now.AddSeconds(-30);
+        var latest = now.AddSeconds(5);
+        var recent = new Dictionary<(string Code, string Mac), DateTime>();
+        foreach (var report in reports.Take(64))
+        {
+            if (report is null || report.DeviceCode is not { Length: 12 } code ||
+                !code.StartsWith("RailCam-", StringComparison.OrdinalIgnoreCase) || !code[8..].All(Uri.IsHexDigit))
+                continue;
+
+            var seen = report.ReceivedAt.UtcDateTime;
+            var mac = RailCamMacKey(report.Mac);
+            if (seen < earliest || seen > latest || mac is not { Length: 12 } || !mac.All(Uri.IsHexDigit))
+                continue;
+
+            var key = (code.ToLowerInvariant(), mac);
+            if (!recent.TryGetValue(key, out var previous) || seen > previous)
+                recent[key] = seen;
+        }
+        if (recent.Count == 0)
+            return;
+
+        var codes = recent.Keys.Select(key => key.Code).Distinct().ToArray();
+        var devices = await _uow.Devices.FindAsync(device =>
+            device.KioskId == kiosk.Id && device.FarmingAreaId == kiosk.FarmingAreaId &&
+            device.DeviceType == "esp32-rail" && device.Status != DeviceStatus.Maintenance &&
+            (device.EdgeState == "Approved" || device.EdgeState == "Online") &&
+            codes.Contains(device.DeviceCode.ToLower()), ct);
+
+        foreach (var device in devices)
+        {
+            var mac = RailCamMacKey(device.MacAddress);
+            if (mac is null || !recent.TryGetValue((device.DeviceCode.ToLowerInvariant(), mac), out var seen))
+                continue;
+
+            seen = seen > now ? now : seen;
+            if (device.LastSeenAt is DateTime last && seen <= last)
+                continue;
+
+            device.LastSeenAt = seen;
+            device.Status = DeviceStatus.Online;
+        }
+    }
+
+    private static string? RailCamMacKey(string? mac) =>
+        mac?.Trim().Replace(":", "").Replace("-", "").ToLowerInvariant();
 
     private static bool IsWaterBenchHardwareId(string? value) =>
         value is { Length: 12 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
