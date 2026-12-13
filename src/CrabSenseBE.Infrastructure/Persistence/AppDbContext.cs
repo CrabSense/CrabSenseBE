@@ -700,6 +700,7 @@ public class AppDbContext : DbContext
             entity.Property(x => x.WeightVarianceKg).HasPrecision(12, 3);
             entity.Property(x => x.TransactionCode).HasMaxLength(32);
             entity.Property(x => x.RejectionReason).HasMaxLength(500);
+            entity.Property(x => x.CancellationReason).HasMaxLength(500);
             entity.Property(x => x.VarianceReason).HasMaxLength(500);
             entity.Property(x => x.ConcurrencyVersion).IsConcurrencyToken();
             entity.HasIndex(x => x.TransactionCode).IsUnique();

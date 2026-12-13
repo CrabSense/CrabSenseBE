@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
@@ -428,6 +429,34 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             Assert.NotNull(item.DispatchedAt);
         });
         Assert.Single(_adjustments);
+    }
+
+    [Fact]
+    public async Task Cancelled_outbound_returns_audit_without_overwriting_approval()
+    {
+        _lotA.Status = FrozenLotStatus.Reserved;
+        var transaction = ApprovedTransaction(FrozenStorageTransactionType.Outbound, 1, 0.2m);
+        var approvedAt = transaction.ApprovedAt;
+        _transactions.Add(transaction);
+        const string reason = "Điều chỉnh phiếu xuất";
+        var request = JsonSerializer.Serialize(new { reason, confirmedNotDispatched = true });
+
+        using var response = await _api.SendAsync(
+            AppRoles.FarmManager, ManagerA, HttpMethod.Post,
+            $"/api/frozen-storage-transactions/{transaction.Id}/cancel",
+            new StringContent(request, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(200, (int)response.StatusCode);
+        using var payload = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var data = payload.RootElement.GetProperty("data");
+        Assert.Equal("Cancelled", data.GetProperty("status").GetString());
+        Assert.Equal(ManagerA, data.GetProperty("cancelledByUserId").GetGuid());
+        Assert.NotNull(transaction.CancelledAt);
+        Assert.Equal(transaction.CancelledAt.Value, data.GetProperty("cancelledAt").GetDateTime());
+        Assert.Equal(reason, data.GetProperty("cancellationReason").GetString());
+        Assert.Equal(reason, transaction.CancellationReason);
+        Assert.Equal(approvedAt, transaction.ApprovedAt);
+        Assert.Empty(_adjustments);
     }
 
     [Fact]
