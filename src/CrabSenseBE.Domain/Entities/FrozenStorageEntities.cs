@@ -27,6 +27,7 @@ public class FrozenLot : BaseEntity
         = FrozenLotStatus.Available;
 
     public string? StorageLocation { get; set; }
+    /// <summary>Phiên bản đồng thời để kiểm soát xung đột khi cập nhật.</summary>
     public uint ConcurrencyVersion { get; set; }
     // Cho biết lot còn nhận cua từ các phiếu thu hoạch mới hay không.
     public bool IsOpenForInbound { get; set; }
@@ -61,6 +62,9 @@ public class FrozenStorageTransaction : BaseEntity
     public Guid? ApprovedByUserId { get; set; }
     public DateTime? ApprovedAt { get; set; }
     public string? RejectionReason { get; set; }
+    public Guid? CancelledByUserId { get; set; }
+    public DateTime? CancelledAt { get; set; }
+    public string? CancellationReason { get; set; }
     public Guid? PerformedByUserId { get; set; }
     public DateTime? PerformedAt { get; set; }
     public string? Notes { get; set; }

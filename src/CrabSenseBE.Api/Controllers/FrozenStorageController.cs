@@ -262,5 +262,13 @@ public class FrozenStorageController : ControllerBase
         CancellationToken ct)
         => Ok(await _service.GetPublicCrabTraceabilityByBarcodeAsync(
             barcodeValue, ct));
+    /// <summary>FM hủy phiếu xuất kho đã duyệt nhưng chưa thực hiện, đồng thời mở lại lô cấp đông.</summary>
+    [HttpPost("~/api/frozen-storage-transactions/{id:guid}/cancel")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> CancelOutboundTransaction(
+    Guid id,
+    [FromBody] CancelFrozenOutboundRequest request,
+    CancellationToken ct)
+    => Ok(await _service.CancelOutboundTransactionAsync(id, request, ct));
 
 }

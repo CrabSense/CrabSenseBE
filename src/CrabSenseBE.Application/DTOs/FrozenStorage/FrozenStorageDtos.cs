@@ -187,7 +187,10 @@ public record FrozenStorageTransactionDto(
     decimal? ApprovedWeightKg = null,
     int? QuantityVariance = null,
     decimal? WeightVarianceKg = null,
-    string? VarianceReason = null);
+    string? VarianceReason = null,
+    Guid? CancelledByUserId = null,
+    DateTime? CancelledAt = null,
+    string? CancellationReason = null);
 
 public record FrozenInventoryAdjustmentDto(
     Guid Id,
@@ -249,3 +252,7 @@ public record PublicFrozenCrabTraceabilityDto(
     DateTime FrozenDate,
     decimal WeightGram,
     string Grade);
+
+public record CancelFrozenOutboundRequest(
+    string Reason,
+    bool ConfirmedNotDispatched);

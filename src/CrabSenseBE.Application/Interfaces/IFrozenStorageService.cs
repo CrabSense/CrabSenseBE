@@ -107,4 +107,9 @@ public interface IFrozenStorageService
         GetPublicCrabTraceabilityByBarcodeAsync(
             string barcodeValue,
             CancellationToken ct = default);
+    Task<ApiResponse<FrozenStorageTransactionDto>>
+    CancelOutboundTransactionAsync(
+        Guid id,
+        CancelFrozenOutboundRequest request,
+        CancellationToken ct = default);
 }
