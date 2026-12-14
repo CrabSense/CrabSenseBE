@@ -224,10 +224,10 @@ public async Task<IActionResult> SubmitInspectionReport(
 /// Only the responsible Manager may review the report,
 /// subject to current whole-lot authorization.
 ///
-/// Supported actions are Accept and RequestChanges.
+/// Supported actions are Accept and RequestChanges (terminal rejection).
 ///
-/// RequestChanges preserves the Pending crab lot and the
-/// Assigned inspection assignment.
+/// RequestChanges rejects the report, closes its Staff assignment, and
+/// preserves the Pending crab lot for direct Manager inspection.
 ///
 /// Accept atomically accepts the report, completes the
 /// assignment, and transitions the crab lot.

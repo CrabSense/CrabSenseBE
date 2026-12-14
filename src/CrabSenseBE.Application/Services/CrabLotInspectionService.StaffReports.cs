@@ -477,7 +477,7 @@ public async Task<ApiResponse<CrabLotInspectionDetailDto>>
 
     try
     {
-        return await _uow.ExecuteSerializableAsync(
+        var response = await _uow.ExecuteSerializableAsync(
             transactionCt =>
                 ReviewInspectionReportCoreAsync(
                     crabLotId,
@@ -485,6 +485,15 @@ public async Task<ApiResponse<CrabLotInspectionDetailDto>>
                     validatedRequest,
                     transactionCt),
             ct);
+
+        if (response.Success &&
+            validatedRequest.Action == CrabLotInspectionReviewAction.RequestChanges &&
+            response.Data is not null)
+        {
+            await NotifyStaffInspectionReportRejectedAsync(response.Data);
+        }
+
+        return response;
     }
     catch (DbUpdateConcurrencyException)
     {
@@ -621,7 +630,7 @@ private async Task<ApiResponse<CrabLotInspectionDetailDto>>
         request.Action ==
             CrabLotInspectionReviewAction.Accept
             ? "AcceptCrabLotInspectionReport"
-            : "RequestCrabLotInspectionReportChanges";
+            : "RejectCrabLotInspectionReport";
 
     await ConfigAudit.WriteAsync(
         _uow,
@@ -675,11 +684,55 @@ private async Task<ApiResponse<CrabLotInspectionDetailDto>>
         request.Action ==
             CrabLotInspectionReviewAction.Accept
             ? "The crab lot inspection report has been accepted."
-            : "Corrections have been requested for the inspection report.";
+            : "The inspection report has been rejected. The Manager will inspect the lot directly.";
 
     return ApiResponse<CrabLotInspectionDetailDto>.Ok(
         response,
         message);
+}
+
+/// <summary>
+/// Notifies the assigned Staff after the Manager's rejection is committed.
+/// Notification delivery failure must not undo or repeat the review.
+/// </summary>
+private async Task NotifyStaffInspectionReportRejectedAsync(
+    CrabLotInspectionDetailDto details)
+{
+    var assignment = details.Assignment;
+    var report = details.LatestReport;
+    if (_notifications is null || assignment is null || report is null ||
+        assignment.InspectorUserId == Guid.Empty)
+    {
+        return;
+    }
+
+    try
+    {
+        await _notifications.NotifyAsync(
+            NotificationTypeCodes.CrabLotInspectionReportRejected,
+            $"Báo cáo kiểm tra lô cua {details.LotCode} đã bị quản lý từ chối. " +
+                "Quản lý sẽ thực hiện kiểm tra trực tiếp.",
+            areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?>
+            {
+                ["lotCode"] = details.LotCode,
+                ["lotId"] = details.CrabLotId.ToString(),
+                ["assignmentId"] = assignment.Id.ToString(),
+                ["reportId"] = report.Id.ToString(),
+                ["revisionNumber"] = report.RevisionNumber.ToString()
+            },
+            ct: CancellationToken.None,
+            recipientUserIds: [assignment.InspectorUserId]);
+    }
+    catch (Exception exception)
+    {
+        _logger?.LogError(
+            exception,
+            "Failed to notify Staff {InspectorUserId} about rejected " +
+                "crab lot inspection report {ReportId}.",
+            assignment.InspectorUserId,
+            report.Id);
+    }
 }
 
 /// <summary>
@@ -905,7 +958,8 @@ private async Task ResolvePersistedReviewEvidenceAsync(
 /// Accept completes the inspection assignment and transitions
 /// the crab lot according to the immutable report result.
 ///
-/// RequestChanges preserves the active assignment and Pending lot.
+/// RequestChanges rejects the Staff submission, completes its assignment,
+/// and preserves the Pending lot for a direct Manager inspection.
 ///
 /// The caller must persist all mutations atomically.
 /// </summary>
@@ -958,13 +1012,13 @@ private static void ApplyStaffInspectionReview(
                     reviewedAt: now,
                     reviewNotes: request.ReviewNotes);
 
-                // Advance assignment concurrency without
-                // completing or replacing the assignment.
-                assignment.RegisterReportChangesRequested(
+                // Close the Staff task. A manager direct inspection can
+                // later take over this same assignment and retain history.
+                assignment.RejectStaffInspectionReport(
                     responsibleManagerUserId:
                         responsibleManagerUserId,
-                    reviewedReport: report,
-                    reviewedAt: now);
+                    rejectedReport: report,
+                    rejectedAt: now);
 
                 // The lot remains Pending.
                 break;

@@ -394,6 +394,79 @@ public class CrabLotInspectionAssignment : BaseEntity
     }
 
     /// <summary>
+    /// Closes the Staff task after its report is rejected. The lot remains
+    /// pending so the responsible Manager can take over and inspect directly.
+    /// </summary>
+    public void RejectStaffInspectionReport(
+        Guid responsibleManagerUserId,
+        CrabLotInspectionReport rejectedReport,
+        DateTime rejectedAt)
+    {
+        ArgumentNullException.ThrowIfNull(rejectedReport);
+        EnsureAssignedStaffInspection();
+        EnsureResponsibleManager(responsibleManagerUserId);
+        ValidateUtcTimestamp(rejectedAt, nameof(rejectedAt));
+
+        if (rejectedReport.InspectionAssignmentId != Id ||
+            rejectedReport.InspectorUserId != InspectorUserId ||
+            rejectedReport.Status != CrabLotInspectionReportStatus.ChangesRequested ||
+            rejectedReport.ReviewedByUserId != AssignedByUserId ||
+            rejectedReport.ReviewedAt != rejectedAt)
+        {
+            throw new InvalidOperationException(
+                "The rejected report does not match this Staff assignment.");
+        }
+
+        if (rejectedAt < AssignedAt || rejectedAt < rejectedReport.SubmittedAt ||
+            (UpdatedAt.HasValue && rejectedAt < UpdatedAt.Value))
+        {
+            throw new InvalidOperationException(
+                "Report rejection cannot precede the current assignment state.");
+        }
+
+        Status = CrabLotInspectionAssignmentStatus.Completed;
+        UpdatedAt = rejectedAt;
+        ConcurrencyVersion = checked(ConcurrencyVersion + 1L);
+    }
+
+    /// <summary>
+    /// Transfers a rejected Staff inspection to its responsible Manager for
+    /// a final direct inspection while retaining the assignment and report history.
+    /// </summary>
+    public void TakeOverRejectedStaffInspection(
+        Guid responsibleManagerUserId,
+        CrabLotInspectionReport rejectedReport,
+        DateTime takenOverAt)
+    {
+        ArgumentNullException.ThrowIfNull(rejectedReport);
+        EnsureResponsibleManager(responsibleManagerUserId);
+        ValidateUtcTimestamp(takenOverAt, nameof(takenOverAt));
+
+        if (InspectionMode != CrabLotInspectionMode.StaffInspection ||
+            Status != CrabLotInspectionAssignmentStatus.Completed ||
+            rejectedReport.InspectionAssignmentId != Id ||
+            rejectedReport.InspectorUserId != InspectorUserId ||
+            rejectedReport.Status != CrabLotInspectionReportStatus.ChangesRequested ||
+            rejectedReport.ReviewedByUserId != AssignedByUserId ||
+            !rejectedReport.ReviewedAt.HasValue ||
+            takenOverAt < rejectedReport.ReviewedAt.Value ||
+            (UpdatedAt.HasValue && takenOverAt < UpdatedAt.Value))
+        {
+            throw new InvalidOperationException(
+                "Only a rejected Staff inspection can be taken over by its Manager.");
+        }
+
+        InspectionMode = CrabLotInspectionMode.SelfInspection;
+        InspectorUserId = responsibleManagerUserId;
+        FarmingAreaId = null;
+        FarmingArea = null;
+        InspectorUser = null;
+        AssignedAt = takenOverAt;
+        UpdatedAt = takenOverAt;
+        ConcurrencyVersion = checked(ConcurrencyVersion + 1L);
+    }
+
+    /// <summary>
     /// Registers a successfully created Staff inspection report
     /// against the current inspection assignment.
     ///
