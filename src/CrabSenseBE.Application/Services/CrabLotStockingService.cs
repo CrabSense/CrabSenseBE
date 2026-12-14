@@ -6,6 +6,7 @@ using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -28,6 +29,8 @@ public sealed partial class CrabLotStockingService
     : ICrabLotStockingService
 {
     private readonly IUnitOfWork _uow;
+    private readonly INotificationService? _notifications;
+    private readonly ILogger<CrabLotStockingService>? _logger;
 
     private readonly CrabLotStockingAuthorizationGuard
         _authorizationGuard;
@@ -50,10 +53,15 @@ public sealed partial class CrabLotStockingService
 
     public CrabLotStockingService(
         IUnitOfWork uow,
-        ICurrentUserService currentUser)
+        ICurrentUserService currentUser,
+        INotificationService? notifications = null,
+        ILogger<CrabLotStockingService>? logger = null)
     {
         _uow = uow
             ?? throw new ArgumentNullException(nameof(uow));
+
+        _notifications = notifications;
+        _logger = logger;
 
         ArgumentNullException.ThrowIfNull(currentUser);
 

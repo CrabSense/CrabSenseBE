@@ -1,6 +1,9 @@
 
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Farm;
+using CrabSenseBE.Domain.Enums;
+using Microsoft.Extensions.Logging;
+using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Entities;
 
 namespace CrabSenseBE.Application.Services;
@@ -17,7 +20,7 @@ public sealed partial class CrabLotStockingService
     /// Creating the assignment does not start stocking,
     /// reserve physical boxes, or register individual crabs.
     /// </summary>
-    public Task<ApiResponse<CrabLotStockingOperationDto>>
+    public async Task<ApiResponse<CrabLotStockingOperationDto>>
         AssignStockingAsync(
             Guid crabLotId,
             AssignCrabLotStockingRequest request,
@@ -44,7 +47,7 @@ public sealed partial class CrabLotStockingService
             CrabLotStockingRequestValidator.NormalizeNotes(
                 request.Notes);
 
-        return ExecuteStockingMutationAsync(
+        var response = await ExecuteStockingMutationAsync(
             transactionCt => AssignStockingCoreAsync(
                 crabLotId,
                 staffUserId,
@@ -53,6 +56,59 @@ public sealed partial class CrabLotStockingService
                 notes,
                 transactionCt),
             ct);
+
+        if (response.Success && response.Data is { Changed: true })
+        {
+            await NotifyStaffStockingAssignmentAsync(response.Data);
+        }
+
+        return response;
+    }
+
+    /// <summary>
+    /// Notifies the assigned Staff only after the assignment,
+    /// lot update, and audit record have committed.
+    /// </summary>
+    private async Task NotifyStaffStockingAssignmentAsync(
+        CrabLotStockingOperationDto details)
+    {
+        var assignment = details.Assignment;
+        if (_notifications is null ||
+            assignment.AssignedStaffUserId == Guid.Empty)
+        {
+            return;
+        }
+
+        try
+        {
+            await _notifications.NotifyAsync(
+                NotificationTypeCodes.AssignmentAssigned,
+                "Bạn được phân công thả cua cho lô " +
+                    $"{details.LotCode}. Mở mục Công việc để xem thông tin " +
+                    "và bắt đầu thực hiện.",
+                areaId: assignment.FarmingAreaId,
+                tokens: new Dictionary<string, string?>
+                {
+                    ["lotCode"] = details.LotCode,
+                    ["lotId"] = details.CrabLotId.ToString(),
+                    ["assignmentId"] = assignment.Id.ToString(),
+                    ["screen"] = "scheduled_tasks",
+                    ["resourceType"] = "crab_lot_stocking",
+                },
+                ct: CancellationToken.None,
+                recipientUserIds: [assignment.AssignedStaffUserId]);
+        }
+        catch (Exception exception)
+        {
+            // The assignment is already committed. A notification failure must
+            // not make Manager retry and duplicate the workflow mutation.
+            _logger?.LogError(
+                exception,
+                "Failed to notify Staff {StaffUserId} about crab lot " +
+                    "stocking assignment {AssignmentId}.",
+                assignment.AssignedStaffUserId,
+                assignment.Id);
+        }
     }
 
     /// <summary>
