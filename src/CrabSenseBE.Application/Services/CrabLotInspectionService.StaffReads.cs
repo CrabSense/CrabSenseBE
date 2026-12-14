@@ -466,11 +466,34 @@ private static void EnsureInspectionReadConsistency(
     }
 
     if (assignment.InspectionMode ==
-            CrabLotInspectionMode.SelfInspection &&
-        reports.Count != 1)
+        CrabLotInspectionMode.SelfInspection)
     {
-        throw AppException.Conflict(
-            "Direct Manager inspection must contain exactly one report revision.");
+        if (assignment.InspectorUserId != assignment.AssignedByUserId)
+        {
+            throw AppException.Conflict(
+                "A direct inspection must be performed by the responsible Manager.");
+        }
+
+        if (reports.Count == 2)
+        {
+            var rejectedStaffReport = reports[1];
+            if (rejectedStaffReport.Status !=
+                    CrabLotInspectionReportStatus.ChangesRequested ||
+                rejectedStaffReport.InspectorUserId == assignment.InspectorUserId ||
+                rejectedStaffReport.ReviewedByUserId != assignment.AssignedByUserId ||
+                !rejectedStaffReport.ReviewedAt.HasValue ||
+                rejectedStaffReport.ReviewedAt.Value > latestReport.InspectedAt ||
+                rejectedStaffReport.RevisionNumber + 1 != latestReport.RevisionNumber)
+            {
+                throw AppException.Conflict(
+                    "The Manager takeover must preserve one earlier rejected Staff report.");
+            }
+        }
+        else if (reports.Count != 1)
+        {
+            throw AppException.Conflict(
+                "Direct Manager inspection may contain only its report and one rejected Staff report.");
+        }
     }
 
     switch (latestReport.Result)

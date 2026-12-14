@@ -1174,58 +1174,43 @@ public async Task StaffInspection_UnauthorizedActorsAndStaleVersions_AreRejected
 
 // WF05-T03
 [Fact]
-public async Task StaffInspection_RequestChangesAndCorrectedRevision_PreserveImmutableReportHistory()
+public async Task StaffInspection_RequestChanges_ClosesStaffTaskAndAllowsManagerDirectInspection()
 {
     SetupStaffInspectionAuthorization();
 
-    var assigned =
-        await AssignInspectionForTestAsync(
-            _staffAId);
+    await AssignInspectionForTestAsync(_staffAId);
 
-    var assignmentId =
-        assigned.Assignment!.Id;
-
-    // Staff A submits revision one.
     var submitted =
         await SubmitInspectionForTestAsync(
             staffId: _staffAId,
-
             expectedAssignmentVersion: 0L,
-
             actualQuantity: 98,
-
             actualDeadOnArrival: 3,
+            conditionNotes: "Original inspection content.");
 
-            conditionNotes:
-                "Original inspection content.");
+    var staffReportId = submitted.LatestReport!.Id;
+    var staffReport = _createdReports.Single();
+    var originalSubmittedAt = staffReport.SubmittedAt;
+    var originalEvidenceJson = staffReport.EvidenceUrlsJson;
 
-    submitted.LatestReport.Should().NotBeNull();
-
-    submitted.LatestReport!.RevisionNumber
-        .Should().Be(1);
-
-    submitted.LatestReport.Status
-        .Should().Be("Submitted");
-
-    submitted.Assignment!.ConcurrencyVersion
-        .Should().Be(1L);
-
-    var firstReport =
-        _createdReports.Single();
-
-    var firstReportId =
-        firstReport.Id;
-
-    var originalEvidenceJson =
-        firstReport.EvidenceUrlsJson;
-
-    var originalSubmittedAt =
-        firstReport.SubmittedAt;
-
-    // Reassignment is not permitted while a report
-    // is awaiting Manager review.
     SetInspectionActor(_managerId);
 
+    var review =
+        await ReviewInspectionForTestAsync(
+            reportId: staffReportId,
+            expectedReportVersion: 0L,
+            action: "RequestChanges",
+            reviewNotes: "Recount the dead-on-arrival crabs.");
+
+    review.LatestReport!.Status.Should().Be("ChangesRequested");
+    review.Assignment!.Status.Should().Be("Completed");
+    review.Assignment.ConcurrencyVersion.Should().Be(2L);
+    review.LatestReport.ConcurrencyVersion.Should().Be(1L);
+    _lot.Status.Should().Be(CrabLotStatuses.Pending);
+    _createdReports.Should().ContainSingle();
+
+    // A rejected report closes the Staff task. The Manager takes over
+    // directly, retaining the original report in the inspection history.
     var blockedReassignment =
         await Assert.ThrowsAsync<AppException>(
             () => _service.ReassignStaffInspectionAsync(
@@ -1233,250 +1218,76 @@ public async Task StaffInspection_RequestChangesAndCorrectedRevision_PreserveImm
                 new ReassignCrabLotInspectionRequest
                 {
                     StaffUserId = _staffBId,
-
-                    ExpectedAssignmentVersion = 1L
+                    ExpectedAssignmentVersion = 2L
                 }));
+    blockedReassignment.StatusCode.Should().Be(409);
 
-    blockedReassignment.StatusCode
-        .Should().Be(409);
-
-    // Manager requests corrections.
-    var changes =
-        await ReviewInspectionForTestAsync(
-            reportId: firstReportId,
-
-            expectedReportVersion: 0L,
-
-            action: "RequestChanges",
-
-            reviewNotes:
-                "Recount the dead-on-arrival crabs.");
-
-    changes.LatestReport!.Status
-        .Should().Be("ChangesRequested");
-
-    changes.Assignment!.Status
-        .Should().Be("Assigned");
-
-    changes.Assignment.ConcurrencyVersion
-        .Should().Be(2L);
-
-    changes.LatestReport.ConcurrencyVersion
-        .Should().Be(1L);
-
-    _lot.Status.Should().Be(
-        CrabLotStatuses.Pending);
-
-    _createdReports.Should().ContainSingle();
-
-    // Manager now reassigns the correction task to Staff B.
-    var reassigned =
-        await _service.ReassignStaffInspectionAsync(
-            _lot.Id,
-            new ReassignCrabLotInspectionRequest
-            {
-                StaffUserId = _staffBId,
-
-                ExpectedAssignmentVersion = 2L
-            });
-
-    reassigned.Success.Should().BeTrue();
-
-    reassigned.Data!.Assignment!.Id
-        .Should().Be(assignmentId);
-
-    reassigned.Data.Assignment.ConcurrencyVersion
-        .Should().Be(3L);
-
-    // Staff B can read the latest correction request.
-    SetInspectionActor(_staffBId);
-
-    var correctionDetails =
-        await _service.GetInspectionDetailsAsync(
-            _lot.Id);
-
-    correctionDetails.Data!.LatestReport!.Id
-        .Should().Be(firstReportId);
-
-    correctionDetails.Data.LatestReport
-        .ReviewNotes.Should().Be(
-            "Recount the dead-on-arrival crabs.");
-
-    correctionDetails.Data.LatestReport
-        .EvidenceUrls.Should().BeEmpty();
-
-    // Reject a stale or unrelated previous-report identifier.
-    var invalidCorrection =
+    SetInspectionActor(_staffAId);
+    var blockedCorrection =
         await Assert.ThrowsAsync<AppException>(
             () => _service.SubmitInspectionReportAsync(
                 _lot.Id,
                 new SubmitCrabLotInspectionReportRequest
                 {
                     ActualQuantity = 97,
-
                     ActualDeadOnArrival = 5,
-
                     Result = "Good",
-
-                    ExpectedAssignmentVersion = 3L,
-
-                    PreviousReportId = Guid.NewGuid()
+                    ExpectedAssignmentVersion = 2L,
+                    PreviousReportId = staffReportId
                 }));
+    blockedCorrection.StatusCode.Should().Be(409);
 
-    invalidCorrection.StatusCode
-        .Should().Be(409);
-
-    // Submit the correct next revision.
-    var corrected =
-        await SubmitInspectionForTestAsync(
-            staffId: _staffBId,
-
-            expectedAssignmentVersion: 3L,
-
-            actualQuantity: 97,
-
-            actualDeadOnArrival: 5,
-
-            previousReportId: firstReportId,
-
-            conditionNotes:
-                "Corrected inspection content.");
-
-    corrected.LatestReport!.RevisionNumber
-        .Should().Be(2);
-
-    corrected.LatestReport.Status
-        .Should().Be("Submitted");
-
-    corrected.LatestReport.InspectorUserId
-        .Should().Be(_staffBId);
-
-    corrected.Assignment!.ConcurrencyVersion
-        .Should().Be(4L);
-
-    _createdReports.Should().HaveCount(2);
-
-    var secondReport =
-        _createdReports.Single(
-            report => report.RevisionNumber == 2);
-
-    secondReport.Id.Should().NotBe(
-        firstReportId);
-
-    secondReport.InspectionAssignmentId
-        .Should().Be(assignmentId);
-
-    secondReport.InspectorUserId
-        .Should().Be(_staffBId);
-
-    // Revision one remains immutable.
-    firstReport.Id.Should().Be(firstReportId);
-
-    firstReport.InspectorUserId
-        .Should().Be(_staffAId);
-
-    firstReport.RevisionNumber
-        .Should().Be(1);
-
-    firstReport.ActualQuantity
-        .Should().Be(98);
-
-    firstReport.ActualDeadOnArrival
-        .Should().Be(3);
-
-    firstReport.ConditionNotes
-        .Should().Be(
-            "Original inspection content.");
-
-    firstReport.EvidenceUrlsJson
-        .Should().Be(originalEvidenceJson);
-
-    firstReport.SubmittedAt
-        .Should().Be(originalSubmittedAt);
-
-    firstReport.Status.Should().Be(
-        CrabLotInspectionReportStatus.ChangesRequested);
-
-    firstReport.ReviewedByUserId
-        .Should().Be(_managerId);
-
-    firstReport.ConcurrencyVersion
-        .Should().Be(1L);
-
-    secondReport.DeclaredQuantity
-        .Should().Be(100);
-
-    secondReport.DeclaredDeadOnArrival
-        .Should().Be(5);
-
-    secondReport.ActualQuantity
-        .Should().Be(97);
-
-    secondReport.ActualDeadOnArrival
-        .Should().Be(5);
-
-    // Staff can see only the latest report.
-    var staffRead =
-        await _service.GetInspectionDetailsAsync(
-            _lot.Id);
-
-    staffRead.Data!.Reports.Should()
-        .ContainSingle();
-
-    staffRead.Data.Reports.Single().Id
-        .Should().Be(secondReport.Id);
-
-    // Manager can see the complete revision history.
     SetInspectionActor(_managerId);
+    var managerInspection =
+        await _service.CreateDirectInspectionAsync(
+            _lot.Id,
+            new CreateDirectCrabLotInspectionRequest
+            {
+                ActualQuantity = 97,
+                ActualDeadOnArrival = 5,
+                Result = "Good",
+                ConditionNotes = "Manager direct verification."
+            });
 
-    var managerRead =
-        await _service.GetInspectionDetailsAsync(
-            _lot.Id);
+    managerInspection.Success.Should().BeTrue();
+    managerInspection.Data!.InspectionMode.Should().Be("SelfInspection");
+    managerInspection.Data.AssignmentStatus.Should().Be("Completed");
+    managerInspection.Data.CrabLotStatus.Should().Be(CrabLotStatuses.Allocating);
+    managerInspection.Data.ActualLiveQuantity.Should().Be(92);
 
-    managerRead.Data!.Reports.Should()
-        .HaveCount(2);
+    var managerReport = _createdReports.Single(
+        report => report.Status == CrabLotInspectionReportStatus.Accepted);
+    managerReport.InspectorUserId.Should().Be(_managerId);
+    managerReport.InspectionAssignmentId.Should().Be(review.Assignment.Id);
+    managerReport.RevisionNumber.Should().Be(2);
 
-    managerRead.Data.Reports[0].Id
-        .Should().Be(secondReport.Id);
+    // The rejected Staff report remains unchanged as audit history.
+    staffReport.InspectorUserId.Should().Be(_staffAId);
+    staffReport.RevisionNumber.Should().Be(1);
+    staffReport.ActualQuantity.Should().Be(98);
+    staffReport.ActualDeadOnArrival.Should().Be(3);
+    staffReport.ConditionNotes.Should().Be("Original inspection content.");
+    staffReport.EvidenceUrlsJson.Should().Be(originalEvidenceJson);
+    staffReport.SubmittedAt.Should().Be(originalSubmittedAt);
+    staffReport.Status.Should().Be(CrabLotInspectionReportStatus.ChangesRequested);
+    staffReport.ReviewedByUserId.Should().Be(_managerId);
+    staffReport.ConcurrencyVersion.Should().Be(1L);
 
-    managerRead.Data.Reports[1].Id
-        .Should().Be(firstReport.Id);
-
-    // Historical revision cannot be reviewed again.
-    var historicalReview =
-        await Assert.ThrowsAsync<AppException>(
-            () => _service.ReviewInspectionReportAsync(
-                _lot.Id,
-
-                firstReportId,
-
-                new ReviewCrabLotInspectionReportRequest
-                {
-                    Action = "Accept",
-
-                    ExpectedReportVersion = 1L
-                }));
-
-    historicalReview.StatusCode
-        .Should().Be(409);
+    var managerRead = await _service.GetInspectionDetailsAsync(_lot.Id);
+    managerRead.Data!.Reports.Should().HaveCount(2);
+    managerRead.Data.Reports[0].Id.Should().Be(managerReport.Id);
+    managerRead.Data.Reports[1].Id.Should().Be(staffReportId);
 
     _createdAssignments.Should().ContainSingle();
-
-    _lot.Status.Should().Be(
-        CrabLotStatuses.Pending);
-
-    _lot.ConcurrencyVersion.Should().Be(5u);
-
+    _lot.Status.Should().Be(CrabLotStatuses.Allocating);
+    _lot.ConcurrencyVersion.Should().Be(4u);
     VerifyStaffInspectionPreservedInboundData();
 
-    // Assign, Submit R1, RequestChanges,
-    // Reassign and Submit R2.
+    // Assign, submit Staff report, reject it, then inspect directly as Manager.
     _uow.Verify(
-        unit => unit.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Exactly(5));
+        unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()),
+        Times.Exactly(4));
 }
-
 // WF05-T04
 [Fact]
 public async Task StaffInspection_AcceptGood_CompletesAssignmentAndTransitionsLotToAllocating()
