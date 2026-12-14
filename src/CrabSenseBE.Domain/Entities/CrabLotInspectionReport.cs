@@ -180,7 +180,8 @@ public class CrabLotInspectionReport : BaseEntity
         DateTime inspectedAt,
         string? conditionNotes = null,
         string? rejectionReason = null,
-        IReadOnlyCollection<string>? authorizedEvidenceUrls = null)
+        IReadOnlyCollection<string>? authorizedEvidenceUrls = null,
+        CrabLotInspectionReport? previousRejectedStaffReport = null)
     {
         ArgumentNullException.ThrowIfNull(lot);
         ArgumentNullException.ThrowIfNull(assignment);
@@ -189,6 +190,17 @@ public class CrabLotInspectionReport : BaseEntity
             lot,
             assignment,
             inspectedAt);
+
+        if (previousRejectedStaffReport is not null &&
+            (previousRejectedStaffReport.InspectionAssignmentId != assignment.Id ||
+             previousRejectedStaffReport.Status != CrabLotInspectionReportStatus.ChangesRequested ||
+             !previousRejectedStaffReport.ReviewedAt.HasValue ||
+             previousRejectedStaffReport.ReviewedByUserId != assignment.AssignedByUserId ||
+             inspectedAt < previousRejectedStaffReport.ReviewedAt.Value))
+        {
+            throw new InvalidOperationException(
+                "A Manager takeover requires the latest rejected Staff report.");
+        }
 
         ValidateLotEligibility(lot, result);
 
@@ -234,7 +246,9 @@ public class CrabLotInspectionReport : BaseEntity
 
             InspectorUserId = assignment.InspectorUserId,
 
-            RevisionNumber = 1,
+            RevisionNumber = previousRejectedStaffReport is null
+                ? 1
+                : checked(previousRejectedStaffReport.RevisionNumber + 1),
 
             // Preserve declared inbound data as an immutable snapshot.
             DeclaredQuantity = lot.Quantity,

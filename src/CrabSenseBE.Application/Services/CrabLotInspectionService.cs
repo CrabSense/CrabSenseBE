@@ -122,10 +122,36 @@ public sealed partial class CrabLotInspectionService
             lot,
             nextStatus);
 
-        // Prevent duplicate inspection responsibilities.
-        await EnsureNoExistingInspectionAsync(
-            lot.Id,
-            ct);
+        // A rejected Staff report may be taken over by its responsible
+        // Manager. Reuse that assignment so its report history stays intact.
+        var assignments = (await _uow.CrabLotInspectionAssignments.FindAsync(
+                item => item.CrabLotId == lot.Id,
+                ct))
+            .ToList();
+
+        if (assignments.Count > 1)
+        {
+            throw AppException.Conflict(
+                "The crab lot has conflicting inspection assignments.");
+        }
+
+        CrabLotInspectionAssignment? assignment = null;
+        CrabLotInspectionReport? previousRejectedReport = null;
+        if (assignments.Count == 1)
+        {
+            assignment = assignments[0];
+            var history = await LoadInspectionReportsAsync(assignment.Id, ct);
+            previousRejectedReport = history.FirstOrDefault();
+            if (assignment.InspectionMode != CrabLotInspectionMode.StaffInspection ||
+                assignment.Status != CrabLotInspectionAssignmentStatus.Completed ||
+                assignment.AssignedByUserId != manager.Id ||
+                previousRejectedReport?.Status != CrabLotInspectionReportStatus.ChangesRequested ||
+                previousRejectedReport.ReviewedByUserId != manager.Id)
+            {
+                throw AppException.Conflict(
+                    "Direct inspection is available only after the responsible Manager rejects the Staff report.");
+            }
+        }
 
         // Reject legacy registration activity.
         await EnsureNoExistingCrabsAsync(
@@ -147,12 +173,20 @@ public sealed partial class CrabLotInspectionService
 
         // Direct Manager inspection does not require a separate
         // assignment or approval operation.
-        var assignment =
-            CrabLotInspectionAssignment
-                .CreateCompletedSelfInspection(
-                    lot.Id,
-                    manager.Id,
-                    now);
+        if (assignment is null)
+        {
+            assignment = CrabLotInspectionAssignment.CreateCompletedSelfInspection(
+                lot.Id,
+                manager.Id,
+                now);
+        }
+        else
+        {
+            assignment.TakeOverRejectedStaffInspection(
+                manager.Id,
+                previousRejectedReport!,
+                now);
+        }
 
         var report =
             CrabLotInspectionReport
@@ -165,14 +199,20 @@ public sealed partial class CrabLotInspectionService
                     now,
                     request.ConditionNotes,
                     request.RejectionReason,
-                    authorizedEvidenceUrls);
+                    authorizedEvidenceUrls,
+                    previousRejectedReport);
 
         // All validations must finish before mutation begins.
         ct.ThrowIfCancellationRequested();
 
-        await _uow.CrabLotInspectionAssignments.AddAsync(
-            assignment,
-            ct);
+        if (previousRejectedReport is null)
+        {
+            await _uow.CrabLotInspectionAssignments.AddAsync(assignment, ct);
+        }
+        else
+        {
+            _uow.CrabLotInspectionAssignments.Update(assignment);
+        }
 
         await _uow.CrabLotInspectionReports.AddAsync(
             report,

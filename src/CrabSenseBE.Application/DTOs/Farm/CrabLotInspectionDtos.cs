@@ -170,14 +170,14 @@ public sealed class SubmitCrabLotInspectionReportRequest
 /// <summary>
 /// Reviews a submitted Staff inspection report.
 ///
-/// The responsible Manager may accept the report
-/// or request corrections without modifying
-/// its submitted inspection content.
+/// The responsible Manager may accept or reject the report without
+/// modifying its submitted inspection content. A rejected report closes
+/// the Staff assignment; the Manager must inspect the lot directly.
 /// </summary>
 public sealed class ReviewCrabLotInspectionReportRequest
 {
     /// <summary>
-    /// Review action: Accept or RequestChanges.
+    /// Review action: Accept or RequestChanges (terminal rejection).
     /// </summary>
     [Required]
     [StringLength(32)]
