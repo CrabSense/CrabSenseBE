@@ -833,15 +833,18 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
 
         if (harvestedLines.Count > 0)
         {
-            // Chỉ yêu cầu lot khi Assignment có cua được thu hoạch.
+            // Lô quá hạn phải ngừng nhận cua ngay cả khi worker chưa đổi trạng thái.
+            var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
             var openLots = (await _uow.FrozenLots.FindAsync(
                 x => x.FarmingAreaId == assignment.FarmingAreaId
-                     && x.IsOpenForInbound,
+                     && x.IsOpenForInbound
+                     && x.Status == FrozenLotStatus.Available
+                     && x.ExpiryDate >= businessDate,
                 ct)).ToList();
 
             if (openLots.Count == 0)
                 throw AppException.Conflict(
-                    "Khu chưa có Frozen Lot đang mở. Vui lòng liên hệ Manager tạo lot.");
+                    "Khu chưa có lô cấp đông còn hạn đang mở. Vui lòng liên hệ Manager tạo lô.");
 
             if (openLots.Count != 1)
                 throw AppException.Conflict(

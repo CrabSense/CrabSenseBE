@@ -240,9 +240,10 @@ public sealed class KpiCalculationService
         CancellationToken ct)
     {
         // Snapshot hiện tại; không lọc theo ngày hoặc lô cua nhập.
+        var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
         var frozenLots = await _uow.FrozenLots.GetAllAsync(ct);
         return frozenLots
-            .Where(lot => lot.Status is FrozenLotStatus.Available or FrozenLotStatus.Reserved)
+            .Where(lot => FrozenLotExpiry.CountsAsCurrentStock(lot, businessDate))
             .Where(lot => areaIds is null
                 || (lot.FarmingAreaId is Guid areaId && areaIds.Contains(areaId)))
             .Sum(lot => lot.WeightKg);

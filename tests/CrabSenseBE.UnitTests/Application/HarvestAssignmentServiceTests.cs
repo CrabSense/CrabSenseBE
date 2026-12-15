@@ -918,8 +918,10 @@ public sealed class HarvestAssignmentServiceTests
         Assert.NotNull(result.Data!.VoucherId);
     }
 
-    [Fact]
-    public async Task CompleteAssignment_RejectsHarvestWhenNoFrozenLotIsOpen()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompleteAssignment_RequiresOpenFrozenLotThatHasNotExpired(bool expired)
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         var line = fixture.Lines[0];
@@ -929,7 +931,10 @@ public sealed class HarvestAssignmentServiceTests
         line.HarvestCarapaceLengthMm = 72;
         line.HarvestCarapaceWidthMm = 85;
         line.PendingHarvestedAt = DateTime.UtcNow;
-        fixture.FrozenLots.Clear();
+        if (expired)
+            fixture.FrozenLots.Single().ExpiryDate = DateTime.UtcNow.AddDays(-2);
+        else
+            fixture.FrozenLots.Clear();
 
         await Assert.ThrowsAsync<AppException>(() =>
             fixture.Service.CompleteAssignmentAsync(
