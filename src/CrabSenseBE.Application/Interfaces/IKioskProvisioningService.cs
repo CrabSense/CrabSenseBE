@@ -23,5 +23,6 @@ public interface IKioskProvisioningService
     Task<ApiResponse<EdgeControllerDto>> RejectControllerAsync(Guid deviceId, CancellationToken ct = default);
     Task<ApiResponse<EdgeControllerDto>> ChangeControllerKioskAsync(Guid deviceId, ChangeControllerKioskRequest request, CancellationToken ct = default);
     Task<RailBindingScope> GetRailBindingScopeAsync(Guid deviceId, CancellationToken ct = default);
-    Task<ApiResponse<EdgeControllerDto>> BindPreparedRailAsync(RailBindingScope scope, string deviceCode, CancellationToken ct = default);
+    Task<RailBindingScope> GetAutomaticRailBindingScopeAsync(Guid kioskId, CancellationToken ct = default);
+    Task<ApiResponse<EdgeControllerDto>> BindPreparedRailAsync(RailBindingScope scope, string mac, CancellationToken ct = default, Guid? reuseOwnerId = null, bool statusOnly = false);
 }

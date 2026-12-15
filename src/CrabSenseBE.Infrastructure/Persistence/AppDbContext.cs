@@ -533,6 +533,7 @@ public class AppDbContext : DbContext
                 + "AND \"Status\" IN ('Active', 'Acknowledged', 'InProgress')");
 
         modelBuilder.Entity<Device>().Property(d => d.CapabilityVersion).IsConcurrencyToken();
+        modelBuilder.Entity<Device>().Property(d => d.MacAddress).IsConcurrencyToken();
         modelBuilder.Entity<Device>()
             .Property(d => d.Status)
             .HasConversion<string>();

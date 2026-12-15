@@ -90,14 +90,24 @@ public sealed class KiosksController : ControllerBase
             return ApiResponse<object>.Ok(new { ticket, scope.ProfileCode, scope.KioskId });
         });
 
+    [HttpPost("{id:guid}/rail-registration-ticket")]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
+    public Task<IActionResult> IssueAutomaticRailTicket(Guid id, [FromServices] IDataProtectionProvider protection, CancellationToken ct)
+        => Execute(async () =>
+        {
+            var scope = await _kiosks.GetAutomaticRailBindingScopeAsync(id, ct);
+            var ticket = BindingProtector(protection).Protect(JsonSerializer.Serialize(scope), TimeSpan.FromMinutes(20));
+            return ApiResponse<object>.Ok(new { ticket, scope.ProfileCode, scope.KioskId });
+        });
+
     [HttpPost("/api/controllers/bind-prepared-rail")]
     [AllowAnonymous]
     public Task<IActionResult> BindPreparedRail([FromBody] BindPreparedRailRequest request,
         [FromServices] IDataProtectionProvider protection, CancellationToken ct)
         => Execute(async () =>
         {
-            if (string.IsNullOrWhiteSpace(request.Ticket) || request.Ticket.Length > 2048 || string.IsNullOrWhiteSpace(request.DeviceCode))
-                throw AppException.BadRequest("Thiếu lệnh ghép hoặc mã mạch.");
+            if (string.IsNullOrWhiteSpace(request.Ticket) || request.Ticket.Length > 2048 || string.IsNullOrWhiteSpace(request.Mac))
+                throw AppException.BadRequest("Thiếu địa chỉ MAC. Chạy lệnh nối RailCam để đọc thông tin mạch qua mạng rồi thử lại.");
             RailBindingScope? scope;
             try
             {
@@ -109,13 +119,13 @@ public sealed class KiosksController : ControllerBase
             }
             if (scope is null)
                 throw AppException.Forbidden("Lệnh ghép không hợp lệ.");
-            return await _kiosks.BindPreparedRailAsync(scope, request.DeviceCode, ct);
+            return await _kiosks.BindPreparedRailAsync(scope, request.Mac, ct, request.ReuseOwnerId, request.StatusOnly);
         });
 
     private static ITimeLimitedDataProtector BindingProtector(IDataProtectionProvider protection) =>
         protection.CreateProtector("CrabSense.RailBinding.v1").ToTimeLimitedDataProtector();
 
-    public sealed record BindPreparedRailRequest(string Ticket, string DeviceCode);
+    public sealed record BindPreparedRailRequest(string Ticket, string? Mac, Guid? ReuseOwnerId = null, bool StatusOnly = false);
 
     [AllowAnonymous]
     [HttpPost("/api/controllers/register")]
@@ -139,6 +149,10 @@ public sealed class KiosksController : ControllerBase
         try
         {
             return Ok(await action());
+        }
+        catch (RailBoardInUseException ex)
+        {
+            return Conflict(new { success = false, message = ex.Message, boardOwnerId = ex.OwnerId, canReuse = ex.CanReuse });
         }
         catch (CrabSenseBE.Application.Common.AppException ex)
         {

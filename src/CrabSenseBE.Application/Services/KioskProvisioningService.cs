@@ -211,8 +211,9 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         var recent = new Dictionary<(string Code, string Mac), DateTime>();
         foreach (var report in reports.Take(64))
         {
-            if (report is null || report.DeviceCode is not { Length: 12 } code ||
-                !code.StartsWith("RailCam-", StringComparison.OrdinalIgnoreCase) || !code[8..].All(Uri.IsHexDigit))
+            if (report is null || report.DeviceCode is not { Length: > 0 and <= 48 } code ||
+                !System.Text.RegularExpressions.Regex.IsMatch(code, @"\A(?:RailCam-[0-9a-f]{4}(?:-[0-9]+)?|CTRL-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\z",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 continue;
 
             var seen = report.ReceivedAt.UtcDateTime;
@@ -382,8 +383,29 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         if (code.Length > 100 || code is "." or ".." || !System.Text.RegularExpressions.Regex.IsMatch(code, @"\A[A-Za-z0-9_.:-]+\z"))
             throw AppException.BadRequest("Controller code is invalid.");
         var now = DateTime.UtcNow;
-        var codeKey = code.ToLowerInvariant();
-        var device = await _uow.Devices.FirstOrDefaultAsync(d => d.DeviceCode.ToLower() == codeKey, ct);
+        Device? device;
+        if (request.ResolveRailProfile)
+        {
+            var macKey = RailCamMacKey(request.Mac);
+            if (macKey is not { Length: 12 } || !macKey.All(Uri.IsHexDigit) ||
+                !code.Equals("RailCam-" + macKey[^4..], StringComparison.OrdinalIgnoreCase))
+                throw AppException.BadRequest("Mã gốc RailCam không khớp MAC.");
+            var matches = (await _uow.Devices.FindAsync(d => d.MacAddress != null &&
+                d.MacAddress.Trim().ToLower().Replace(":", "").Replace("-", "") == macKey, ct)).ToArray();
+            if (matches.Length > 1)
+                throw AppException.Conflict("MAC này thuộc nhiều hồ sơ.");
+            device = matches.SingleOrDefault();
+            if (device is null)
+                return ApiResponse<RegisterControllerDto>.Ok(new RegisterControllerDto(Guid.Empty, code, "Unprovisioned", null));
+            if (!IsRailProfileCode(device) || device.KioskId != kiosk.Id || device.FarmingAreaId != kiosk.FarmingAreaId)
+                throw AppException.Conflict("Mạch đã thuộc hồ sơ hoặc Kiosk khác. Chuyển hoặc gán lại mạch trên Web.");
+            code = device.DeviceCode;
+        }
+        else
+        {
+            var codeKey = code.ToLowerInvariant();
+            device = await _uow.Devices.FirstOrDefaultAsync(d => d.DeviceCode.ToLower() == codeKey, ct);
+        }
         if (device != null && CameraConfiguration.IsCamera(device))
             throw AppException.Conflict("Mã thiết bị thuộc Camera, không thể đăng ký Controller.");
         if (!string.IsNullOrWhiteSpace(request.Mac))
@@ -425,9 +447,8 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         }
         else if (device.EdgeState == "Unprovisioned" || device.KioskId is null)
         {
-            // Prepared profiles have no active device credential. Preserve their ID
-            // but adopt the board spelling before issuing any signed Edge V2 commands.
-            if (device.EdgeState == "Unprovisioned" && device.KioskId is null && device.CredentialHash is null)
+            if (device.EdgeState == "Unprovisioned" && device.KioskId is null && device.CredentialHash is null
+                && !device.DeviceCode.StartsWith("CTRL-", StringComparison.OrdinalIgnoreCase) && !IsRailProfileCode(device))
                 device.DeviceCode = code;
             device.KioskId = kiosk.Id;
             device.FarmingAreaId = kiosk.FarmingAreaId;
@@ -464,7 +485,8 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             .ToDictionary(k => k.Id);
         var devices = (await _uow.Devices.GetAllAsync(ct))
             .Where(d => d.KioskId is Guid id ? kiosks.ContainsKey(id) :
-                d.FarmingAreaId == farmingAreaId && d.EdgeState == "Revoked" && !CameraConfiguration.IsCamera(d))
+                d.FarmingAreaId == farmingAreaId && !CameraConfiguration.IsCamera(d) &&
+                (d.EdgeState == "Revoked" || IsUnassignedRailProfile(d)))
             .OrderBy(d => d.DeviceCode)
             .Select(d => MapController(d, d.KioskId is Guid id ? kiosks[id].Code : null))
             .ToList();
@@ -476,6 +498,8 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         var device = await _uow.Devices.GetByIdAsync(deviceId, ct)
             ?? throw AppException.NotFound("Device");
         await EnsureDeviceAccessAsync(device, ct);
+        if (IsRailProfileCode(device) && string.IsNullOrWhiteSpace(device.MacAddress))
+            throw AppException.Conflict("Hồ sơ chưa có mạch. Chọn Gán mạch trước khi duyệt.");
         if (device.EdgeState is "Approved" or "Online")
             return ApiResponse<EdgeControllerDto>.Ok(MapController(device, await KioskCodeAsync(device.KioskId, ct)), "Controller already approved.");
         if (device.EdgeState is not ("Pending" or "Rejected" or "Revoked"))
@@ -527,7 +551,8 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             }
             throw AppException.Conflict("Kiosk của controller đã thay đổi. Tải lại danh sách trước khi tiếp tục.");
         }
-        if ((request.KioskId is null || device.KioskId is null) && device.EdgeState is not ("Rejected" or "Revoked"))
+        if ((request.KioskId is null || device.KioskId is null) && device.EdgeState is not ("Rejected" or "Revoked")
+            && !(request.KioskId is not null && IsUnassignedRailProfile(device)))
             throw AppException.Conflict("Hãy thu hồi controller trước khi gỡ hoặc gắn hồ sơ chưa có Kiosk.");
         if (device.KioskId is not null)
             await EnsureDeviceAccessAsync(device, ct);
@@ -589,30 +614,134 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         return new RailBindingScope(device.Id, kiosk.Id, device.DeviceCode);
     }
 
+    public async Task<RailBindingScope> GetAutomaticRailBindingScopeAsync(Guid kioskId, CancellationToken ct = default)
+    {
+        var kiosk = await LoadRegistrationKioskAsync(kioskId, ct);
+        await _areas.EnsureReadAsync(kiosk.FarmingAreaId, ct);
+        return new RailBindingScope(Guid.Empty, kiosk.Id, "");
+    }
+
     public Task<ApiResponse<EdgeControllerDto>> BindPreparedRailAsync(
-        RailBindingScope scope, string deviceCode, CancellationToken ct = default) =>
+        RailBindingScope scope, string mac, CancellationToken ct = default, Guid? reuseOwnerId = null, bool statusOnly = false) =>
         _uow.ExecuteSerializableAsync(async token =>
         {
-            var code = deviceCode.Trim();
-            if (!System.Text.RegularExpressions.Regex.IsMatch(code, @"\ARailCam-[0-9a-f]{4}\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                throw AppException.BadRequest("Mã mạch RailCam không hợp lệ.");
-            code = "RailCam-" + code[8..].ToUpperInvariant();
+            var macKey = RailCamMacKey(mac);
+            if (macKey is not { Length: 12 } || !macKey.All(Uri.IsHexDigit))
+                throw AppException.BadRequest("MAC của mạch phải gồm 12 ký tự hex.");
+            var normalizedMac = string.Join(":", Enumerable.Range(0, 6)
+                .Select(i => macKey.Substring(i * 2, 2))).ToUpperInvariant();
+            var owners = (await _uow.Devices.FindAsync(item => item.MacAddress != null &&
+                item.MacAddress.Trim().ToLower().Replace(":", "").Replace("-", "") == macKey, token)).ToArray();
+            if (owners.Length > 1)
+                throw AppException.Conflict("MAC này thuộc nhiều hồ sơ. Liên hệ quản trị để kiểm tra.");
+            var owner = owners.SingleOrDefault();
+            if (scope.DeviceId == Guid.Empty)
+            {
+                if (statusOnly && owner is null)
+                    throw AppException.Conflict("Mạch chưa có hồ sơ đăng ký.");
+                return await BindAutomaticRailAsync(scope.KioskId, owner, normalizedMac, token);
+            }
+
             var device = await _uow.Devices.GetByIdAsync(scope.DeviceId, token) ?? throw AppException.NotFound("Controller");
             var kiosk = await LoadBindingKioskAsync(device, token);
-            if (kiosk.Id != scope.KioskId)
-                throw AppException.Conflict("Hồ sơ đã đổi Kiosk. Sao chép lệnh mới trên Web.");
-            if (string.Equals(device.DeviceCode, code, StringComparison.OrdinalIgnoreCase))
+            if (kiosk.Id != scope.KioskId || !string.Equals(device.DeviceCode, scope.ProfileCode, StringComparison.Ordinal))
+                throw AppException.Conflict("Hồ sơ đã đổi Kiosk hoặc mã. Sao chép lệnh mới trên Web.");
+            if (owner?.Id == device.Id)
                 return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
-            if (!string.Equals(device.DeviceCode, scope.ProfileCode, StringComparison.Ordinal))
-                throw AppException.Conflict("Hồ sơ đã được ghép với một mạch khác.");
+            if (statusOnly)
+                throw AppException.Conflict("Mạch chưa ghép với hồ sơ đã chọn.");
             EnsurePreparedRail(device);
-            var codeKey = code.ToLowerInvariant();
-            if (await _uow.Devices.AnyAsync(item => item.DeviceCode.ToLower() == codeKey, token))
-                throw AppException.Conflict("Mạch đã có hồ sơ trên hệ thống. Dùng hồ sơ mạch hiện có.");
-            device.DeviceCode = code;
+            if (device.EdgeState == "Unprovisioned" && !string.IsNullOrWhiteSpace(device.MacAddress))
+                throw AppException.Conflict("Hồ sơ đã giữ MAC của mạch khác. Thu hồi hồ sơ trước khi đổi mạch.");
+            if (owner is not null)
+            {
+                if (owner.FarmingAreaId != kiosk.FarmingAreaId || !IsRailProfileCode(owner) || CameraConfiguration.IsCamera(owner))
+                    throw AppException.Conflict("MAC đã thuộc thiết bị ngoài phạm vi ghép. Chọn mạch khác.");
+                var label = string.IsNullOrWhiteSpace(owner.Name) ? owner.DeviceCode : $"{owner.Name} ({owner.DeviceCode})";
+                if (owner.EdgeState is not ("Rejected" or "Revoked") || owner.CredentialHash is not null || owner.PendingSecret is not null)
+                    throw new RailBoardInUseException(owner.Id, false,
+                        $"Mạch đang thuộc {label}. Hãy thu hồi controller đó trên Web trước khi dùng lại mạch.");
+                if (reuseOwnerId != owner.Id)
+                    throw new RailBoardInUseException(owner.Id, true,
+                        $"Controller {label} đã được thu hồi. Xác nhận dùng lại mạch cho hồ sơ đang cài.");
+                await EnsureRailIdleAsync(owner, device, token);
+                owner.EdgeState = "Revoked";
+                ResetRailConnection(owner, null);
+            }
+            else if (reuseOwnerId is not null)
+            {
+                throw AppException.Conflict("Hồ sơ giữ mạch đã thay đổi. Kiểm tra lại danh sách Controller.");
+            }
+            else if (device.MacAddress is not null)
+            {
+                await EnsureRailIdleAsync(device, null, token);
+            }
+
+            ResetRailConnection(device, normalizedMac);
+            device.EdgeState = "Unprovisioned";
             await _uow.SaveChangesAsync(token);
             return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
         }, ct);
+
+    private async Task<FarmKiosk> LoadRegistrationKioskAsync(Guid kioskId, CancellationToken ct)
+    {
+        var kiosk = await _uow.FarmKiosks.GetByIdAsync(kioskId, ct) ?? throw AppException.NotFound("Kiosk");
+        if (kiosk.Status == "Revoked")
+            throw AppException.Conflict("Kiosk đã bị thu hồi.");
+        return kiosk;
+    }
+
+    private async Task<ApiResponse<EdgeControllerDto>> BindAutomaticRailAsync(
+        Guid kioskId, Device? owner, string mac, CancellationToken ct)
+    {
+        var kiosk = await LoadRegistrationKioskAsync(kioskId, ct);
+        if (owner is not null)
+        {
+            if (owner.KioskId != kioskId || owner.FarmingAreaId != kiosk.FarmingAreaId ||
+                !IsRailProfileCode(owner) || CameraConfiguration.IsCamera(owner))
+                throw AppException.Conflict("MAC đã thuộc thiết bị khác. Dùng hồ sơ hiện có để chuyển Kiosk hoặc chọn mạch khác.");
+            return ApiResponse<EdgeControllerDto>.Ok(MapController(owner, kiosk.Code));
+        }
+        var baseCode = "RailCam-" + mac.Replace(":", "")[^4..];
+        var key = baseCode.ToLowerInvariant();
+        var used = (await _uow.Devices.FindAsync(item => item.DeviceCode.ToLower() == key ||
+            item.DeviceCode.ToLower().StartsWith(key + "-"), ct))
+            .Select(item => item.DeviceCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var code = baseCode;
+        for (var suffix = 2; used.Contains(code); suffix++)
+            code = $"{baseCode}-{suffix}";
+        var device = new Device
+        {
+            DeviceCode = code, DeviceType = "esp32-rail", MacAddress = mac, KioskId = kiosk.Id,
+            FarmingAreaId = kiosk.FarmingAreaId, EdgeState = "Unprovisioned", Status = DeviceStatus.Offline
+        };
+        await _uow.Devices.AddAsync(device, ct);
+        await _uow.SaveChangesAsync(ct);
+        return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
+    }
+
+    private async Task EnsureRailIdleAsync(Device owner, Device? target, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        var oldCode = owner.DeviceCode;
+        var targetCode = target?.DeviceCode;
+        var targetId = target?.Id;
+        if (await _uow.EdgeCommands.AnyAsync(command => (command.DeviceCode == oldCode || command.DeviceCode == targetCode) &&
+                command.ExpiresAt > now && (command.Status == "pending" || command.Status == "delivered"), ct) ||
+            await _uow.CameraRails.AnyAsync(rail => (rail.ControllerDeviceId == owner.Id ||
+                (targetId != null && rail.ControllerDeviceId == targetId)) && rail.CurrentKind != null, ct))
+            throw new RailBoardInUseException(owner.Id, false,
+                $"Mạch {oldCode} hoặc khung ray còn tác vụ. Chờ tác vụ hoàn tất rồi tiếp tục.");
+    }
+
+    private static void ResetRailConnection(Device device, string? mac)
+    {
+        device.MacAddress = mac;
+        device.IpAddress = null;
+        device.LastSeenAt = null;
+        device.FirmwareVersion = null;
+        device.Status = DeviceStatus.Offline;
+    }
 
     private async Task<FarmKiosk> LoadBindingKioskAsync(Device device, CancellationToken ct)
     {
@@ -624,11 +753,19 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         return kiosk;
     }
 
+    private static bool IsRailProfileCode(Device device) =>
+        device.DeviceCode.StartsWith("RailCam-", StringComparison.OrdinalIgnoreCase)
+        || (device.DeviceType == "esp32-rail" && device.DeviceCode.StartsWith("CTRL-", StringComparison.OrdinalIgnoreCase)
+            && Guid.TryParseExact(device.DeviceCode[5..], "D", out _));
+
+    private static bool IsUnassignedRailProfile(Device device) =>
+        device.KioskId is null && device.EdgeState == "Unprovisioned" && IsRailProfileCode(device)
+        && string.IsNullOrWhiteSpace(device.MacAddress) && device.CredentialHash is null && device.PendingSecret is null;
+
     private static void EnsurePreparedRail(Device device)
     {
-        if (device.DeviceType != "esp32-rail" || device.EdgeState != "Unprovisioned" || device.CredentialHash is not null
-            || !device.DeviceCode.StartsWith("CTRL-", StringComparison.Ordinal)
-            || !Guid.TryParseExact(device.DeviceCode[5..], "D", out _))
+        if (!IsRailProfileCode(device) || device.EdgeState is not ("Unprovisioned" or "Revoked" or "Rejected")
+            || device.CredentialHash is not null || device.PendingSecret is not null)
             throw AppException.Conflict("Chỉ ghép được hồ sơ RailCam còn chờ lắp đặt.");
     }
 
