@@ -136,6 +136,8 @@ public class FrozenStorageService : IFrozenStorageService
             throw AppException.NotFound("Lô cấp đông không tồn tại.");
         }
         await EnsureLotAreaAsync(lot, ct);
+        var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
+        var effectiveStatus = FrozenLotExpiry.EffectiveStatus(lot, businessDate);
 
         if (!Enum.TryParse<FrozenLotStatus>(
                 request.Status,
@@ -147,9 +149,12 @@ public class FrozenStorageService : IFrozenStorageService
         }
         if (request.Quantity != lot.Quantity
             || request.WeightKg != lot.WeightKg
-            || requestedStatus != lot.Status)
+            || (requestedStatus != lot.Status && requestedStatus != effectiveStatus))
             throw AppException.BadRequest(
                 "Không sửa số tồn hoặc trạng thái qua API thông tin lô. Hãy dùng phiếu nhập/xuất kho.");
+
+        if (effectiveStatus == FrozenLotStatus.Expired && request.ExpiryDate.Date > lot.ExpiryDate.Date)
+            throw AppException.Conflict("Không thể gia hạn một lô đã quá hạn.");
 
         if (lot.HarvestVoucherId.HasValue)
         {
@@ -168,6 +173,10 @@ public class FrozenStorageService : IFrozenStorageService
         {
             if (request.IsOpenForInbound.Value)
             {
+                await EnsureInboundAllowedAsync(lot, ct);
+                if (request.ExpiryDate.Date < businessDate)
+                    throw AppException.Conflict("Không thể mở nhập cho lô có ngày hết hạn đã qua.");
+
                 // Lot đã có item thì phải tạo lot mới, không mở lại lot cũ.
                 if (!lot.IsOpenForInbound &&
                     await _uow.FrozenCrabItems.AnyAsync(
@@ -201,8 +210,10 @@ public class FrozenStorageService : IFrozenStorageService
         lot.Grade = NormalizeGrade(request.Grade);
         lot.StorageLocation = NormalizeOptionalText(request.StorageLocation);
 
+        // Phiếu kho đọc trước khi sửa hạn dùng phải tải lại lô.
+        lot.ConcurrencyVersion++;
         _uow.FrozenLots.Update(lot);
-        await _uow.SaveChangesAsync(ct);
+        await SaveInventoryChangesAsync(ct);
 
         return ApiResponse<FrozenLotDto>.Ok(
             MapToDto(lot),
@@ -248,7 +259,7 @@ public class FrozenStorageService : IFrozenStorageService
     GetInventorySummaryAsync(CancellationToken ct = default)
     {
         var allLots = await ScopedLotsAsync(ct);
-        var today = DateTime.UtcNow.Date;
+        var today = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
 
         /*
          * Shipped không còn nằm trong kho nên không được tính vào tồn kho.
@@ -260,7 +271,7 @@ public class FrozenStorageService : IFrozenStorageService
             .Where(x => x.Status != FrozenLotStatus.Shipped)
             .Select(x => new FrozenInventoryItem(
                 x,
-                GetEffectiveStatus(x, today)))
+                FrozenLotExpiry.EffectiveStatus(x, today)))
             .ToList();
 
         var availableLots = inventoryLots
@@ -338,7 +349,7 @@ public class FrozenStorageService : IFrozenStorageService
     GetStorageAgingAsync(CancellationToken ct = default)
     {
         var lots = await ScopedLotsAsync(ct);
-        var today = DateTime.UtcNow.Date;
+        var today = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
 
         var result = lots
             .Where(x => x.Status != FrozenLotStatus.Shipped)
@@ -351,7 +362,9 @@ public class FrozenStorageService : IFrozenStorageService
                 var remainingDays =
                     (x.ExpiryDate.Date - today).Days;
 
-                var agingStatus = GetAgingStatus(remainingDays);
+                var agingStatus = FrozenLotExpiry.EffectiveStatus(x, today) == FrozenLotStatus.Expired
+                    ? "Expired"
+                    : GetAgingStatus(remainingDays);
 
                 return new FrozenStorageAgingDto(
                     Id: x.Id,
@@ -393,10 +406,10 @@ public class FrozenStorageService : IFrozenStorageService
         }
 
         var lots = await ScopedLotsAsync(ct);
-        var today = DateTime.UtcNow.Date;
+        var today = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
 
         var result = lots
-            .Where(x => x.Status != FrozenLotStatus.Shipped)
+            .Where(x => FrozenLotExpiry.CountsAsCurrentStock(x, today))
             .Select(x =>
             {
                 var storageDays = Math.Max(
@@ -440,6 +453,14 @@ public class FrozenStorageService : IFrozenStorageService
             $"Lấy danh sách lô cấp đông sắp hết hạn trong {days} ngày thành công.");
     }
 
+    public async Task<ApiResponse<FrozenStorageTransactionDto>> GetTransactionDetailAsync(
+        Guid id, CancellationToken ct = default)
+    {
+        // Dùng cùng kiểm tra quyền theo khu như khi xử lý giao dịch.
+        var transaction = await GetTransactionAsync(id, ct);
+        return ApiResponse<FrozenStorageTransactionDto>.Ok(MapTransaction(transaction));
+    }
+
     public async Task<ApiResponse<IEnumerable<FrozenStorageTransactionDto>>> GetTransactionsAsync(
         CancellationToken ct = default)
     {
@@ -470,6 +491,7 @@ public class FrozenStorageService : IFrozenStorageService
             throw AppException.Conflict("Lô đông chưa xác định khu sở hữu.");
         if (type == FrozenStorageTransactionType.Outbound)
         {
+            EnsureNotExpired(lot);
             if (lot.Status != FrozenLotStatus.Available)
                 throw AppException.Conflict("Chỉ lô Available mới được lập phiếu xuất.");
 
@@ -502,9 +524,15 @@ public class FrozenStorageService : IFrozenStorageService
                     "Phiếu xuất phải bao gồm toàn bộ số lượng và trọng lượng hiện có của lô.");
 
             lot.IsOpenForInbound = false;
-            lot.ConcurrencyVersion++;
-            _uow.FrozenLots.Update(lot);
         }
+        else
+        {
+            await EnsureInboundAllowedAsync(lot, ct);
+        }
+
+        // Lập phiếu và tăng phiên bản lô trong cùng lần lưu để phát hiện nhập/xuất đồng thời.
+        lot.ConcurrencyVersion++;
+        _uow.FrozenLots.Update(lot);
 
         var transaction = new FrozenStorageTransaction
         {
@@ -519,7 +547,7 @@ public class FrozenStorageService : IFrozenStorageService
             Notes = NormalizeOptionalText(request.Notes)
         };
         await _uow.FrozenStorageTransactions.AddAsync(transaction, ct);
-        await _uow.SaveChangesAsync(ct);
+        await SaveInventoryChangesAsync(ct);
         // Gửi thông báo cho Farm Manager duyệt phiếu xuất kho.
         if (type == FrozenStorageTransactionType.Outbound)
         {
@@ -527,6 +555,7 @@ public class FrozenStorageService : IFrozenStorageService
                 NotificationTypeCodes.OutboundPendingApproval,
                 $"Phiếu xuất kho {transaction.TransactionCode} của Frozen Lot {lot.LotCode} đang chờ phê duyệt.",
                 areaId: transaction.FarmingAreaId,
+                tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
                 ct: ct);
         }
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
@@ -550,7 +579,10 @@ public class FrozenStorageService : IFrozenStorageService
         await EnsureLotAreaAsync(lot, ct);
 
         if (transaction.Type == FrozenStorageTransactionType.Outbound)
+        {
+            EnsureNotExpired(lot);
             return await ApproveOutboundTransactionAsync(transaction, lot, ct);
+        }
 
         if (transaction.Type == FrozenStorageTransactionType.Inbound)
             return await ApproveInboundTransactionAsync(transaction, lot, ct);
@@ -571,14 +603,17 @@ public class FrozenStorageService : IFrozenStorageService
             throw AppException.Conflict("Chỉ phiếu đang chờ duyệt mới được từ chối.");
         if (transaction.CreatedByUserId == _currentUser.UserId)
             throw AppException.Forbidden("Người lập phiếu không được tự từ chối giao dịch kho.");
-        // Mở lại lô cấp đông nếu chưa có lô cấp đông khác đang mở khi từ chối phiếu xuất kho.
+        // Chỉ mở lại lô còn hạn khi khu chưa có lô mở khác và lô không còn phiếu xuất đang xử lý.
         if (transaction.Type == FrozenStorageTransactionType.Outbound)
         {
             var lot = await _uow.FrozenLots.GetByIdAsync(
                 transaction.FrozenLotId, ct)
                 ?? throw AppException.NotFound("Frozen lot");
 
-            if (lot.FarmingAreaId is Guid areaId
+            var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
+            if (FrozenLotExpiry.EffectiveStatus(lot, businessDate) == FrozenLotStatus.Available
+                && lot.FarmingAreaId is Guid areaId
+                && !await HasActiveOutboundAsync(lot.Id, ct, transaction.Id)
                 && !await _uow.FrozenLots.AnyAsync(
                     other => other.Id != lot.Id
                         && other.FarmingAreaId == areaId
@@ -604,6 +639,7 @@ public class FrozenStorageService : IFrozenStorageService
         NotificationTypeCodes.OutboundRejected,
         $"Phiếu {transaction.TransactionCode} đã bị từ chối. Lý do: {reason}",
         areaId: transaction.FarmingAreaId,
+        tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
         ct: ct,
         recipientUserIds: [transaction.CreatedByUserId]);
         }
@@ -638,6 +674,10 @@ public class FrozenStorageService : IFrozenStorageService
         if (lot.FarmingAreaId != transaction.FarmingAreaId)
             throw AppException.Forbidden(
                 "Phiếu nhập/xuất không thuộc khu sở hữu của lô đông.");
+        if (transaction.Type == FrozenStorageTransactionType.Inbound)
+            await EnsureInboundAllowedAsync(lot, ct);
+        else
+            EnsureNotExpired(lot);
 
         var approvedQuantity = transaction.ApprovedQuantity
             ?? transaction.RequestedQuantity;
@@ -801,6 +841,7 @@ public class FrozenStorageService : IFrozenStorageService
                 NotificationTypeCodes.OutboundCompletedManager,
                 $"Phiếu xuất kho {transaction.TransactionCode} đã hoàn tất. Frozen Lot {lot.LotCode} còn tồn {lot.WeightKg:0.###} kg.",
                 areaId: transaction.FarmingAreaId,
+                tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
                 ct: ct);
 
             if (transaction.PerformedByUserId is Guid performerId)
@@ -809,6 +850,7 @@ public class FrozenStorageService : IFrozenStorageService
                     NotificationTypeCodes.OutboundCompletedStaff,
                     $"Phiếu xuất kho {transaction.TransactionCode} đã hoàn tất thành công.",
                     areaId: transaction.FarmingAreaId,
+                    tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
                     ct: ct,
                     recipientUserIds: [performerId]);
             }
@@ -855,7 +897,9 @@ public class FrozenStorageService : IFrozenStorageService
         if (lot.FarmingAreaId != transaction.FarmingAreaId)
             throw AppException.Forbidden("Phiếu xuất không thuộc khu sở hữu của lô.");
 
-        if (lot.Status is not (FrozenLotStatus.Reserved or FrozenLotStatus.Available))
+        var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
+        var lotStatus = FrozenLotExpiry.EffectiveStatus(lot, businessDate);
+        if (lotStatus is not (FrozenLotStatus.Reserved or FrozenLotStatus.Available or FrozenLotStatus.Expired))
             throw AppException.Conflict("Trạng thái lô cần được đối soát trước khi hủy.");
 
         var hasOtherApprovedOutbound = await _uow.FrozenStorageTransactions.AnyAsync(
@@ -868,7 +912,12 @@ public class FrozenStorageService : IFrozenStorageService
         if (hasOtherApprovedOutbound)
             throw AppException.Conflict("Lô có nhiều phiếu xuất đã duyệt. Cần đối soát.");
 
-        lot.Status = FrozenLotStatus.Available;
+        // Hủy phiếu chỉ giải phóng giữ chỗ, lô quá hạn vẫn đóng nhận cua.
+        lot.Status = lotStatus == FrozenLotStatus.Expired
+            ? FrozenLotStatus.Expired
+            : FrozenLotStatus.Available;
+        if (lot.Status == FrozenLotStatus.Expired)
+            lot.IsOpenForInbound = false;
         lot.ConcurrencyVersion++;
 
         transaction.Status = FrozenStorageTransactionStatus.Cancelled;
@@ -1465,10 +1514,20 @@ ConfirmHarvestVoucherInboundAsync(
 
         if (existing is not null)
         {
+            if (existing.Status != FrozenStorageTransactionStatus.Completed)
+            {
+                var existingLot = await _uow.FrozenLots.GetByIdAsync(existing.FrozenLotId, ct)
+                    ?? throw AppException.NotFound("Frozen lot");
+                await EnsureLotAreaAsync(existingLot, ct);
+                EnsureNotExpired(existingLot);
+            }
+
             return ApiResponse<FrozenStorageTransactionDto>.Ok(
                 MapTransaction(existing),
                 "Voucher này đã có phiếu nhập kho.");
         }
+
+        await EnsureInboundAllowedAsync(lot, ct);
 
         var lines = (await _uow.HarvestLines.FindAsync(
             line => line.HarvestVoucherId == request.HarvestVoucherId,
@@ -1521,12 +1580,15 @@ ConfirmHarvestVoucherInboundAsync(
         await _uow.FrozenStorageTransactions.AddAsync(
             transaction, ct);
 
+        lot.ConcurrencyVersion++;
+        _uow.FrozenLots.Update(lot);
         await SaveInventoryChangesAsync(ct);
         // Gửi thông báo cho Farm Manager duyệt phiếu nhập kho.
         await _notifications.NotifyAsync(
     NotificationTypeCodes.HarvestInboundPending,
     $"Harvest Voucher {voucher.VoucherCode} đã được gửi yêu cầu nhập kho, vui lòng kiểm tra và phê duyệt.",
     areaId: lot.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_inbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct);
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction),
@@ -1721,9 +1783,9 @@ ConfirmHarvestVoucherInboundAsync(
 
     private static FrozenLotDto MapToDto(FrozenLot lot)
     {
-        var effectiveStatus = GetEffectiveStatus(
+        var effectiveStatus = FrozenLotExpiry.EffectiveStatus(
             lot,
-            DateTime.UtcNow.Date);
+            FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow));
 
         return new FrozenLotDto(
             lot.Id,
@@ -1739,7 +1801,7 @@ ConfirmHarvestVoucherInboundAsync(
             lot.CreatedAt,
             lot.UpdatedAt,
             lot.FarmingAreaId,
-            lot.IsOpenForInbound);
+            lot.IsOpenForInbound && effectiveStatus != FrozenLotStatus.Expired);
     }
 
     private async Task<List<FrozenLot>> ScopedLotsAsync(CancellationToken ct)
@@ -1882,21 +1944,31 @@ ConfirmHarvestVoucherInboundAsync(
     }
 
 
-    private static FrozenLotStatus GetEffectiveStatus(
-    FrozenLot lot,
-    DateTime today)
+    private static void EnsureNotExpired(FrozenLot lot)
     {
-        if (lot.Status == FrozenLotStatus.Shipped)
-        {
-            return FrozenLotStatus.Shipped;
-        }
+        var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
+        if (lot.Status == FrozenLotStatus.Expired || lot.ExpiryDate < businessDate)
+            throw AppException.Conflict("Lô cấp đông đã quá hạn.");
+    }
 
-        if (lot.ExpiryDate.Date < today)
-        {
-            return FrozenLotStatus.Expired;
-        }
+    private Task<bool> HasActiveOutboundAsync(
+        Guid lotId, CancellationToken ct, Guid? excludingTransactionId = null) =>
+        _uow.FrozenStorageTransactions.AnyAsync(
+            row => row.FrozenLotId == lotId
+                && row.Type == FrozenStorageTransactionType.Outbound
+                && (excludingTransactionId == null || row.Id != excludingTransactionId)
+                && (row.Status == FrozenStorageTransactionStatus.PendingApproval
+                    || row.Status == FrozenStorageTransactionStatus.Approved),
+            ct);
 
-        return lot.Status;
+    private async Task EnsureInboundAllowedAsync(FrozenLot lot, CancellationToken ct)
+    {
+        EnsureNotExpired(lot);
+
+        // Phiếu xuất chờ duyệt đã đóng nhập dù trạng thái lô vẫn là Available.
+        if (lot.Status == FrozenLotStatus.Reserved || await HasActiveOutboundAsync(lot.Id, ct))
+            throw AppException.Conflict(
+                "Lô đang có phiếu xuất hoặc đang được giữ chỗ. Hãy xử lý phiếu xuất trước khi nhập thêm cua.");
     }
 
     private static string NormalizeGroupValue(
@@ -1980,6 +2052,7 @@ ConfirmHarvestVoucherInboundAsync(
     NotificationTypeCodes.OutboundApproved,
     $"Phiếu xuất kho {transaction.TransactionCode} đã được phê duyệt. Bạn có thể tiến hành xuất Frozen Lot {lot.LotCode}.",
     areaId: transaction.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct,
     recipientUserIds: [transaction.CreatedByUserId]);
 
@@ -1994,10 +2067,14 @@ ConfirmHarvestVoucherInboundAsync(
             FrozenLot lot,
             CancellationToken ct)
     {
+        await EnsureInboundAllowedAsync(lot, ct);
+
         // Nhập thường: duyệt trước, Staff cập nhật tồn bằng /execute.
         if (transaction.HarvestVoucherId is not Guid voucherId)
         {
             MarkTransactionApproved(transaction);
+            lot.ConcurrencyVersion++;
+            _uow.FrozenLots.Update(lot);
             _uow.FrozenStorageTransactions.Update(transaction);
             await SaveInventoryChangesAsync(ct);
 
@@ -2101,6 +2178,7 @@ ConfirmHarvestVoucherInboundAsync(
     NotificationTypeCodes.HarvestInboundApproved,
     $"Phiếu nhập kho {transaction.TransactionCode} đã được phê duyệt; cua đã được cập nhật vào Frozen Lot {lot.LotCode}.",
     areaId: transaction.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_inbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct,
     recipientUserIds: [transaction.CreatedByUserId]);
         return ApiResponse<FrozenStorageTransactionDto>.Ok(

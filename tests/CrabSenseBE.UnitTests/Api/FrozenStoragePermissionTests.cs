@@ -195,6 +195,14 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             .Callback<FrozenStorageTransaction, CancellationToken>((item, _) => _transactions.Add(item))
             .Returns(Task.CompletedTask);
         transactionRepo.Setup(r => r.Update(It.IsAny<FrozenStorageTransaction>()));
+        transactionRepo.Setup(r => r.AnyAsync(
+                It.IsAny<Expression<Func<FrozenStorageTransaction, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Expression<Func<FrozenStorageTransaction, bool>> predicate, CancellationToken _) =>
+                _transactions.Any(predicate.Compile()));
+        transactionRepo.Setup(r => r.FindAsync(
+                It.IsAny<Expression<Func<FrozenStorageTransaction, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Expression<Func<FrozenStorageTransaction, bool>> predicate, CancellationToken _) =>
+                _transactions.Where(predicate.Compile()).ToList());
 
         var adjustmentRepo = Repo(_adjustments, item => item.Id);
         adjustmentRepo.Setup(r => r.AddAsync(
@@ -431,6 +439,106 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         Assert.Single(_adjustments);
     }
 
+    [Theory]
+    [InlineData(FrozenStorageTransactionStatus.PendingApproval, FrozenLotStatus.Available)]
+    [InlineData(FrozenStorageTransactionStatus.Approved, FrozenLotStatus.Available)]
+    [InlineData(FrozenStorageTransactionStatus.Approved, FrozenLotStatus.Reserved)]
+    public async Task Active_outbound_blocks_new_and_existing_inbound_transactions(
+        FrozenStorageTransactionStatus outboundStatus, FrozenLotStatus lotStatus)
+    {
+        _lotA.Status = lotStatus;
+        _lotA.Quantity = 2;
+        _lotA.WeightKg = 0.4m;
+        _lotA.IsOpenForInbound = false;
+        var outbound = ApprovedTransaction(FrozenStorageTransactionType.Outbound, 2, 0.4m);
+        outbound.Status = outboundStatus;
+        _transactions.Add(outbound);
+        var voucher = new HarvestVoucher { FarmingAreaId = AreaA, Status = HarvestStatus.Completed };
+        _vouchers.Add(voucher);
+
+        // Phiếu nhập cũ có thể đã tồn tại trước khi lô được khóa để xuất.
+        var inbound = ApprovedTransaction(FrozenStorageTransactionType.Inbound, 1, 0.2m);
+        inbound.Status = FrozenStorageTransactionStatus.PendingApproval;
+        _transactions.Add(inbound);
+        var voucherInbound = ApprovedTransaction(FrozenStorageTransactionType.Inbound, 1, 0.2m);
+        voucherInbound.Status = FrozenStorageTransactionStatus.PendingApproval;
+        voucherInbound.HarvestVoucherId = voucher.Id;
+        var failures = new List<string>();
+        const string root = "/api/frozen-storage-transactions";
+        var create = JsonSerializer.Serialize(new
+        {
+            frozenLotId = LotA,
+            type = "Inbound",
+            requestedQuantity = 1,
+            requestedWeightKg = 0.2m
+        });
+        var confirm = JsonSerializer.Serialize(new { frozenLotId = LotA, harvestVoucherId = voucher.Id });
+        var reopen = JsonSerializer.Serialize(new
+        {
+            frozenDate = _lotA.FrozenDate,
+            expiryDate = _lotA.ExpiryDate,
+            quantity = _lotA.Quantity,
+            weightKg = _lotA.WeightKg,
+            status = _lotA.Status.ToString(),
+            isOpenForInbound = true
+        });
+
+        await Expect(failures, "Chặn lập phiếu nhập thường", 409, AppRoles.FarmStaff, StaffA,
+            HttpMethod.Post, root, create);
+        await Expect(failures, "Chặn lập phiếu nhập từ voucher", 409, AppRoles.FarmStaff, StaffA,
+            HttpMethod.Post, $"{root}/confirm-harvest-voucher", confirm);
+        await Expect(failures, "Chặn mở lại lô", 409, AppRoles.FarmManager, ManagerA,
+            HttpMethod.Put, $"/api/frozen-lots/{LotA}", reopen);
+        _transactions.Add(voucherInbound);
+
+        foreach (var pending in new[] { inbound, voucherInbound })
+        {
+            await Expect(failures, "Chặn duyệt phiếu nhập cũ", 409, AppRoles.FarmManager, ManagerA,
+                HttpMethod.Post, $"{root}/{pending.Id}/approve", "{}");
+            Assert.Equal(FrozenStorageTransactionStatus.PendingApproval, pending.Status);
+        }
+
+        inbound.Status = FrozenStorageTransactionStatus.Approved;
+        await Expect(failures, "Chặn thực hiện phiếu nhập cũ", 409, AppRoles.FarmStaff, StaffA,
+            HttpMethod.Post, $"{root}/{inbound.Id}/execute",
+            "{\"actualQuantity\":1,\"actualWeightKg\":0.2}");
+
+        Assert.Empty(failures);
+        Assert.Equal(0, _saves);
+        Assert.Equal(3, _transactions.Count);
+        Assert.Empty(_adjustments);
+        Assert.Equal(2, _lotA.Quantity);
+        Assert.Equal(0.4m, _lotA.WeightKg);
+        Assert.Equal(lotStatus, _lotA.Status);
+        Assert.False(_lotA.IsOpenForInbound);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rejecting_outbound_reopens_only_if_no_other_outbound_is_active(bool otherOutboundIsActive)
+    {
+        _lotA.Status = FrozenLotStatus.Available;
+        _lotA.IsOpenForInbound = false;
+        var rejected = ApprovedTransaction(FrozenStorageTransactionType.Outbound, 1, 0.2m);
+        rejected.Status = FrozenStorageTransactionStatus.PendingApproval;
+        _transactions.Add(rejected);
+        var other = ApprovedTransaction(FrozenStorageTransactionType.Outbound, 1, 0.2m);
+        other.Status = otherOutboundIsActive
+            ? FrozenStorageTransactionStatus.PendingApproval
+            : FrozenStorageTransactionStatus.Cancelled;
+        _transactions.Add(other);
+
+        using var response = await _api.SendAsync(
+            AppRoles.FarmManager, ManagerA, HttpMethod.Post,
+            $"/api/frozen-storage-transactions/{rejected.Id}/reject",
+            new StringContent("{\"reason\":\"Đổi lịch giao\"}", Encoding.UTF8, "application/json"));
+
+        Assert.Equal(200, (int)response.StatusCode);
+        Assert.Equal(FrozenStorageTransactionStatus.Rejected, rejected.Status);
+        Assert.Equal(!otherOutboundIsActive, _lotA.IsOpenForInbound);
+    }
+
     [Fact]
     public async Task Cancelled_outbound_returns_audit_without_overwriting_approval()
     {
@@ -457,6 +565,64 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         Assert.Equal(reason, transaction.CancellationReason);
         Assert.Equal(approvedAt, transaction.ApprovedAt);
         Assert.Empty(_adjustments);
+    }
+
+    [Theory]
+    [InlineData(FrozenStorageTransactionType.Inbound)]
+    [InlineData(FrozenStorageTransactionType.Outbound)]
+    public async Task Overdue_lot_rejects_create_approval_and_execution_before_worker(
+        FrozenStorageTransactionType type)
+    {
+        _lotA.Status = FrozenLotStatus.Available;
+        _lotA.ExpiryDate = DateTime.UtcNow.AddDays(-2);
+        const int quantity = 1;
+        const decimal weight = 0.2m;
+        _lotA.Quantity = quantity;
+        _lotA.WeightKg = weight;
+        var create = JsonSerializer.Serialize(new
+        {
+            frozenLotId = LotA, type = type.ToString(),
+            requestedQuantity = quantity, requestedWeightKg = weight
+        });
+        using var created = await _api.SendAsync(
+            AppRoles.FarmStaff, StaffA, HttpMethod.Post, "/api/frozen-storage-transactions",
+            new StringContent(create, Encoding.UTF8, "application/json"));
+        Assert.Equal(409, (int)created.StatusCode);
+        Assert.Empty(_transactions);
+
+        var transaction = ApprovedTransaction(type, quantity, weight);
+        _transactions.Add(transaction);
+        var path = $"/api/frozen-storage-transactions/{transaction.Id}";
+        transaction.Status = FrozenStorageTransactionStatus.PendingApproval;
+        using var approved = await _api.SendAsync(
+            AppRoles.FarmManager, ManagerA, HttpMethod.Post, $"{path}/approve");
+        Assert.Equal(409, (int)approved.StatusCode);
+
+        transaction.Status = FrozenStorageTransactionStatus.Approved;
+        if (type == FrozenStorageTransactionType.Outbound)
+            _lotA.Status = FrozenLotStatus.Reserved;
+
+        var execute = JsonSerializer.Serialize(new { actualQuantity = quantity, actualWeightKg = weight });
+        using var executed = await _api.SendAsync(
+            AppRoles.FarmStaff, StaffA, HttpMethod.Post, $"{path}/execute",
+            new StringContent(execute, Encoding.UTF8, "application/json"));
+        Assert.Equal(409, (int)executed.StatusCode);
+        Assert.Equal(quantity, _lotA.Quantity);
+        Assert.Equal(weight, _lotA.WeightKg);
+        Assert.Empty(_adjustments);
+
+        if (type == FrozenStorageTransactionType.Outbound)
+        {
+            var cancel = JsonSerializer.Serialize(new { reason = "Lô đã quá hạn", confirmedNotDispatched = true });
+            using var cancelled = await _api.SendAsync(
+                AppRoles.FarmManager, ManagerA, HttpMethod.Post, $"{path}/cancel",
+                new StringContent(cancel, Encoding.UTF8, "application/json"));
+            Assert.Equal(200, (int)cancelled.StatusCode);
+            Assert.Equal(FrozenLotStatus.Expired, _lotA.Status);
+            Assert.False(_lotA.IsOpenForInbound);
+            Assert.Equal(FrozenStorageTransactionStatus.Cancelled, transaction.Status);
+            Assert.Empty(_adjustments);
+        }
     }
 
     [Fact]

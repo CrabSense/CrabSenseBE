@@ -4778,6 +4778,12 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("UserId", "TypeCode");
 
+                    b.Property<Guid?>("TargetAreaId").HasColumnType("uuid");
+
+                    b.Property<Guid?>("TargetId").HasColumnType("uuid");
+
+                    b.Property<string>("TargetType").HasColumnType("text");
+
                     b.ToTable("Notifications", "be");
                 });
 

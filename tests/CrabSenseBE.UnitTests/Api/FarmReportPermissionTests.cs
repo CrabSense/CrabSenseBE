@@ -213,7 +213,19 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         uow.Setup(u => u.Sensors).Returns(ListRepo(Array.Empty<Sensor>()));
         uow.Setup(u => u.Devices).Returns(ListRepo(Array.Empty<Device>()));
         uow.Setup(u => u.Alerts).Returns(ListRepo(Array.Empty<Alert>()));
-        uow.Setup(u => u.FrozenLots).Returns(ListRepo(Array.Empty<FrozenLot>()));
+        uow.Setup(u => u.FrozenLots).Returns(ListRepo(new[]
+        {
+            new FrozenLot
+            {
+                FarmingAreaId = AreaA, Status = FrozenLotStatus.Reserved,
+                Quantity = 3, WeightKg = 1.5m, ExpiryDate = DateTime.UtcNow.AddDays(5)
+            },
+            new FrozenLot
+            {
+                FarmingAreaId = AreaA, Status = FrozenLotStatus.Available,
+                Quantity = 2, WeightKg = 1m, ExpiryDate = DateTime.UtcNow.AddDays(-2)
+            }
+        }));
         var settingRepo = new Mock<IRepository<FarmSettings>>();
         settingRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => settings.ToList());
         settingRepo.Setup(r => r.FirstOrDefaultAsync(
@@ -405,6 +417,27 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
             failures.Add($"Dashboard phải chỉ đếm hộp khu A. {overviewBody}");
 
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    [Fact]
+    public async Task Dashboard_and_inventory_exclude_overdue_lots_before_worker()
+    {
+        using var overview = await Send(AppRoles.FarmAdministrator, AdminA,
+            HttpMethod.Get, $"/api/dashboard/overview?farmingAreaId={AreaA}", null);
+        using var inventory = await Send(AppRoles.FarmAdministrator, AdminA,
+            HttpMethod.Get, $"/api/reports/inventory?farmingAreaId={AreaA}", null);
+
+        Assert.Equal(200, (int)overview.StatusCode);
+        Assert.Equal(200, (int)inventory.StatusCode);
+        using var overviewJson = System.Text.Json.JsonDocument.Parse(
+            await overview.Content.ReadAsStringAsync());
+        using var inventoryJson = System.Text.Json.JsonDocument.Parse(
+            await inventory.Content.ReadAsStringAsync());
+        var kpi = overviewJson.RootElement.GetProperty("data").GetProperty("kpiSummary");
+        var report = inventoryJson.RootElement.GetProperty("data");
+        Assert.Equal(1.5m, kpi.GetProperty("frozenInventoryWeightKg").GetDecimal());
+        Assert.Equal(1.5m, report.GetProperty("totalInventoryWeightKg").GetDecimal());
+        Assert.Equal(1, report.GetProperty("expiredLots").GetInt32());
     }
 
     [Fact]

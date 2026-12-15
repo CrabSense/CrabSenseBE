@@ -88,7 +88,7 @@ public class InventoryReportService : IInventoryReportService
 
         // Ngày này được dùng để xác định lô đã hết hạn hay chưa.
         var referenceDate = filter.AsOfDate?.Date
-            ?? DateTime.UtcNow.Date;
+            ?? FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
 
         // A historical report is reconstructed from the immutable, verified opening
         // balance and ledger movements up to the requested cut-off. Current FrozenLot
@@ -210,13 +210,11 @@ public class InventoryReportService : IInventoryReportService
 
         // Tồn kho thực tế gồm lô Available hoặc Reserved và chưa hết hạn.
         var inventoryLots = scopedLots
-            .Where(lot =>
-                (filter.AsOfDate.HasValue
-                    ? pointInTime.TryGetValue(lot.Id, out var stock)
-                        && stock.IsComplete && stock.Quantity > 0
-                    : lot.Status == FrozenLotStatus.Available
-                        || lot.Status == FrozenLotStatus.Reserved)
-                && lot.ExpiryDate.Date >= referenceDate)
+            .Where(lot => filter.AsOfDate.HasValue
+                ? pointInTime.TryGetValue(lot.Id, out var stock)
+                    && stock.IsComplete && stock.Quantity > 0
+                    && lot.ExpiryDate.Date >= referenceDate
+                : FrozenLotExpiry.CountsAsCurrentStock(lot, referenceDate))
             .ToList();
 
         // Nhóm item khớp theo lô cấp đông để có thể xác định:
@@ -266,18 +264,21 @@ public class InventoryReportService : IInventoryReportService
             }
         }
 
-        // Khi có lọc lô nhập, chỉ giữ lô cấp đông đang tồn kho
-        // có chứa ít nhất một item phù hợp.
+        // Tồn hiện tại chỉ tính barcode đang trong kho. Báo cáo lịch sử tiếp tục dùng sổ kho.
+        var availableItemsByLotId = matchingItems
+            .Where(item => item.StockState == "Available")
+            .GroupBy(item => item.FrozenLotId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+
         var filteredInventoryLots = inventoryLots
-            .Where(lot => itemsByLotId.ContainsKey(lot.Id)
-                && (!filter.AsOfDate.HasValue
-                    || filteredPointInTime.ContainsKey(lot.Id)))
+            .Where(lot => filter.AsOfDate.HasValue
+                ? filteredPointInTime.ContainsKey(lot.Id)
+                : availableItemsByLotId.ContainsKey(lot.Id))
             .ToList();
 
-        // Các item thuộc những lô cấp đông đang tồn kho và khớp filter.
-        var matchingInventoryItems = filteredInventoryLots
-            .SelectMany(lot => itemsByLotId[lot.Id])
-            .ToList();
+        var matchingInventoryItems = filter.AsOfDate.HasValue
+            ? filteredInventoryLots.SelectMany(lot => itemsByLotId[lot.Id]).ToList()
+            : filteredInventoryLots.SelectMany(lot => availableItemsByLotId[lot.Id]).ToList();
 
         // Danh sách lô liên quan đến CrabLotId.
         // Không lọc CrabLotId thì dùng toàn bộ lô trong scopedLots.
@@ -302,9 +303,9 @@ public class InventoryReportService : IInventoryReportService
         // Đếm lô đã được đánh dấu hết hạn hoặc có ngày hết hạn
         // trước ngày tham chiếu.
         var expiredLots = matchingScopedLots.Count(lot =>
-            lot.ExpiryDate.Date < referenceDate
-            || (!filter.AsOfDate.HasValue
-                && lot.Status == FrozenLotStatus.Expired));
+            filter.AsOfDate.HasValue
+                ? lot.ExpiryDate.Date < referenceDate
+                : FrozenLotExpiry.EffectiveStatus(lot, referenceDate) == FrozenLotStatus.Expired);
 
         // Đếm lô có trạng thái Available.
         int? availableLots = filter.AsOfDate.HasValue
@@ -466,19 +467,20 @@ public class InventoryReportService : IInventoryReportService
         }
         else if (filter.CrabLotId.HasValue)
         {
-            // Chỉ giữ lô cấp đông liên quan đến lô cua nguồn
-            // và đang Available hoặc Reserved.
+            // Giữ cảnh báo cho lô quá hạn còn hàng, kể cả sau khi worker đã cập nhật trạng thái.
             var expiryLotIds = matchingScopedLots
-                .Where(lot =>
-                    lot.Status == FrozenLotStatus.Available ||
-                    lot.Status == FrozenLotStatus.Reserved)
+                .Where(lot => lot.Quantity > 0
+                    && lot.Status is FrozenLotStatus.Available
+                        or FrozenLotStatus.Reserved
+                        or FrozenLotStatus.Expired)
                 .Select(lot => lot.Id)
                 .ToHashSet();
 
             // Nhóm theo lô cấp đông và grade để một lô có nhiều
             // grade có thể hiển thị thành các dòng cảnh báo riêng.
             expiryAlerts = matchingItems
-                .Where(item => expiryLotIds.Contains(item.FrozenLotId))
+                .Where(item => item.StockState == "Available"
+                    && expiryLotIds.Contains(item.FrozenLotId))
                 .GroupBy(item => new
                 {
                     item.FrozenLotId,

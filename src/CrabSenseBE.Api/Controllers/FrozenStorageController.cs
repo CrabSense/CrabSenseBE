@@ -154,6 +154,10 @@ public class FrozenStorageController : ControllerBase
     public async Task<IActionResult> GetTransactions(CancellationToken ct)
         => Ok(await _service.GetTransactionsAsync(ct));
 
+    [HttpGet("~/api/frozen-storage-transactions/{id:guid}")]
+    public async Task<IActionResult> GetTransactionDetail(Guid id, CancellationToken ct)
+        => Ok(await _service.GetTransactionDetailAsync(id, ct));
+
     /// <summary>FS lập phiếu nhập hoặc xuất kho; chưa cập nhật số tồn.</summary>
     [HttpPost("~/api/frozen-storage-transactions")]
     [Authorize(Roles = AppRoles.FarmStaff)]
@@ -262,7 +266,7 @@ public class FrozenStorageController : ControllerBase
         CancellationToken ct)
         => Ok(await _service.GetPublicCrabTraceabilityByBarcodeAsync(
             barcodeValue, ct));
-    /// <summary>FM hủy phiếu xuất kho đã duyệt nhưng chưa thực hiện, đồng thời mở lại lô cấp đông.</summary>
+    /// <summary>FM hủy phiếu xuất đã duyệt nhưng chưa thực hiện và giải phóng giữ chỗ của lô.</summary>
     [HttpPost("~/api/frozen-storage-transactions/{id:guid}/cancel")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> CancelOutboundTransaction(

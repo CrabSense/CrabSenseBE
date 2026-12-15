@@ -624,6 +624,16 @@ public class NotificationService : INotificationService
             || channelCodes.Contains("in_app", StringComparer.OrdinalIgnoreCase);
         var external = scoped ? Array.Empty<NotificationChannel>() : channels.Where(c => c.ChannelCode is "telegram" or "zalo_oa" or "email").ToArray();
 
+        // Đọc đích từ dữ liệu nghiệp vụ do service gọi cung cấp.
+        string? targetType = null;
+        Guid? targetId = null;
+        if (tokens is not null && tokens.TryGetValue("targetType", out var kind)
+            && tokens.TryGetValue("targetId", out var rawId) && Guid.TryParse(rawId, out var id))
+        {
+            targetType = kind;
+            targetId = id;
+        }
+
         Notification? anchor = null;
         foreach (var user in recipients)
         {
@@ -653,6 +663,9 @@ public class NotificationService : INotificationService
                         UserId = user.Id,
                         AlertId = alertId,
                         TypeCode = code,
+                        TargetType = targetType,
+                        TargetId = targetId,
+                        TargetAreaId = targetId.HasValue ? areaId : null,
                         Title = title,
                         Body = body,
                         Channel = createInApp ? "in_app" : "delivery",
@@ -675,7 +688,7 @@ public class NotificationService : INotificationService
 
             if (pushChannel is not null && isNewNotification)
             {
-                var (ok, detail) = await DispatchChannelAsync(pushChannel, title, body, user.Id, ct);
+                var (ok, detail) = await DispatchChannelAsync(pushChannel, title, body, user.Id, ct, own);
                 if (own is not null)
                     await _uow.NotificationDeliveries.AddAsync(new NotificationDelivery
                     {
@@ -854,7 +867,7 @@ public class NotificationService : INotificationService
     }
 
     private async Task<(bool Ok, string Detail)> DispatchChannelAsync(
-        NotificationChannel ch, string title, string body, Guid? userId, CancellationToken ct)
+        NotificationChannel ch, string title, string body, Guid? userId, CancellationToken ct, Notification? notification = null)
     {
         try
         {
@@ -863,7 +876,7 @@ public class NotificationService : INotificationService
                 "telegram" => await SendTelegramAsync(ch.ConfigJson, title, body, ct),
                 "zalo_oa" => await SendZaloAsync(ch.ConfigJson, title, body, ct),
                 "push" when userId is null => (false, "userId required for push"),
-                "push" => await SendPushAsync(userId!.Value, title, body, ct),
+                "push" => await SendPushAsync(userId!.Value, title, body, ct, notification),
                 "email" => (false, "email provider not configured"),
                 "in_app" => (true, "in-app"),
                 _ => (false, "unsupported notification channel")
@@ -929,7 +942,7 @@ public class NotificationService : INotificationService
     }
 
     private async Task<(bool Ok, string Detail)> SendPushAsync(
-        Guid userId, string title, string body, CancellationToken ct)
+        Guid userId, string title, string body, CancellationToken ct, Notification? notification)
     {
         var tokens = (await _uow.UserPushTokens.FindAsync(
             t => t.UserId == userId && t.IsActive, ct)).ToList();
@@ -960,7 +973,13 @@ public class NotificationService : INotificationService
                 {
                     token = token.Token,
                     notification = new { title, body },
-                    data = new { title, body, userId = userId.ToString() }
+                    data = new
+                    {
+                        title, body, userId = userId.ToString(),
+                        targetType = notification?.TargetType ?? "",
+                        targetId = notification?.TargetId?.ToString() ?? "",
+                        targetAreaId = notification?.TargetAreaId?.ToString() ?? ""
+                    }
                 }
             };
             using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
@@ -1123,7 +1142,7 @@ public class NotificationService : INotificationService
             notification.IsRead,
             notification.CreatedAt,
             notification.TypeCode,
-            evidenceImageUrl);
+            evidenceImageUrl, notification.TargetType, notification.TargetId, notification.TargetAreaId);
 
     private static NotificationChannelDto MapChannel(NotificationChannel c) =>
         new(c.Id, c.ChannelCode, c.DisplayName, c.IsEnabled, c.ConfigJson);

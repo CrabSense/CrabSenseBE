@@ -136,6 +136,70 @@ public class InventoryReportCrabLotFilterTests
     }
 
     [Fact]
+    public async Task CurrentReport_WithSourceLotFilter_CountsOnlyAvailableBarcodes()
+    {
+        var selectedLotId = Guid.NewGuid();
+        var today = DateTime.UtcNow.Date;
+        var mixed = new FrozenLot
+        {
+            LotCode = "FZ-MIXED", FrozenDate = today.AddDays(-7),
+            ExpiryDate = today.AddDays(10), Status = FrozenLotStatus.Available,
+            Quantity = 1, WeightKg = 1.7m
+        };
+        var reserved = new FrozenLot
+        {
+            LotCode = "FZ-RESERVED", FrozenDate = today.AddDays(-5),
+            ExpiryDate = today.AddDays(10), Status = FrozenLotStatus.Reserved,
+            Quantity = 1, WeightKg = 2.2m
+        };
+        var expired = new FrozenLot
+        {
+            LotCode = "FZ-EXPIRED", FrozenDate = today.AddDays(-20),
+            ExpiryDate = today.AddDays(-2), Status = FrozenLotStatus.Expired,
+            Quantity = 1, WeightKg = 0.9m
+        };
+        var sourceCrabs = Enumerable.Range(0, 6)
+            .Select(_ => new Crab { CrabLotId = selectedLotId })
+            .ToArray();
+
+        // Lô Reserved có tồn thật từ nguồn khác; barcode của nguồn đang lọc đã xuất.
+        var items = new[]
+        {
+            Item(mixed, sourceCrabs[0].Id, "Available", 1700m, "M"),
+            Item(mixed, sourceCrabs[1].Id, "PendingInbound", 2100m, "S"),
+            Item(mixed, sourceCrabs[2].Id, "Dispatched", 1800m, "S"),
+            Item(mixed, sourceCrabs[3].Id, "Unverified", 1500m, "S"),
+            Item(reserved, sourceCrabs[4].Id, "Dispatched", 1900m, "S"),
+            Item(reserved, Guid.NewGuid(), "Available", 2200m, "L"),
+            Item(expired, sourceCrabs[5].Id, "Available", 900m, "L")
+        };
+        var uow = CreateUnitOfWork([mixed, reserved, expired], sourceCrabs, items, crabLotExists: true);
+        var result = await new InventoryReportService(uow.Object)
+            .GetInventoryReportAsync(new InventoryReportFilterDto(null, 30, CrabLotId: selectedLotId));
+
+        result.TotalInventoryLots.Should().Be(1);
+        result.TotalInventoryQuantity.Should().Be(1);
+        result.TotalInventoryWeightKg.Should().Be(1.7m);
+        result.AvailableLots.Should().Be(1);
+        result.ReservedLots.Should().Be(0);
+        result.ExpiredLots.Should().Be(1);
+        result.ByGrade.Should().ContainSingle().Which.WeightKg.Should().Be(1.7m);
+        result.Trend.Should().ContainSingle().Which.Quantity.Should().Be(1);
+        result.ExpiryAlerts.Should().HaveCount(2);
+        result.ExpiryAlerts.Sum(alert => alert.Quantity).Should().Be(2);
+        result.ExpiryAlerts.Sum(alert => alert.WeightKg).Should().Be(2.6m);
+        result.ExpiryAlerts.Should().Contain(alert => alert.LotCode == expired.LotCode);
+
+        static FrozenCrabItem Item(FrozenLot lot, Guid crabId, string status, decimal weight, string grade) =>
+            new()
+            {
+                FrozenLotId = lot.Id, CrabId = crabId, LotCode = lot.LotCode,
+                FrozenDate = lot.FrozenDate, ExpiryDate = lot.ExpiryDate,
+                StockState = status, WeightGram = weight, Grade = grade
+            };
+    }
+
+    [Fact]
     public async Task Report_WithoutCrabLotFilter_PreservesFrozenLotTotals()
     {
         var frozenLot = new FrozenLot
@@ -175,8 +239,11 @@ public class InventoryReportCrabLotFilterTests
         result.Trend.Single().WeightKg.Should().Be(6m);
     }
 
-    [Fact]
-    public async Task HistoricalReport_UsesVerifiedOpeningAndOnlyMovementsBeforeCutoff()
+    [Theory]
+    [InlineData(FrozenLotStatus.Available)]
+    [InlineData(FrozenLotStatus.Expired)]
+    public async Task HistoricalReport_UsesVerifiedOpeningAndOnlyMovementsBeforeCutoff(
+        FrozenLotStatus currentStatus)
     {
         var asOf = new DateTime(2026, 10, 15);
         var lot = new FrozenLot
@@ -188,7 +255,7 @@ public class InventoryReportCrabLotFilterTests
             Quantity = 7,
             WeightKg = 7m,
             Grade = "L",
-            Status = FrozenLotStatus.Available
+            Status = currentStatus
         };
         var uow = CreateUnitOfWork(new[] { lot });
         var openingRepo = new Mock<IRepository<FrozenInventoryOpeningBalance>>();

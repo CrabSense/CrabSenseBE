@@ -158,6 +158,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
     areaId: assignment.FarmingAreaId,
     tokens: new Dictionary<string, string?>
     {
+        ["targetType"] = "harvest_assignment",
+        ["targetId"] = assignment.Id.ToString(),
         ["assignmentCode"] = assignment.AssignmentCode,
         ["crabCount"] = assignment.Lines.Count.ToString()
     },
@@ -833,15 +835,18 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
 
         if (harvestedLines.Count > 0)
         {
-            // Chỉ yêu cầu lot khi Assignment có cua được thu hoạch.
+            // Lô quá hạn phải ngừng nhận cua ngay cả khi worker chưa đổi trạng thái.
+            var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
             var openLots = (await _uow.FrozenLots.FindAsync(
                 x => x.FarmingAreaId == assignment.FarmingAreaId
-                     && x.IsOpenForInbound,
+                     && x.IsOpenForInbound
+                     && x.Status == FrozenLotStatus.Available
+                     && x.ExpiryDate >= businessDate,
                 ct)).ToList();
 
             if (openLots.Count == 0)
                 throw AppException.Conflict(
-                    "Khu chưa có Frozen Lot đang mở. Vui lòng liên hệ Manager tạo lot.");
+                    "Khu chưa có lô cấp đông còn hạn đang mở. Vui lòng liên hệ Manager tạo lô.");
 
             if (openLots.Count != 1)
                 throw AppException.Conflict(
@@ -1049,6 +1054,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
     $"Staff đã hoàn tất Assignment {assignment.AssignmentCode}: " +
     $"{harvestedLines.Count} cua thu hoạch, {deferredLines.Count} cua tiếp tục nuôi, {diedLines.Count} cua tử vong.",
     areaId: assignment.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
     ct: ct);
 
         return ApiResponse<HarvestAssignmentResultDto>.Ok(
@@ -1140,6 +1146,7 @@ createdCrabItems
     NotificationTypeCodes.AssignmentChanged,
     $"Assignment {assignment.AssignmentCode} đã bị hủy. Lý do: {reason}",
     areaId: assignment.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
     ct: ct,
     recipientUserIds: [assignment.AssignedToUserId]);
         return OperationResult(assignment, "Đã hủy nhiệm vụ, không thay đổi cua hoặc hộp.");
@@ -1185,6 +1192,7 @@ createdCrabItems
     NotificationTypeCodes.AssignmentChanged,
     $"Assignment {assignment.AssignmentCode} đã được giao lại cho nhân viên khác.",
     areaId: assignment.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
     ct: ct,
     recipientUserIds: [previous]);
 
@@ -1192,6 +1200,7 @@ createdCrabItems
             NotificationTypeCodes.AssignmentAssigned,
             $"Bạn được giao Assignment {assignment.AssignmentCode}.",
             areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
             ct: ct,
             recipientUserIds: [staff.Id]);
         return OperationResult(assignment, "Đã giao lại nhiệm vụ.");

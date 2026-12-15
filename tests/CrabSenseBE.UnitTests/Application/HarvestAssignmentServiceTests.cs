@@ -381,7 +381,11 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Equal("PendingInbound", Assert.Single(fixture.FrozenCrabItems).StockState);
         fixture.Notifications.Verify(n => n.NotifyAsync(
                 NotificationTypeCodes.AssignmentCompleted, It.IsAny<string>(), null,
-                assignment.FarmingAreaId, null, null, It.IsAny<CancellationToken>(), null),
+                assignment.FarmingAreaId, null,
+                It.Is<IReadOnlyDictionary<string, string?>?>(tokens =>
+                    tokens != null && tokens["targetType"] == "harvest_assignment"
+                        && tokens["targetId"] == assignment.Id.ToString()),
+                It.IsAny<CancellationToken>(), null),
             Times.Once);
     }
 
@@ -918,8 +922,10 @@ public sealed class HarvestAssignmentServiceTests
         Assert.NotNull(result.Data!.VoucherId);
     }
 
-    [Fact]
-    public async Task CompleteAssignment_RejectsHarvestWhenNoFrozenLotIsOpen()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompleteAssignment_RequiresOpenFrozenLotThatHasNotExpired(bool expired)
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         var line = fixture.Lines[0];
@@ -929,7 +935,10 @@ public sealed class HarvestAssignmentServiceTests
         line.HarvestCarapaceLengthMm = 72;
         line.HarvestCarapaceWidthMm = 85;
         line.PendingHarvestedAt = DateTime.UtcNow;
-        fixture.FrozenLots.Clear();
+        if (expired)
+            fixture.FrozenLots.Single().ExpiryDate = DateTime.UtcNow.AddDays(-2);
+        else
+            fixture.FrozenLots.Clear();
 
         await Assert.ThrowsAsync<AppException>(() =>
             fixture.Service.CompleteAssignmentAsync(
