@@ -212,7 +212,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         foreach (var report in reports.Take(64))
         {
             if (report is null || report.DeviceCode is not { Length: > 0 and <= 48 } code ||
-                !System.Text.RegularExpressions.Regex.IsMatch(code, @"A(?:RailCam-[0-9a-f]{4}(?:-[0-9]+)?|CTRL-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})z",
+                !System.Text.RegularExpressions.Regex.IsMatch(code, @"\A(?:RailCam-[0-9a-f]{4}(?:-[0-9]+)?|CTRL-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\z",
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 continue;
 
