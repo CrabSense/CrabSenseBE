@@ -5,6 +5,13 @@ public record RenameKioskRequest(string Name);
 public record ChangeControllerKioskRequest(Guid? KioskId, Guid? ExpectedKioskId);
 public sealed record RailBindingScope(Guid DeviceId, Guid KioskId, string ProfileCode);
 
+public sealed class RailBoardInUseException(Guid ownerId, bool canReuse, string message)
+    : CrabSenseBE.Application.Common.AppException(message, 409)
+{
+    public Guid OwnerId { get; } = ownerId;
+    public bool CanReuse { get; } = canReuse;
+}
+
 public record KioskCreatedDto(
     Guid Id,
     string Code,
@@ -49,7 +56,8 @@ public record RegisterControllerRequest(
     string? Mac,
     string? Firmware,
     string? Hardware,
-    string? IpAddress);
+    string? IpAddress,
+    bool ResolveRailProfile = false);
 
 public record RegisterControllerDto(
     Guid DeviceId,

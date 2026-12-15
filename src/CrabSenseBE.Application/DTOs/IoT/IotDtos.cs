@@ -112,7 +112,7 @@ public record DeviceDetailDto(
     string? Note = null);
 
 public record CreateDeviceRequest(
-    string DeviceCode,
+    string? DeviceCode = null,
     string? DeviceType = "esp32",
     string? FirmwareVersion = null,
     string? ApiKey = null,
@@ -128,7 +128,8 @@ public record CreateDeviceRequest(
     string? Note = null,
     string? Notes = null,
     bool PrepareOnly = false,
-    Guid? KioskId = null);
+    Guid? KioskId = null,
+    Guid? PreparationId = null);
 
 /// <remarks>
 /// FarmingRowId = Guid.Empty → gỡ khỏi dãy.

@@ -64,19 +64,26 @@ public sealed class ControllerInventoryIntegrationTests
         var service = new CrabSenseBE.Application.Services.IotService(new UnitOfWork(db), Mock.Of<IStorageService>(),
             Mock.Of<IAlertService>(), Mock.Of<IRasFlowService>(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<CrabSenseBE.Application.Services.IotService>.Instance);
-        var request = new CrabSenseBE.Application.DTOs.IoT.CreateDeviceRequest("RailCam-8546",
-            FarmingAreaId: area.Id, PrepareOnly: true, KioskId: kiosk.Id);
+        var request = new CrabSenseBE.Application.DTOs.IoT.CreateDeviceRequest(DeviceType: "esp32-rail",
+            FarmingAreaId: area.Id, PrepareOnly: true, KioskId: kiosk.Id, PreparationId: Guid.NewGuid());
 
         await Assert.ThrowsAsync<AppException>(() => service.CreateDeviceAsync(request with { KioskId = otherKiosk.Id }));
         await Assert.ThrowsAsync<AppException>(() => service.CreateDeviceAsync(request with { KioskId = revokedKiosk.Id }));
         await Assert.ThrowsAsync<AppException>(() => service.CreateDeviceAsync(request with { PrepareOnly = false }));
-        Assert.True((await service.CreateDeviceAsync(request)).Success);
+        var created = await service.CreateDeviceAsync(request);
+        Assert.True(created.Success);
+        Assert.StartsWith("CTRL-", created.Data!.DeviceCode);
+        Assert.NotEqual($"CTRL-{request.PreparationId:D}".ToUpperInvariant(), created.Data.DeviceCode);
+        Assert.Equal(created.Data.DeviceCode, (await service.CreateDeviceAsync(request)).Data!.DeviceCode);
 
         var device = await db.Devices.SingleAsync();
         Assert.Equal(kiosk.Id, device.KioskId);
         Assert.Equal("Unprovisioned", device.EdgeState);
         Assert.Null(device.CredentialHash);
         Assert.Null(device.MacAddress);
+        var another = await service.CreateDeviceAsync(request with { PreparationId = Guid.NewGuid() });
+        Assert.NotEqual(created.Data.DeviceCode, another.Data!.DeviceCode);
+        Assert.Equal(2, await db.Devices.CountAsync());
     }
 
     [Fact]

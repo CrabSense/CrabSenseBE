@@ -1228,15 +1228,34 @@ public class IotService : IIotService
     public async Task<ApiResponse<DeviceDto>> CreateDeviceAsync(
         CreateDeviceRequest req, CancellationToken ct = default, Guid? actorId = null, string? ip = null)
     {
-        if (string.IsNullOrWhiteSpace(req.DeviceCode))
+        if (!req.PrepareOnly && string.IsNullOrWhiteSpace(req.DeviceCode))
             throw AppException.BadRequest("DeviceCode is required (ESP32 id / MAC).");
+        if (req.PreparationId is not null && (!req.PrepareOnly || req.PreparationId == Guid.Empty || !string.IsNullOrWhiteSpace(req.DeviceCode)))
+            throw AppException.BadRequest("Mã yêu cầu chỉ dùng khi backend cấp mã hồ sơ Controller.");
         if (req.PrepareOnly && (CameraConfiguration.IsCamera(req.DeviceType, req.StreamUrl, req.SnapshotUrl) || !string.IsNullOrWhiteSpace(req.ApiKey)))
             throw AppException.BadRequest("Controller preparation cannot grant credentials or create a Camera.");
-        var code = req.DeviceCode.Trim();
+        var code = string.IsNullOrWhiteSpace(req.DeviceCode) ? $"CTRL-{Guid.NewGuid():D}".ToUpperInvariant() : req.DeviceCode.Trim();
         if (req.PrepareOnly && (code.Length > 100 || code is "." or ".." || !System.Text.RegularExpressions.Regex.IsMatch(code, @"\A[A-Za-z0-9_.:-]+\z")))
             throw AppException.BadRequest("Mã Controller phải có tối đa 100 ký tự chữ, số, dấu gạch, chấm hoặc hai chấm.");
         if (req.PrepareOnly && (!req.FarmingAreaId.HasValue || req.FarmingAreaId == Guid.Empty))
             throw AppException.BadRequest("Chọn khu nuôi cho hồ sơ Controller.");
+        var deviceName = Clean(req.Name);
+        var deviceType = string.IsNullOrWhiteSpace(req.DeviceType) ? "esp32" : req.DeviceType.Trim().ToLowerInvariant();
+        var location = Limit(Clean(req.InstallationLocation), 200);
+        if (req.PreparationId is Guid preparationId)
+        {
+            var existing = await _uow.Devices.GetByIdAsync(preparationId, ct);
+            if (existing is not null)
+            {
+                if (!existing.DeviceCode.StartsWith("CTRL-", StringComparison.Ordinal)
+                    || !Guid.TryParseExact(existing.DeviceCode[5..], "D", out _)
+                    || existing.FarmingAreaId != req.FarmingAreaId || existing.KioskId != req.KioskId
+                    || existing.DeviceType != deviceType || existing.Name != deviceName || existing.InstallationLocation != location)
+                    throw AppException.Conflict("Yêu cầu đã dùng cho hồ sơ khác. Mở lại hộp thoại để tạo hồ sơ mới.");
+                var existingArea = await _uow.FarmingAreas.GetByIdAsync(req.FarmingAreaId!.Value, ct);
+                return ApiResponse<DeviceDto>.Ok(MapDevice(existing, 0, 0, existingArea, await RowOfAsync(existing, ct)));
+            }
+        }
         if (req.KioskId is Guid kioskId)
         {
             if (!req.PrepareOnly)
@@ -1285,9 +1304,10 @@ public class IotService : IIotService
         }
         var device = new Device
         {
+            Id = req.PreparationId ?? Guid.NewGuid(),
             DeviceCode = code,
-            Name = string.IsNullOrWhiteSpace(req.Name) ? null : req.Name.Trim(),
-            DeviceType = string.IsNullOrWhiteSpace(req.DeviceType) ? "esp32" : req.DeviceType.Trim().ToLowerInvariant(),
+            Name = deviceName,
+            DeviceType = deviceType,
             MacAddress = string.IsNullOrWhiteSpace(req.MacAddress) ? null : req.MacAddress.Trim(),
             IpAddress = deviceIp,
             FarmingAreaId = req.FarmingAreaId is Guid a && a != Guid.Empty ? a : null,
@@ -1296,7 +1316,7 @@ public class IotService : IIotService
             StreamUrl = Clean(req.StreamUrl),
             SnapshotUrl = Clean(req.SnapshotUrl),
             Resolution = Clean(req.Resolution),
-            InstallationLocation = Limit(Clean(req.InstallationLocation), 200),
+            InstallationLocation = location,
             Notes = Limit(Clean(req.Note ?? req.Notes), 500),
             EdgeState = req.PrepareOnly ? "Unprovisioned" : "Approved",
             KioskId = req.KioskId,
