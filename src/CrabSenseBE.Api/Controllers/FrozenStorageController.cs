@@ -154,6 +154,10 @@ public class FrozenStorageController : ControllerBase
     public async Task<IActionResult> GetTransactions(CancellationToken ct)
         => Ok(await _service.GetTransactionsAsync(ct));
 
+    [HttpGet("~/api/frozen-storage-transactions/{id:guid}")]
+    public async Task<IActionResult> GetTransactionDetail(Guid id, CancellationToken ct)
+        => Ok(await _service.GetTransactionDetailAsync(id, ct));
+
     /// <summary>FS lập phiếu nhập hoặc xuất kho; chưa cập nhật số tồn.</summary>
     [HttpPost("~/api/frozen-storage-transactions")]
     [Authorize(Roles = AppRoles.FarmStaff)]

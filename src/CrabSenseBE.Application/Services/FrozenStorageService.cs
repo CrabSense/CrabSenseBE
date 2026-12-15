@@ -453,6 +453,14 @@ public class FrozenStorageService : IFrozenStorageService
             $"Lấy danh sách lô cấp đông sắp hết hạn trong {days} ngày thành công.");
     }
 
+    public async Task<ApiResponse<FrozenStorageTransactionDto>> GetTransactionDetailAsync(
+        Guid id, CancellationToken ct = default)
+    {
+        // Dùng cùng kiểm tra quyền theo khu như khi xử lý giao dịch.
+        var transaction = await GetTransactionAsync(id, ct);
+        return ApiResponse<FrozenStorageTransactionDto>.Ok(MapTransaction(transaction));
+    }
+
     public async Task<ApiResponse<IEnumerable<FrozenStorageTransactionDto>>> GetTransactionsAsync(
         CancellationToken ct = default)
     {
@@ -547,6 +555,7 @@ public class FrozenStorageService : IFrozenStorageService
                 NotificationTypeCodes.OutboundPendingApproval,
                 $"Phiếu xuất kho {transaction.TransactionCode} của Frozen Lot {lot.LotCode} đang chờ phê duyệt.",
                 areaId: transaction.FarmingAreaId,
+                tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
                 ct: ct);
         }
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
@@ -630,6 +639,7 @@ public class FrozenStorageService : IFrozenStorageService
         NotificationTypeCodes.OutboundRejected,
         $"Phiếu {transaction.TransactionCode} đã bị từ chối. Lý do: {reason}",
         areaId: transaction.FarmingAreaId,
+        tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
         ct: ct,
         recipientUserIds: [transaction.CreatedByUserId]);
         }
@@ -831,6 +841,7 @@ public class FrozenStorageService : IFrozenStorageService
                 NotificationTypeCodes.OutboundCompletedManager,
                 $"Phiếu xuất kho {transaction.TransactionCode} đã hoàn tất. Frozen Lot {lot.LotCode} còn tồn {lot.WeightKg:0.###} kg.",
                 areaId: transaction.FarmingAreaId,
+                tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
                 ct: ct);
 
             if (transaction.PerformedByUserId is Guid performerId)
@@ -839,6 +850,7 @@ public class FrozenStorageService : IFrozenStorageService
                     NotificationTypeCodes.OutboundCompletedStaff,
                     $"Phiếu xuất kho {transaction.TransactionCode} đã hoàn tất thành công.",
                     areaId: transaction.FarmingAreaId,
+                    tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
                     ct: ct,
                     recipientUserIds: [performerId]);
             }
@@ -1576,6 +1588,7 @@ ConfirmHarvestVoucherInboundAsync(
     NotificationTypeCodes.HarvestInboundPending,
     $"Harvest Voucher {voucher.VoucherCode} đã được gửi yêu cầu nhập kho, vui lòng kiểm tra và phê duyệt.",
     areaId: lot.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_inbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct);
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction),
@@ -2039,6 +2052,7 @@ ConfirmHarvestVoucherInboundAsync(
     NotificationTypeCodes.OutboundApproved,
     $"Phiếu xuất kho {transaction.TransactionCode} đã được phê duyệt. Bạn có thể tiến hành xuất Frozen Lot {lot.LotCode}.",
     areaId: transaction.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct,
     recipientUserIds: [transaction.CreatedByUserId]);
 
@@ -2164,6 +2178,7 @@ ConfirmHarvestVoucherInboundAsync(
     NotificationTypeCodes.HarvestInboundApproved,
     $"Phiếu nhập kho {transaction.TransactionCode} đã được phê duyệt; cua đã được cập nhật vào Frozen Lot {lot.LotCode}.",
     areaId: transaction.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_inbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct,
     recipientUserIds: [transaction.CreatedByUserId]);
         return ApiResponse<FrozenStorageTransactionDto>.Ok(

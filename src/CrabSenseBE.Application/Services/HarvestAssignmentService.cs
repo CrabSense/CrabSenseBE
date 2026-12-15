@@ -158,6 +158,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
     areaId: assignment.FarmingAreaId,
     tokens: new Dictionary<string, string?>
     {
+        ["targetType"] = "harvest_assignment",
+        ["targetId"] = assignment.Id.ToString(),
         ["assignmentCode"] = assignment.AssignmentCode,
         ["crabCount"] = assignment.Lines.Count.ToString()
     },
@@ -1052,6 +1054,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
     $"Staff đã hoàn tất Assignment {assignment.AssignmentCode}: " +
     $"{harvestedLines.Count} cua thu hoạch, {deferredLines.Count} cua tiếp tục nuôi, {diedLines.Count} cua tử vong.",
     areaId: assignment.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
     ct: ct);
 
         return ApiResponse<HarvestAssignmentResultDto>.Ok(
@@ -1143,6 +1146,7 @@ createdCrabItems
     NotificationTypeCodes.AssignmentChanged,
     $"Assignment {assignment.AssignmentCode} đã bị hủy. Lý do: {reason}",
     areaId: assignment.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
     ct: ct,
     recipientUserIds: [assignment.AssignedToUserId]);
         return OperationResult(assignment, "Đã hủy nhiệm vụ, không thay đổi cua hoặc hộp.");
@@ -1188,6 +1192,7 @@ createdCrabItems
     NotificationTypeCodes.AssignmentChanged,
     $"Assignment {assignment.AssignmentCode} đã được giao lại cho nhân viên khác.",
     areaId: assignment.FarmingAreaId,
+    tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
     ct: ct,
     recipientUserIds: [previous]);
 
@@ -1195,6 +1200,7 @@ createdCrabItems
             NotificationTypeCodes.AssignmentAssigned,
             $"Bạn được giao Assignment {assignment.AssignmentCode}.",
             areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
             ct: ct,
             recipientUserIds: [staff.Id]);
         return OperationResult(assignment, "Đã giao lại nhiệm vụ.");

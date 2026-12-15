@@ -381,7 +381,11 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Equal("PendingInbound", Assert.Single(fixture.FrozenCrabItems).StockState);
         fixture.Notifications.Verify(n => n.NotifyAsync(
                 NotificationTypeCodes.AssignmentCompleted, It.IsAny<string>(), null,
-                assignment.FarmingAreaId, null, null, It.IsAny<CancellationToken>(), null),
+                assignment.FarmingAreaId, null,
+                It.Is<IReadOnlyDictionary<string, string?>?>(tokens =>
+                    tokens != null && tokens["targetType"] == "harvest_assignment"
+                        && tokens["targetId"] == assignment.Id.ToString()),
+                It.IsAny<CancellationToken>(), null),
             Times.Once);
     }
 

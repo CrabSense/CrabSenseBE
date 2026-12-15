@@ -54,6 +54,8 @@ public interface IFrozenStorageService
     string barcodeValue,
     CancellationToken ct = default);
 
+    Task<ApiResponse<FrozenStorageTransactionDto>> GetTransactionDetailAsync(Guid id, CancellationToken ct = default);
+
     Task<ApiResponse<IEnumerable<FrozenStorageTransactionDto>>> GetTransactionsAsync(
         CancellationToken ct = default);
 

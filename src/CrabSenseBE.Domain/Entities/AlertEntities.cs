@@ -63,6 +63,10 @@ public class Notification : BaseEntity
 
     /// <summary>Loại thông báo — khớp NotificationRule.TypeCode. Null với dữ liệu cũ.</summary>
     public string? TypeCode { get; set; }
+    // Đích nghiệp vụ của thông báo, để trống với thông báo cũ.
+    public string? TargetType { get; set; }
+    public Guid? TargetId { get; set; }
+    public Guid? TargetAreaId { get; set; }
 
     public string Title { get; set; } = string.Empty;
     public string Body { get; set; } = string.Empty;

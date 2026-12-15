@@ -70,7 +70,8 @@ public record AlertUnreadCountDto(int Count, int UnreadCount);
 public record NotificationDto(
     Guid Id, Guid UserId, Guid? AlertId, string Title, string Body,
     string Channel, bool IsRead, DateTime CreatedAt, string? TypeCode = null,
-    string? EvidenceImageUrl = null);
+    string? EvidenceImageUrl = null, string? TargetType = null,
+    Guid? TargetId = null, Guid? TargetAreaId = null);
 
 public record RejectMoltingNotificationRequest(Guid CrabId);
 
