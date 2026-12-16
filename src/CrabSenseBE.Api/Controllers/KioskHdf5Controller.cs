@@ -211,7 +211,7 @@ public sealed class KioskHdf5Controller(
 
     [HttpGet("files/{id:guid}/preview")]
     public async Task<IActionResult> Preview(Guid id, string? deviceCode, string? sensorCode, CancellationToken ct,
-        int offset = 0, string? source = null)
+        int offset = 0, string? source = null, string? unit = null, bool unitless = false)
     {
         if (offset < 0) throw AppException.BadRequest("Vị trí trang không hợp lệ.");
         if (!string.IsNullOrEmpty(source) && !KioskHdf5Reader.IsSource(source))
@@ -222,7 +222,8 @@ public sealed class KioskHdf5Controller(
         stream.Position = 0;
         var all = KioskHdf5Reader.Read(stream);
         var available = all.Select(r => new { r.Source, r.DeviceCode, r.SensorCode, r.Unit }).Distinct().ToArray();
-        var selected = all.Where(r => (string.IsNullOrEmpty(source) || r.Source == source)
+        var selected = all.Where(r => (unitless ? r.Unit.Length == 0 : unit == null || r.Unit == unit)
+            && (string.IsNullOrEmpty(source) || r.Source == source)
             && (string.IsNullOrEmpty(deviceCode) || r.DeviceCode == deviceCode)
             && (string.IsNullOrEmpty(sensorCode) || r.SensorCode == sensorCode)).OrderBy(r => r.MeasuredAt).ToArray();
         const int pageSize = 100;
@@ -242,7 +243,18 @@ public sealed class KioskHdf5Controller(
     public async Task<IActionResult> Download(Guid id, CancellationToken ct)
     {
         var file = await ScopedFileAsync(id, ct);
-        return File(await storage.DownloadAsync(Bucket, file.ObjectName, ct), "application/octet-stream", FileName(file));
+        var stream = await storage.DownloadAsync(Bucket, file.ObjectName, ct);
+        try
+        {
+            await KioskHdf5BackupWorker.VerifyAsync(stream, file, ct);
+            stream.Position = 0;
+            return File(stream, "application/octet-stream", FileName(file));
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
     }
 
     [HttpGet("files/{id:guid}/backup")]

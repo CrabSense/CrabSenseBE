@@ -26,6 +26,12 @@ public static class WaterBenchConfiguration
                     throw AppException.BadRequest("Các cửa sổ xác nhận không được trùng nhau.");
         return sorted;
     }
+    public static bool MatchesBoards(IEnumerable<string> approved, string master, string slave)
+    {
+        var active = approved.ToHashSet(StringComparer.Ordinal);
+        return active.Contains(master) && active.Contains(slave);
+    }
+
     public static IQueryable<WaterBenchStation> Active(AppDbContext db,Guid areaId)=>
         from station in db.WaterBenchStations
         join kiosk in db.FarmKiosks on station.KioskId equals kiosk.Id

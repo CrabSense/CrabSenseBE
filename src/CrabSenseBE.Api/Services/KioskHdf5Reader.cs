@@ -10,6 +10,10 @@ internal static class KioskHdf5Reader
     internal const int MaxTextBytes = 256;
     internal static bool IsSource(string source) => source is "sensor" or "ups" or "edge-v2" or "waterbench";
 
+    private static bool ValidSource(string source, string code, string unit, int pin) =>
+        IsSource(source) && (source != "waterbench" || pin == -1 &&
+            (code, unit) is ("nh3.sample.ph", "pH") or ("nh3.sample.temperature", "°C"));
+
     internal sealed record Row(DateTimeOffset MeasuredAt, string Source, string DeviceCode,
         string SensorCode, double Value, string Unit, int Pin, string EventId);
 
@@ -20,7 +24,7 @@ internal static class KioskHdf5Reader
     internal static void WriteCanonical(Stream stream, IReadOnlyList<Sample> samples)
     {
         if (samples.Count is 0 or > MaxRows || samples.Any(x => x is null
-            || !double.IsFinite(x.Value) || !IsSource(x.Source)
+            || !double.IsFinite(x.Value) || !ValidSource(x.Source, x.SensorCode, x.Unit, x.Pin)
             || string.IsNullOrWhiteSpace(x.DeviceCode) || string.IsNullOrWhiteSpace(x.SensorCode)
             || string.IsNullOrWhiteSpace(x.EventId) || x.Unit is null
             || x.TimeMs is < -62135596800000 or > 253402300799999))
@@ -113,7 +117,7 @@ internal static class KioskHdf5Reader
             var rows = new Row[count];
             for (var i = 0; i < count; i++)
             {
-                if (!double.IsFinite(values[i]) || !IsSource(sources[i])
+                if (!double.IsFinite(values[i]) || !ValidSource(sources[i], sensors[i], units[i], pins[i])
                     || string.IsNullOrEmpty(devices[i]) || string.IsNullOrEmpty(sensors[i])
                     || string.IsNullOrEmpty(events[i]))
                     throw new InvalidDataException("Invalid archived measurement.");

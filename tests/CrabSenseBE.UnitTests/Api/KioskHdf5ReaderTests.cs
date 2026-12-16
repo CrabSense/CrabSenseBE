@@ -80,6 +80,8 @@ public sealed class KioskHdf5ReaderTests
             new(1734300000000, "edge-v2", "CTRL-1", "pH", 8, "pH", -1, "event-v2"),
             new(1734300000000, "waterbench", "station", "nh3.sample.temperature", 27, "°C", -1, "water")
         ];
+        Assert.Throws<AppException>(() => KioskHdf5Reader.WriteCanonical(canonical,
+            [samples[2] with { SensorCode = "NH3", Unit = "mg/L" }]));
         KioskHdf5Reader.WriteCanonical(canonical, samples);
         var fileBytes = canonical.ToArray();
         var sampleBytes = JsonSerializer.SerializeToUtf8Bytes(samples);
@@ -131,6 +133,10 @@ public sealed class KioskHdf5ReaderTests
         using var bytes = new MemoryStream();
         await received.CopyToAsync(bytes);
         Assert.Equal(fileBytes, bytes.ToArray());
+        var wrongUnit = Assert.IsType<OkObjectResult>(await controller.Preview(saved.Id, "CTRL-1", "pH", default, unit: "ppm"));
+        Assert.DoesNotContain("7.5", JsonSerializer.Serialize(wrongUnit.Value));
+        fileBytes[0] ^= 1;
+        await Assert.ThrowsAsync<InvalidDataException>(() => controller.Download(saved.Id, default));
         account.IsActive = false;
         var denied = await Assert.ThrowsAsync<AppException>(
             () => controller.RequestTestFile(kiosk.Id, default));

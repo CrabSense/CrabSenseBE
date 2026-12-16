@@ -38,7 +38,7 @@ internal sealed class KioskHdf5BackupWorker(
         var due = now.AddMinutes(-15);
         var eligible = db.KioskHdf5Files.Where(file =>
             file.BackedUpAt == null && (file.BackupAttemptedAt == null || file.BackupAttemptedAt < due));
-        var id = await eligible.OrderBy(file => file.BackupAttemptedAt).ThenBy(file => file.CreatedAt)
+        var id = await eligible.OrderBy(file => file.BackupAttemptedAt != null).ThenBy(file => file.BackupAttemptedAt).ThenBy(file => file.CreatedAt)
             .Select(file => file.Id).FirstOrDefaultAsync(ct);
         if (id == Guid.Empty || await eligible.Where(file => file.Id == id)
                 .ExecuteUpdateAsync(update => update.SetProperty(file => file.BackupAttemptedAt, now), ct) != 1)
@@ -61,7 +61,13 @@ internal sealed class KioskHdf5BackupWorker(
 
             await drive.EnsurePrivateAccessAsync(archive.DriveStorageKey, ct);
             await using var copy = await drive.DownloadAsync(archive.DriveStorageKey, ct);
-            await VerifyAsync(copy, archive, ct);
+            try { await VerifyAsync(copy, archive, ct); }
+            catch (InvalidDataException)
+            {
+                // A verified mismatch requires a fresh copy on the next attempt.
+                archive.DriveStorageKey = null;
+                throw;
+            }
             archive.BackedUpAt = DateTime.UtcNow;
             archive.BackupFailed = false;
             await db.SaveChangesAsync(ct);
@@ -77,9 +83,9 @@ internal sealed class KioskHdf5BackupWorker(
     internal static async Task VerifyAsync(Stream stream, KioskHdf5File archive, CancellationToken ct)
     {
         if (stream.Length != archive.FileSizeBytes)
-            throw new IOException("Kích thước bản sao HDF5 không khớp.");
+            throw new InvalidDataException("Kích thước bản sao HDF5 không khớp.");
         var digest = await SHA256.HashDataAsync(stream, ct);
         if (!CryptographicOperations.FixedTimeEquals(digest, Convert.FromHexString(archive.Sha256)))
-            throw new IOException("SHA-256 bản sao HDF5 không khớp.");
+            throw new InvalidDataException("SHA-256 bản sao HDF5 không khớp.");
     }
 }
