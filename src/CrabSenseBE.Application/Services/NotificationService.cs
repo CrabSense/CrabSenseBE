@@ -354,12 +354,39 @@ public class NotificationService : INotificationService
             : throw AppException.BadRequest($"Test failed via {ch.ChannelCode}: {detail}");
     }
 
+    // A random per-session capability may only deactivate its own push binding.
+    // No JWT or plaintext removal key is retained for a delayed logout.
+    private const string PushPrefix = "push-v1:";
+    internal static string PushBindingId(string? key)
+    {
+        if (key is not { Length: 64 } || !key.All(Uri.IsHexDigit))
+            throw AppException.BadRequest("Invalid push removal key.");
+        var digest = System.Security.Cryptography.SHA256.HashData(Encoding.ASCII.GetBytes(key));
+        return PushPrefix + Convert.ToHexString(digest);
+    }
+
+    public async Task<ApiResponse> ReleasePushAsync(ReleasePushRequest request, CancellationToken ct = default)
+    {
+        var binding = PushBindingId(request.RemovalKey);
+        var tokens = await _uow.UserPushTokens.FindAsync(t => t.DeviceId == binding && t.IsActive, ct);
+        foreach (var token in tokens)
+        {
+            token.IsActive = false;
+            _uow.UserPushTokens.Update(token);
+        }
+        if (tokens.Any()) await _uow.SaveChangesAsync(ct);
+        return ApiResponse.Ok("Push registration released.");
+    }
+
     public async Task<ApiResponse<PushTokenDto>> RegisterPushTokenAsync(
         Guid userId, RegisterPushTokenRequest req, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(req.Token))
             throw AppException.BadRequest("token is required.");
 
+        if (req.DeviceId?.Trim().StartsWith(PushPrefix, StringComparison.OrdinalIgnoreCase) == true)
+            throw AppException.BadRequest("Reserved device identifier.");
+        var deviceId = req.RemovalKey is null ? req.DeviceId?.Trim() : PushBindingId(req.RemovalKey);
         var token = req.Token.Trim();
         if (token.Length > 1024 || token.Any(c => c < 33 || c > 126))
             throw AppException.BadRequest("Push token không hợp lệ.");
@@ -370,26 +397,26 @@ public class NotificationService : INotificationService
         var existing = (await _uow.UserPushTokens.FindAsync(
             t => t.UserId == userId && t.Token == token, ct)).FirstOrDefault();
 
-        if (existing is not null)
+        if (!string.IsNullOrWhiteSpace(deviceId))
         {
-            existing.IsActive = true;
-            existing.Platform = platform;
-            existing.DeviceId = req.DeviceId?.Trim();
-            existing.LastSeenAt = DateTime.UtcNow;
-            _uow.UserPushTokens.Update(existing);
-            await _uow.SaveChangesAsync(ct);
-            return ApiResponse<PushTokenDto>.Ok(MapPushToken(existing), "Token updated.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(req.DeviceId))
-        {
-            var sameDevice = (await _uow.UserPushTokens.FindAsync(
-                t => t.UserId == userId && t.DeviceId == req.DeviceId.Trim(), ct)).ToList();
-            foreach (var old in sameDevice)
+            var oldTokens = await _uow.UserPushTokens.FindAsync(
+                t => t.UserId == userId && t.DeviceId == deviceId && t.Token != token && t.IsActive, ct);
+            foreach (var old in oldTokens)
             {
                 old.IsActive = false;
                 _uow.UserPushTokens.Update(old);
             }
+        }
+
+        if (existing is not null)
+        {
+            existing.IsActive = true;
+            existing.Platform = platform;
+            existing.DeviceId = deviceId;
+            existing.LastSeenAt = DateTime.UtcNow;
+            _uow.UserPushTokens.Update(existing);
+            await _uow.SaveChangesAsync(ct);
+            return ApiResponse<PushTokenDto>.Ok(MapPushToken(existing), "Token updated.");
         }
 
         var entity = new UserPushToken
@@ -397,7 +424,7 @@ public class NotificationService : INotificationService
             UserId = userId,
             Token = token,
             Platform = platform,
-            DeviceId = req.DeviceId?.Trim(),
+            DeviceId = deviceId,
             IsActive = true,
             LastSeenAt = DateTime.UtcNow
         };
@@ -1009,21 +1036,7 @@ public class NotificationService : INotificationService
         var sent = 0;
         foreach (var token in tokens)
         {
-            var payload = new
-            {
-                message = new
-                {
-                    token = token.Token,
-                    notification = new { title, body },
-                    data = new
-                    {
-                        title, body, userId = userId.ToString(),
-                        targetType = notification?.TargetType ?? "",
-                        targetId = notification?.TargetId?.ToString() ?? "",
-                        targetAreaId = notification?.TargetAreaId?.ToString() ?? ""
-                    }
-                }
-            };
+            var payload = PushPayload(token, userId, title, body, notification);
             using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
             using var res = await client.SendAsync(req, ct);
@@ -1188,6 +1201,26 @@ public class NotificationService : INotificationService
 
     private static NotificationChannelDto MapChannel(NotificationChannel c) =>
         new(c.Id, c.ChannelCode, c.DisplayName, c.IsEnabled, c.ConfigJson);
+
+    internal static object PushPayload(UserPushToken token, Guid? userId, string title, string body,
+        Notification? notification)
+    {
+        var data = new Dictionary<string, string>
+        {
+            ["title"] = title, ["body"] = body, ["userId"] = userId?.ToString() ?? "",
+            ["targetType"] = notification?.TargetType ?? "",
+            ["targetId"] = notification?.TargetId?.ToString() ?? "",
+            ["targetAreaId"] = notification?.TargetAreaId?.ToString() ?? ""
+        };
+        // Android automatically displays notification payloads before Dart can
+        // reject stale deliveries. Bound installations verify data-only messages.
+        if (token.Platform == "android" && token.DeviceId?.StartsWith(PushPrefix, StringComparison.Ordinal) == true)
+        {
+            data["binding"] = token.DeviceId;
+            return new { message = new { token = token.Token, data, android = new { priority = "high" } } };
+        }
+        return new { message = new { token = token.Token, data, notification = new { title, body } } };
+    }
 
     private static PushTokenDto MapPushToken(UserPushToken t) =>
         new(t.Id, t.UserId, t.Token, t.Platform, t.DeviceId, t.IsActive, t.LastSeenAt);

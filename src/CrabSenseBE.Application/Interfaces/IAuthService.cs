@@ -13,6 +13,8 @@ public interface IAuthService
     Task<ApiResponse<UserDto>> RegisterAsync(
         RegisterRequest request, UserRole callerRole, Guid callerId, CancellationToken ct = default);
     Task<ApiResponse> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default);
+    Task<ApiResponse<UserDto>> UploadAvatarAsync(Guid userId, Stream file, CancellationToken ct = default);
+    Task<Stream> GetAvatarAsync(Guid userId, CancellationToken ct = default);
     Task<ApiResponse<UserDto>> GetMeAsync(Guid userId, CancellationToken ct = default);
     Task<ApiResponse<UserDto>> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default);
     Task<ApiResponse<NotificationPreferencesDto>> GetNotificationPreferencesAsync(Guid userId, CancellationToken ct = default);

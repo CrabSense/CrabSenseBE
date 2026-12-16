@@ -282,6 +282,14 @@ public class NotificationsController : ControllerBase
         [FromBody] RegisterPushTokenRequest req, CancellationToken ct)
         => Ok(await _service.RegisterPushTokenAsync(_currentUser.UserId, req, ct));
 
+    // The caller has already discarded its account credentials after offline logout.
+    // Only the 256-bit capability issued by that installation can release its binding.
+    [HttpPost("register/release")]
+    [AllowAnonymous]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("refresh")]
+    public async Task<IActionResult> ReleasePush([FromBody] ReleasePushRequest request, CancellationToken ct)
+        => Ok(await _service.ReleasePushAsync(request, ct));
+
     /// <summary>[DELETE] Unregister FCM push token</summary>
     [HttpDelete("register")]
     public async Task<IActionResult> UnregisterPushToken([FromQuery] string token, CancellationToken ct)

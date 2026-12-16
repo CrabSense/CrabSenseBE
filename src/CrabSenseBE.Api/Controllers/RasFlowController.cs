@@ -61,7 +61,7 @@ public class AreaRasFlowController : ControllerBase
 
     /// <summary>[UPDATE] Bật/tắt relay trên node (on/off/toggle).</summary>
     [HttpPost("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/command")]
-    [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff + ",Staff")]
+    [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
     public async Task<IActionResult> Command(
         Guid areaId, Guid nodeId, [FromBody] RasFlowCommandRequest req, CancellationToken ct)
         => Ok(await _service.CommandAsync(areaId, nodeId, req, TryGetUserId(), ct));

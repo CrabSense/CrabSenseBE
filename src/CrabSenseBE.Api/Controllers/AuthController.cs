@@ -68,6 +68,26 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> Me(CancellationToken ct)
         => Ok(await _authService.GetMeAsync(_currentUser.UserId, ct));
 
+    [HttpPost("me/avatar")]
+    [Authorize]
+    [RequestSizeLimit(6 * 1024 * 1024)]
+    public async Task<IActionResult> UploadAvatar([FromForm] IFormFile file, CancellationToken ct)
+    {
+        if (file.Length is <= 0 or > 5 * 1024 * 1024)
+            throw AppException.BadRequest("Select an image up to 5 MB.");
+        await using var stream = file.OpenReadStream();
+        return Ok(await _authService.UploadAvatarAsync(_currentUser.UserId, stream, ct));
+    }
+
+    [HttpGet("me/avatar")]
+    [Authorize]
+    [Produces("image/jpeg")]
+    public async Task<IActionResult> GetAvatar(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        return File(await _authService.GetAvatarAsync(_currentUser.UserId, ct), "image/jpeg");
+    }
+
     /// <summary>[UPDATE] Update current user profile</summary>
     [HttpPut("me")]
     [Authorize]

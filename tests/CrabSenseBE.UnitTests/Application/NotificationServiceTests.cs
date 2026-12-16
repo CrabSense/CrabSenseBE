@@ -26,6 +26,38 @@ public class NotificationServiceTests
         new(_uow.Object, _httpClientFactory.Object, _logger.Object, _fcm, _fallback);
 
     [Fact]
+    public async Task OfflineRelease_IsScopedAndCannotRemoveANewerLogin()
+    {
+        var repo = new Mock<IRepository<UserPushToken>>();
+        var rows = new List<UserPushToken>();
+        repo.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<UserPushToken, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<UserPushToken, bool>> pred, CancellationToken _) =>
+                rows.Where(pred.Compile()).ToList());
+        repo.Setup(r => r.AddAsync(It.IsAny<UserPushToken>(), It.IsAny<CancellationToken>()))
+            .Callback<UserPushToken, CancellationToken>((t, _) => rows.Add(t)).Returns(Task.CompletedTask);
+        _uow.Setup(u => u.UserPushTokens).Returns(repo.Object);
+        var service = Create();
+        var user = Guid.NewGuid();
+        var key = new string('a', 64);
+        var other = new string('b', 64);
+        await service.RegisterPushTokenAsync(user, new("first", RemovalKey: key));
+        await service.RegisterPushTokenAsync(user, new("rotated", RemovalKey: key));
+        rows.Single(x => x.IsActive).Token.Should().Be("rotated");
+        await service.ReleasePushAsync(new(other));
+        rows.Single(x => x.IsActive).DeviceId.Should().NotBe(key);
+        var payload = System.Text.Json.JsonSerializer.SerializeToElement(
+            NotificationService.PushPayload(rows.Single(x => x.IsActive), user, "title", "body", null)).GetProperty("message");
+        payload.TryGetProperty("notification", out _).Should().BeFalse();
+        payload.GetProperty("data").GetProperty("binding").GetString().Should().Be(NotificationService.PushBindingId(key));
+        await service.ReleasePushAsync(new(key));
+        rows.Should().OnlyContain(t => !t.IsActive);
+        await service.RegisterPushTokenAsync(user, new("rotated", RemovalKey: other));
+        await service.ReleasePushAsync(new(key));
+        rows.Single(x => x.IsActive).Token.Should().Be("rotated");
+        await Assert.ThrowsAsync<AppException>(() => service.ReleasePushAsync(new("bad")));
+    }
+
+    [Fact]
     public async Task GetChannels_SeedsDefaultsIncludingZalo()
     {
         var channelRepo = new Mock<IRepository<NotificationChannel>>();

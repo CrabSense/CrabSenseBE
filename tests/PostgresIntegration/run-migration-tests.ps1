@@ -85,8 +85,19 @@ try {
     # Ubuntu packages default to /var/run/postgresql, which the runner may not own.
     # All test clients use TCP; do not create a system Unix-domain socket.
     if (!$windows) { $serverOptions += " -c unix_socket_directories=" }
-    & $pgctl -D $data -l $serverLog -o $serverOptions -w -t 60 start
-    if ($LASTEXITCODE -ne 0) {
+    if ($windows) {
+        # A redirected PowerShell pipeline can wait for postgres to close the
+        # inherited output handle. Wait only for the pg_ctl process itself.
+        $pgArgs = @('-D', ('"{0}"' -f $data), '-l', ('"{0}"' -f $serverLog),
+            '-o', ('"{0}"' -f $serverOptions), '-w', '-t', '60', 'start')
+        $startup = Start-Process -FilePath $pgctl -ArgumentList $pgArgs -WindowStyle Hidden -PassThru
+        $startup.WaitForExit()
+        $startExitCode = $startup.ExitCode
+    } else {
+        & $pgctl -D $data -l $serverLog -o $serverOptions -w -t 60 start
+        $startExitCode = $LASTEXITCODE
+    }
+    if ($startExitCode -ne 0) {
         if (Test-Path $serverLog) { Get-Content $serverLog | Write-Host }
         throw "PostgreSQL test server failed to start; see server.log above."
     }
@@ -1176,5 +1187,14 @@ finally {
     $env:DOTNET_ENVIRONMENT = $oldDotnetEnvironment
     $env:Jwt__Secret = $oldJwt
     if ($started) { & $pgctl -D $data stop -m fast -w | Out-Null }
-    if (Test-Path $data) { Remove-Item $data -Recurse -Force }
+    if (Test-Path -LiteralPath $data) {
+        $resolved = (Resolve-Path -LiteralPath $data).Path
+        $tempRoot = (Resolve-Path -LiteralPath ([System.IO.Path]::GetTempPath())).Path
+        if ((Split-Path $resolved -Parent) -ne $tempRoot.TrimEnd('\','/') -or
+            (Split-Path $resolved -Leaf) -notmatch '^crabsense-migration-[a-f0-9]{32}$' -or
+            (Test-Path -LiteralPath (Join-Path $resolved "postmaster.pid"))) {
+            throw "Unsafe to remove PostgreSQL test directory: $resolved"
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
 }

@@ -12,7 +12,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Application.Services;
 
-public class AuthService : IAuthService
+public partial class AuthService : IAuthService
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -25,11 +25,13 @@ public class AuthService : IAuthService
 
     private readonly ISystemPlatformService? _platform;
 
-    public AuthService(IUnitOfWork uow, IJwtService jwt, ISystemPlatformService? platform = null)
+    public AuthService(IUnitOfWork uow, IJwtService jwt, ISystemPlatformService? platform = null,
+        IMediaStorageService? media = null)
     {
         _uow = uow;
         _jwt = jwt;
         _platform = platform;
+        _media = media;
     }
 
     private async Task<SecurityPolicyDto> SecurityPolicyAsync(CancellationToken ct)
@@ -40,13 +42,19 @@ public class AuthService : IAuthService
     public async Task<ApiResponse<LoginResponse>> LoginAsync(
         LoginRequest request, CancellationToken ct = default, string? ipAddress = null, string? userAgent = null)
     {
+        if (string.IsNullOrWhiteSpace(request.Username) ||
+            string.IsNullOrWhiteSpace(request.Password))
+            throw AppException.Unauthorized("Invalid username or password.");
+
+        // Match the same identifiers as AccountIdentityGuard. Keep password bytes intact.
+        var identifier = request.Username.Trim().ToLowerInvariant();
         // Reject ambiguous login identifiers instead of
         // selecting an arbitrary matching account.
         var matchingUsers =
             (await _uow.Users.FindAsync(
                 user =>
-                    user.Username == request.Username
-                    || user.Email == request.Username,
+                    user.Username.Trim().ToLower() == identifier
+                    || user.Email.Trim().ToLower() == identifier,
                 ct))
             .Take(2)
             .ToList();
@@ -292,6 +300,8 @@ public class AuthService : IAuthService
                 "The account creation actor is invalid or inactive.");
         }
 
+        PasswordPolicy.ValidateReplacement(request.Password);
+
         // Validate account identifiers after caller authorization.
 var identityGuard = new AccountIdentityGuard(_uow);
 
@@ -517,13 +527,18 @@ await identityGuard.RequireAvailableIdentifierAsync(
             ct)
             ?? throw AppException.NotFound("User");
 
-        if (!BCrypt.Net.BCrypt.Verify(
+        PasswordPolicy.ValidateReplacement(request.NewPassword);
+        if (string.IsNullOrEmpty(request.CurrentPassword) ||
+            !BCrypt.Net.BCrypt.Verify(
                 request.CurrentPassword,
                 user.PasswordHash))
         {
             throw AppException.BadRequest(
                 "Current password is incorrect.");
         }
+
+        if (BCrypt.Net.BCrypt.Verify(request.NewPassword, user.PasswordHash))
+            throw AppException.BadRequest("Choose a password different from the current password.");
 
         var nextRefreshTokenVersion =
             checked(user.RefreshTokenVersion + 1);
@@ -609,6 +624,9 @@ private async Task<ApiResponse<UserDto>> UpdateProfileCoreAsync(
             "The account is invalid or inactive.");
     }
 
+    if (request.AvatarUrl is not null && request.AvatarUrl != user.AvatarUrl)
+        throw AppException.BadRequest("Use the profile image upload endpoint.");
+    var phone = AccountIdentityGuard.NormalizePhone(request.Phone);
     // Validate the proposed email before any profile mutation.
     string? updatedEmail = null;
 
@@ -648,18 +666,7 @@ private async Task<ApiResponse<UserDto>> UpdateProfileCoreAsync(
 
     if (request.Phone is not null)
     {
-        user.Phone =
-            string.IsNullOrWhiteSpace(request.Phone)
-                ? null
-                : request.Phone.Trim();
-    }
-
-    if (request.AvatarUrl is not null)
-    {
-        user.AvatarUrl =
-            string.IsNullOrWhiteSpace(request.AvatarUrl)
-                ? null
-                : request.AvatarUrl.Trim();
+        user.Phone = phone;
     }
 
     user.UpdatedAt = DateTime.UtcNow;

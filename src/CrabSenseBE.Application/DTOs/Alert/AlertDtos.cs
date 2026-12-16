@@ -125,7 +125,8 @@ public record UpdateNotificationChannelRequest(
 public record TestNotificationChannelRequest(string? Title = null, string? Body = null);
 
 public record RegisterPushTokenRequest(
-    string Token, string Platform = "android", string? DeviceId = null);
+    string Token, string Platform = "android", string? DeviceId = null, string? RemovalKey = null);
+public record ReleasePushRequest(string RemovalKey);
 
 public record PushTokenDto(
     Guid Id, Guid UserId, string Token, string Platform, string? DeviceId, bool IsActive, DateTime LastSeenAt);

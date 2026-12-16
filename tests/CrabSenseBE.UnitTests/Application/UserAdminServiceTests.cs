@@ -323,6 +323,19 @@ public async Task FarmAdministrator_CannotDisableSystemAdministrator()
     }
 
     [Fact]
+    public async Task AdministratorResetCannotReplaceSystemAdministratorCredentials()
+    {
+        var admin = Add(UserRole.SystemAdministrator);
+        var target = Add(UserRole.SystemAdministrator);
+        var before = target.PasswordHash;
+        var act = () => Create().ResetPasswordAsync(
+            target.Id, "NewSecret!123", UserRole.SystemAdministrator, admin.Id);
+        await act.Should().ThrowAsync<AppException>();
+        target.PasswordHash.Should().Be(before);
+        _users.Verify(r => r.Update(It.IsAny<AppUser>()), Times.Never);
+    }
+
+    [Fact]
     public async Task ResetPassword_HashesAndRevokesSessions()
     {
         var admin = AddFarmAdministrator();

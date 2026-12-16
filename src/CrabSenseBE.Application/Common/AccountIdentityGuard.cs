@@ -9,6 +9,17 @@ namespace CrabSenseBE.Application.Common;
 /// </summary>
 internal sealed class AccountIdentityGuard
 {
+    // Accept local numbers and international numbers. Keep the leading zero or +.
+    public static string? NormalizePhone(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var number = value.Trim().Replace(" ", "").Replace("-", "").Replace(".", "");
+        if (!System.Text.RegularExpressions.Regex.IsMatch(number,
+                @"\A(?:0[1-9][0-9]{8,9}|\+84[1-9][0-9]{8,9}|\+(?!84)[1-9][0-9]{7,14})\z"))
+            throw AppException.BadRequest("Invalid phone number. Example: 0912345678 or +84912345678.");
+        return number;
+    }
+
     private readonly IUnitOfWork _uow;
 
     public AccountIdentityGuard(IUnitOfWork uow)

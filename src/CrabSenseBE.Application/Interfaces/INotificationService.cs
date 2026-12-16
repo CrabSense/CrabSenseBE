@@ -28,6 +28,7 @@ public interface INotificationService
 
     Task<ApiResponse<PushTokenDto>> RegisterPushTokenAsync(
         Guid userId, RegisterPushTokenRequest req, CancellationToken ct = default);
+    Task<ApiResponse> ReleasePushAsync(ReleasePushRequest request, CancellationToken ct = default);
     Task<ApiResponse> UnregisterPushTokenAsync(
         Guid userId, string token, CancellationToken ct = default);
     Task<ApiResponse<IEnumerable<PushTokenDto>>> GetPushTokensAsync(

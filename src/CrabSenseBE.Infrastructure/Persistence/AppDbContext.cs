@@ -1889,6 +1889,9 @@ modelBuilder.Entity<CrabBoxAllocation>()
         modelBuilder.Entity<UserPushToken>()
             .HasIndex(t => new { t.UserId, t.Token })
             .IsUnique();
+        // Do not let a delayed release overwrite a newer registration.
+        modelBuilder.Entity<UserPushToken>().Property(t => t.DeviceId).IsConcurrencyToken();
+        modelBuilder.Entity<UserPushToken>().Property(t => t.IsActive).IsConcurrencyToken();
         modelBuilder.Entity<UserPushToken>().HasIndex(t => t.Token).IsUnique()
             .HasFilter("\"IsActive\" = true");
 

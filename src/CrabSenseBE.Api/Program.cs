@@ -182,6 +182,16 @@ builder.Services.AddHealthChecks()
 
 var app = builder.Build();
 
+// Trust the scheme only from loopback or the explicitly configured reverse proxy.
+var forwarding = new Microsoft.AspNetCore.Builder.ForwardedHeadersOptions
+{
+    ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto,
+    ForwardLimit = 1
+};
+if (System.Net.IPAddress.TryParse(builder.Configuration["WebSession:TrustedProxy"], out var proxy))
+    forwarding.KnownProxies.Add(proxy);
+app.UseForwardedHeaders(forwarding);
+
 // ─── Middleware pipeline ─────────────────────────────────────────────────────
 // Serilog phải nằm NGOÀI ExceptionMiddleware: exception nghiệp vụ (400/404) được
 // chuyển thành response trước khi Serilog đọc StatusCode, nếu không sẽ log nhầm 500.
