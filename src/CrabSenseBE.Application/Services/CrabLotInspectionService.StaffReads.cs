@@ -447,6 +447,22 @@ private static void EnsureInspectionReadConsistency(
             "The inspection assignment has an unsupported status.");
     }
 
+    // A rejected Staff report closes the assignment while the lot remains
+    // pending the responsible Manager's direct inspection.
+    if (assignment.InspectionMode == CrabLotInspectionMode.StaffInspection &&
+        latestReport?.Status == CrabLotInspectionReportStatus.ChangesRequested)
+    {
+        EnsurePendingInspectionLot(lot);
+        if (latestReport.InspectorUserId != assignment.InspectorUserId ||
+            latestReport.ReviewedByUserId != assignment.AssignedByUserId ||
+            !latestReport.ReviewedAt.HasValue)
+        {
+            throw AppException.Conflict(
+                "The rejected inspection report contains invalid review information.");
+        }
+        return;
+    }
+
     if (latestReport is null ||
         latestReport.Status !=
             CrabLotInspectionReportStatus.Accepted)

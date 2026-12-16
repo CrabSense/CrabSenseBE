@@ -222,6 +222,7 @@ public sealed class CrabLotInspectionServiceTests
 
         _uow.SetupSerializableExecution<
             ApiResponse<CrabLotInspectionDetailDto>>();
+        _uow.SetupSerializableExecution<ApiResponse<RejectedCrabLotInspectionDto>>();
 
         _uow.SetupSerializableExecution<
             ApiResponse<IReadOnlyList<CrabLotInspectionTaskDto>>>();
@@ -1209,6 +1210,19 @@ public async Task StaffInspection_RequestChanges_ClosesStaffTaskAndAllowsManager
     _lot.Status.Should().Be(CrabLotStatuses.Pending);
     _createdReports.Should().ContainSingle();
 
+    SetInspectionActor(_staffAId);
+    var tasksAfterRejection = await _service.GetInspectionTasksAsync();
+    tasksAfterRejection.Data!.Should().ContainSingle()
+        .Which.LatestReportStatus.Should().Be("ChangesRequested");
+    var staffRead = await _service.GetInspectionDetailsAsync(_lot.Id);
+    staffRead.Data!.LatestReport!.Id.Should().Be(staffReportId);
+    var rejectedRead = await _service.GetOwnRejectedInspectionAsync(null, _lot.Id);
+    rejectedRead.Data!.Report.Id.Should().Be(staffReportId);
+    rejectedRead.Data.Report.ReviewNotes.Should().Be("Recount the dead-on-arrival crabs.");
+    SetInspectionActor(_staffBId);
+    await Assert.ThrowsAsync<AppException>(() =>
+        _service.GetOwnRejectedInspectionAsync(null, _lot.Id));
+    SetInspectionActor(_managerId);
     // A rejected report closes the Staff task. The Manager takes over
     // directly, retaining the original report in the inspection history.
     var blockedReassignment =
@@ -1273,6 +1287,10 @@ public async Task StaffInspection_RequestChanges_ClosesStaffTaskAndAllowsManager
     staffReport.ReviewedByUserId.Should().Be(_managerId);
     staffReport.ConcurrencyVersion.Should().Be(1L);
 
+    SetInspectionActor(_staffAId);
+    var historicalRead = await _service.GetOwnRejectedInspectionAsync(_lot.LotCode, null);
+    historicalRead.Data!.Report.Id.Should().Be(staffReportId);
+    SetInspectionActor(_managerId);
     var managerRead = await _service.GetInspectionDetailsAsync(_lot.Id);
     managerRead.Data!.Reports.Should().HaveCount(2);
     managerRead.Data.Reports[0].Id.Should().Be(managerReport.Id);
