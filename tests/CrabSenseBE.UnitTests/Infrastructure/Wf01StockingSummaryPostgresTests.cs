@@ -4154,6 +4154,10 @@ private static async Task<RegisterCrabLotCrabsRequest>
         CancellationToken ct = default)
 {
     await using var db = CreateContext();
+    var images = boxIds.Select(_ => new MediaAsset { Id = Guid.NewGuid(),
+        Category = "image", RelatedEntityType = "crab-pending", UploadedBy = scenario.StaffAId }).ToArray();
+    db.Set<MediaAsset>().AddRange(images);
+    await db.SaveChangesAsync(ct);
 
     var lotVersion = await db.Set<CrabLot>()
         .AsNoTracking()
@@ -4178,9 +4182,10 @@ private static async Task<RegisterCrabLotCrabsRequest>
 
         AllocationMode = "Manual",
 
-        Items = boxIds.Select(boxId =>
+        Items = boxIds.Select((boxId, index) =>
             new CrabLotRegistrationItem
             {
+                ImageUrls = new List<string> { $"/api/media/{images[index].Id:D}/content" },
                 BoxId = boxId,
                 WeightGram = 120m,
                 CarapaceWidthMm = 85m,
