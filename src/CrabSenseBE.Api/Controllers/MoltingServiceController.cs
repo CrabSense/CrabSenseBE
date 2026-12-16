@@ -18,6 +18,8 @@ public sealed class MoltingServiceController(
 {
     public sealed record MoltingServiceSettingsRequest(string? BaseUrl, string? ApiKey);
 
+    private sealed record MoltingPreview(CrabMoltingDetectionResult Result, string? AnnotationBase64);
+
     [HttpGet("status")]
     public async Task<IActionResult> Status(CancellationToken ct)
     {
@@ -52,7 +54,7 @@ public sealed class MoltingServiceController(
     // 2026-12-04 21:40 (+07): thử một ảnh trên trang Thiết lập; không ghi cảnh báo, không sửa cua.
     [HttpPost("detect")]
     [RequestSizeLimit(10 * 1024 * 1024)]
-    public async Task<IActionResult> Detect(IFormFile? image, CancellationToken ct)
+    public async Task<IActionResult> Detect(IFormFile? image, CancellationToken ct, [FromForm] bool includeAnnotation = false)
     {
         if (image is null || image.Length <= 0)
             throw new AppException("Chọn một ảnh JPEG, PNG hoặc WebP.", 400);
@@ -67,6 +69,20 @@ public sealed class MoltingServiceController(
         await using var stream = image.OpenReadStream();
         var result = await client.DetectAsync(stream, image.FileName, type, ct);
         Response.Headers.CacheControl = "no-store";
-        return Ok(ApiResponse<CrabMoltingDetectionResult>.Ok(result, "Dịch vụ AI đã trả kết quả."));
+        if (!includeAnnotation)
+            return Ok(ApiResponse<CrabMoltingDetectionResult>.Ok(result, "Dịch vụ AI đã trả kết quả."));
+
+        string? annotationBase64 = null;
+        try
+        {
+            var annotation = await client.GetAnnotationAsync(result.AnnotatedImageUrl, ct);
+            annotationBase64 = Convert.ToBase64String(annotation);
+        }
+        catch (AppException)
+        {
+            // Preserve the detection result if the temporary image is unavailable.
+        }
+
+        return Ok(ApiResponse<MoltingPreview>.Ok(new(result, annotationBase64), "Dịch vụ AI đã trả kết quả."));
     }
 }
