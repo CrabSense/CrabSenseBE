@@ -109,7 +109,8 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
             || Is("api/moltings") || Is("api/box-status-histories"))
             return "14. Farm - Operations & Inspections";
         if (Is("api/harvest-vouchers") || Is("api/harvest-assignments") || Is("api/frozen-lots") || Is("api/frozen-storage-transactions")
-            || Is("api/frozen-inventory-adjustments") || Is("api/frozen-opening-balances"))
+            || Is("api/frozen-inventory-adjustments") || Is("api/frozen-opening-balances")
+            || (Is("api/farms") && path.Split('/') is ["api", "farms", _, "harvest-size-config", ..]))
             return "16. Farm - Harvest & Frozen Storage";
 
         if (Is("api/sensors") || Is("api/farm/sensors") || Is("api/iot/sensors")
