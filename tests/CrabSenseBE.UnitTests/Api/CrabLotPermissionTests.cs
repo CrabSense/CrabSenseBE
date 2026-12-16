@@ -320,10 +320,10 @@ uow.Setup(unit => unit.CrabLotStockingSummaries)
     public async Task Farm_manager_creates_and_closes_lot_in_assigned_area_only()
     {
         var failures = new List<string>();
-        var createA = $"{{\"name\":\"Lô A\",\"quantity\":10,\"farmingAreaId\":\"{AreaA}\"}}";
-        var createB = $"{{\"name\":\"Lô B mới\",\"quantity\":4,\"farmingAreaId\":\"{AreaB}\"}}";
+        var createA = $"{{\"name\":\"Lô A\",\"quantity\":10,\"supplierName\":\"Supplier A\",\"totalWeightKg\":2,\"farmingAreaId\":\"{AreaA}\"}}";
+        var createB = $"{{\"name\":\"Lô B mới\",\"quantity\":4,\"supplierName\":\"Supplier A\",\"totalWeightKg\":1,\"farmingAreaId\":\"{AreaB}\"}}";
         var createAB =
-            $"{{\"name\":\"Lô A+B\",\"quantity\":6,\"farmingAreaIds\":[\"{AreaA}\",\"{AreaB}\"]}}";
+            $"{{\"name\":\"Lô A+B\",\"quantity\":6,\"supplierName\":\"Supplier A\",\"totalWeightKg\":1,\"farmingAreaIds\":[\"{AreaA}\",\"{AreaB}\"]}}";
         var rename = "{\"name\":\"Sửa trái khu\"}";
 
         var created = await Send(
@@ -448,7 +448,7 @@ uow.Setup(unit => unit.CrabLotStockingSummaries)
 
         var createWithEmptyArea =
             $"{{\"name\":\"Invalid empty area\"," +
-            $"\"quantity\":10," +
+            $"\"quantity\":10,\"supplierName\":\"Supplier A\",\"totalWeightKg\":2," +
             $"\"farmingAreaIds\":[\"{AreaA}\",\"{Guid.Empty}\"]}}";
 
         await Expect(
@@ -462,7 +462,7 @@ uow.Setup(unit => unit.CrabLotStockingSummaries)
             createWithEmptyArea);
 
         var createWithoutAreas =
-            "{\"name\":\"Missing areas\",\"quantity\":10}";
+            "{\"name\":\"Missing areas\",\"quantity\":10,\"supplierName\":\"Supplier A\",\"totalWeightKg\":2}";
 
         await Expect(
             failures,
@@ -476,7 +476,7 @@ uow.Setup(unit => unit.CrabLotStockingSummaries)
 
         var createWithUnassignedArea =
             $"{{\"name\":\"Unauthorized multi-area lot\"," +
-            $"\"quantity\":10," +
+            $"\"quantity\":10,\"supplierName\":\"Supplier A\",\"totalWeightKg\":2," +
             $"\"farmingAreaIds\":[\"{AreaA}\",\"{AreaB}\"]}}";
 
         await Expect(
@@ -491,7 +491,7 @@ uow.Setup(unit => unit.CrabLotStockingSummaries)
 
         var createWithCrossOwnerArea =
             $"{{\"name\":\"Cross-owner lot\"," +
-            $"\"quantity\":10," +
+            $"\"quantity\":10,\"supplierName\":\"Supplier A\",\"totalWeightKg\":2," +
             $"\"farmingAreaIds\":[\"{AreaA}\",\"{AreaC}\"]}}";
 
         await Expect(

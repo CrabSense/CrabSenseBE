@@ -187,20 +187,24 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         if (string.IsNullOrWhiteSpace(name))
         {
             throw AppException.BadRequest(
-                "Name is required.");
+                "Vui lòng nhập tên lô.");
         }
 
         if (name.Length > 128)
         {
             throw AppException.BadRequest(
-                "Crab lot name must not exceed 128 characters.");
+                "Tên lô không được vượt quá 128 ký tự.");
         }
+
+        var supplierName = ValidateSupplierName(req.SupplierName);
 
         if (req.Quantity <= 0)
         {
             throw AppException.BadRequest(
-                "Quantity is required and must be > 0.");
+                "Số lượng cua phải lớn hơn 0.");
         }
+        if (req.Quantity >= 1000)
+            throw AppException.BadRequest("Số lượng cua phải nhỏ hơn 1.000 con.");
 
         if (req.DeadOnArrival < 0
             || req.DeadOnArrival > req.Quantity)
@@ -248,6 +252,10 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             scale: 2,
             maximum: maximumIndividualWeight,
             zeroAsNull: true);
+
+        ValidateInboundWeightConsistency(
+            req.Quantity, totalWeightKg, weightMinGram, weightMaxGram,
+            requireTotal: true);
 
         if (req.WeightMinGram is > 0m
             && req.WeightMaxGram is > 0m
@@ -319,8 +327,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             ImportDate = importDate,
             Quantity = req.Quantity,
 
-            SupplierName = TrimOrNull(
-                req.SupplierName),
+            SupplierName = supplierName,
 
             TotalWeightKg = totalWeightKg,
             WeightMinGram = weightMinGram,
@@ -475,19 +482,37 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         {
             var name = req.Name.Trim();
             if (string.IsNullOrWhiteSpace(name))
-                throw AppException.BadRequest("Name cannot be empty.");
+                throw AppException.BadRequest("Vui lòng nhập tên lô.");
+            if (name.Length > 128)
+                throw AppException.BadRequest("Tên lô không được vượt quá 128 ký tự.");
             lot.Name = name;
         }
         if (req.ImportDate is { } d && d != default) lot.ImportDate = d;
         if (req.Quantity is int q)
         {
-            if (q <= 0) throw AppException.BadRequest("Quantity must be > 0.");
+            if (q <= 0) throw AppException.BadRequest("Số lượng cua phải lớn hơn 0.");
+            if (q >= 1000) throw AppException.BadRequest("Số lượng cua phải nhỏ hơn 1.000 con.");
             lot.Quantity = q;
         }
-        if (req.SupplierName is not null) lot.SupplierName = TrimOrNull(req.SupplierName);
-        if (req.TotalWeightKg is not null) lot.TotalWeightKg = PositiveOrNull(req.TotalWeightKg);
-        if (req.WeightMinGram is not null) lot.WeightMinGram = PositiveOrNull(req.WeightMinGram);
-        if (req.WeightMaxGram is not null) lot.WeightMaxGram = PositiveOrNull(req.WeightMaxGram);
+        if (req.SupplierName is not null) lot.SupplierName = ValidateSupplierName(req.SupplierName);
+        if (req.Quantity is not null || req.TotalWeightKg is not null ||
+            req.WeightMinGram is not null || req.WeightMaxGram is not null)
+        {
+            var total = req.TotalWeightKg is null ? lot.TotalWeightKg :
+                NormalizeInboundDecimal(req.TotalWeightKg, nameof(req.TotalWeightKg),
+                    3, 999_999_999.999m, zeroAsNull: true);
+            var minimum = req.WeightMinGram is null ? lot.WeightMinGram :
+                NormalizeInboundDecimal(req.WeightMinGram, nameof(req.WeightMinGram),
+                    2, 99_999_999.99m, zeroAsNull: true);
+            var maximum = req.WeightMaxGram is null ? lot.WeightMaxGram :
+                NormalizeInboundDecimal(req.WeightMaxGram, nameof(req.WeightMaxGram),
+                    2, 99_999_999.99m, zeroAsNull: true);
+            ValidateInboundWeightConsistency(lot.Quantity, total, minimum, maximum,
+                requireTotal: req.TotalWeightKg is not null);
+            lot.TotalWeightKg = total;
+            lot.WeightMinGram = minimum;
+            lot.WeightMaxGram = maximum;
+        }
         if (req.UnitPriceVndPerKg is not null) lot.UnitPriceVndPerKg = NonNegOrNull(req.UnitPriceVndPerKg);
         if (req.ShippingCostVnd is not null) lot.ShippingCostVnd = NonNegOrNull(req.ShippingCostVnd);
         if (req.OtherCostVnd is not null) lot.OtherCostVnd = NonNegOrNull(req.OtherCostVnd);
@@ -763,8 +788,8 @@ return ApiResponse<CrabLotDto>.Ok(
             throw AppException.Conflict("Không thể thêm ảnh cho Crab Lot đã kết thúc.");
 
         var existing = JsonStringList.Parse(lot.ImageUrlsJson);
-        if (existing.Count + files.Count > ImageUploadRules.MaxUrls)
-            throw AppException.BadRequest($"A crab lot can have at most {ImageUploadRules.MaxUrls} images.");
+        if (existing.Count + files.Count > ImageUploadRules.MaxFiles)
+            throw AppException.BadRequest($"Mỗi lô chỉ được có tối đa {ImageUploadRules.MaxFiles} ảnh.");
 
         var folder = MediaFolderPath.Join(MediaFolderPath.InboundRoot, lot.LotCode);
         var results = new List<CrabImageDto>(files.Count);
@@ -811,8 +836,8 @@ return ApiResponse<CrabLotDto>.Ok(
             JsonStringList.Merge(
                 lot.ImageUrlsJson,
                 urls,
-                ImageUploadRules.MaxUrls),
-            ImageUploadRules.MaxUrls);
+                ImageUploadRules.MaxFiles),
+            ImageUploadRules.MaxFiles);
 
         lot.UpdatedAt = DateTime.UtcNow;
 
@@ -1725,6 +1750,36 @@ return assignment.TargetQuantity;
         };
     }
 
+    private static void ValidateInboundWeightConsistency(
+        int quantity, decimal? totalKg, decimal? minimum, decimal? maximum,
+        bool requireTotal)
+    {
+        const decimal maxGramPerCrab = 5000m;
+        if (requireTotal && totalKg is not > 0m)
+            throw AppException.BadRequest("Tổng trọng lượng phải lớn hơn 0.");
+
+        if (minimum > maxGramPerCrab || maximum > maxGramPerCrab)
+            throw AppException.BadRequest(
+                "Trọng lượng mỗi cua không được vượt 5.000 g.");
+
+        if (minimum is > 0m && maximum is > 0m && minimum > maximum)
+            throw AppException.BadRequest(
+                "Trọng lượng tối thiểu không được lớn hơn tối đa.");
+
+        if (quantity <= 0 || totalKg is not > 0m) return;
+
+        var totalGram = totalKg.Value * 1000m;
+        if (totalGram > quantity * maxGramPerCrab)
+            throw AppException.BadRequest(
+                "Tổng trọng lượng không được vượt 5.000 g × số lượng cua.");
+        if (minimum is > 0m && totalGram < quantity * minimum.Value)
+            throw AppException.BadRequest(
+                "Trọng lượng trung bình thấp hơn mức tối thiểu.");
+        if (maximum is > 0m && totalGram > quantity * maximum.Value)
+            throw AppException.BadRequest(
+                "Trọng lượng trung bình cao hơn mức tối đa.");
+    }
+
     private static decimal? NormalizeInboundDecimal(
         decimal? value,
         string fieldName,
@@ -1915,6 +1970,16 @@ return assignment.TargetQuantity;
             "problem" or "bad" or "covande" or "cóvấnđề" => "Problem",
             _ => "Good"
         };
+    }
+
+    private static string ValidateSupplierName(string? value)
+    {
+        var name = value?.Trim() ?? "";
+        if (name.Length == 0)
+            throw AppException.BadRequest("Vui lòng nhập nhà cung cấp.");
+        if (name.Length > 128)
+            throw AppException.BadRequest("Tên nhà cung cấp không được vượt quá 128 ký tự.");
+        return name;
     }
 
     private static string? TrimOrNull(string? v)
