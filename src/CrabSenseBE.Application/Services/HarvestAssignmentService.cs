@@ -15,18 +15,21 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
     private readonly FarmAreaScope _areas;
     private readonly HarvestRecorder _harvestRecorder;
     private readonly INotificationService _notifications;
+    private readonly HarvestSizeConfiguration? _sizeConfiguration;
 
     public HarvestAssignmentService(
         IUnitOfWork uow,
         ICurrentUserService currentUser,
         HarvestRecorder harvestRecorder,
-        INotificationService notifications)
+        INotificationService notifications,
+        HarvestSizeConfiguration? sizeConfiguration = null)
     {
         _uow = uow;
         _currentUser = currentUser;
         _harvestRecorder = harvestRecorder;
         _areas = new FarmAreaScope(uow, currentUser);
         _notifications = notifications;
+        _sizeConfiguration = sizeConfiguration;
     }
 
     //--------------------------------
@@ -378,8 +381,14 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             .Where(result => result.Outcome == HarvestAssignmentOutcome.Harvested)
             .ToList();
 
+        var sizeConfig = new HarvestSizeConfig(0, null, HarvestSizeThresholds.Default);
         if (harvestedResults.Count > 0)
         {
+            if (_sizeConfiguration is not null)
+                sizeConfig = await _sizeConfiguration.CurrentAsync(assignment.FarmingAreaId, ct);
+            foreach (var result in harvestedResults)
+                HarvestSizeConfiguration.VerifyVersion(sizeConfig, result.SizeConfigVersion);
+
             var harvestRequests = harvestedResults
                 .Select(result =>
                 {
@@ -422,6 +431,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                 line.EligibilityReason = null;
                 line.HarvestWeightGram = null;
                 line.HarvestGrade = null;
+                line.SizeConfigVersionId = null;
                 line.HarvestCarapaceLengthMm = null;
                 line.HarvestCarapaceWidthMm = null;
                 line.PendingHarvestedAt = null;
@@ -443,6 +453,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                 // Xóa dữ liệu thu hoạch cũ nếu Staff đổi lựa chọn sang nuôi tiếp.
                 line.HarvestWeightGram = null;
                 line.HarvestGrade = null;
+                line.SizeConfigVersionId = null;
                 line.HarvestCarapaceLengthMm = null;
                 line.HarvestCarapaceWidthMm = null;
                 line.PendingHarvestedAt = null;
@@ -466,7 +477,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                 line.PendingMoltingStage = null;
                 line.HarvestWeightGram = result.WeightGram;
                 // Ghi cỡ theo cân nặng khi nhân viên nộp kết quả.
-                line.HarvestGrade = HarvestSize.FromWeightGram(result.WeightGram!.Value);
+                line.HarvestGrade = HarvestSize.FromWeightGram(result.WeightGram!.Value, sizeConfig.Thresholds);
+                line.SizeConfigVersionId = sizeConfig.VersionId;
                 line.HarvestCarapaceLengthMm = result.CarapaceLengthMm;
                 line.HarvestCarapaceWidthMm = result.CarapaceWidthMm;
                 line.PendingHarvestedAt = result.HarvestedAt!.Value.UtcDateTime;
@@ -907,6 +919,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
 
                 // Giữ mã từ kết quả đã nộp, kể cả phiếu cũ dùng A/B/C.
                 harvestLine.Grade = line.HarvestGrade ?? harvestLine.Grade;
+                harvestLine.SizeConfigVersionId = line.SizeConfigVersionId;
                 harvestLine.HarvestAssignmentLineId = line.Id;
                 harvestLine.AssignmentLine = line;
                 line.HarvestLine = harvestLine;
@@ -1049,13 +1062,21 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
         _uow.HarvestAssignments.Update(assignment);
         await _uow.SaveChangesAsync(ct);
         // Gửi thông báo cho Manager nhiệm vụ đã hoàn tất.
+        // Chỉ gửi thông báo hoàn tất cho Manager đã giao nhiệm vụ.
         await _notifications.NotifyAsync(
-    NotificationTypeCodes.AssignmentCompleted,
-    $"Staff đã hoàn tất Assignment {assignment.AssignmentCode}: " +
-    $"{harvestedLines.Count} cua thu hoạch, {deferredLines.Count} cua tiếp tục nuôi, {diedLines.Count} cua tử vong.",
-    areaId: assignment.FarmingAreaId,
-    tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
-    ct: ct);
+            NotificationTypeCodes.AssignmentCompleted,
+            $"Nhân viên đã hoàn thành nhiệm vụ thu hoạch {assignment.AssignmentCode}: " +
+            $"{harvestedLines.Count} cua thu hoạch, " +
+            $"{deferredLines.Count} cua tiếp tục nuôi, " +
+            $"{diedLines.Count} cua đã chết.",
+            areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?>
+            {
+                ["targetType"] = "harvest_assignment",
+                ["targetId"] = assignment.Id.ToString()
+            },
+            ct: ct,
+            recipientUserIds: [assignment.AssignedByUserId]);
 
         return ApiResponse<HarvestAssignmentResultDto>.Ok(
             new HarvestAssignmentResultDto(

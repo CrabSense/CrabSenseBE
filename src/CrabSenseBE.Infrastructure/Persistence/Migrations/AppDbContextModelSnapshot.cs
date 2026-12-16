@@ -1960,11 +1960,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.ToTable("CrabLotInspectionAssignments", "be", t =>
                         {
-                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_ModeArea", "(\r\n    \"InspectionMode\" = 'SelfInspection'\r\n    AND \"FarmingAreaId\" IS NULL\r\n)\r\nOR\r\n(\r\n    \"InspectionMode\" = 'StaffInspection'\r\n    AND \"FarmingAreaId\" IS NOT NULL\r\n)");
+                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_ModeArea", "(\n    \"InspectionMode\" = 'SelfInspection'\n    AND \"FarmingAreaId\" IS NULL\n)\nOR\n(\n    \"InspectionMode\" = 'StaffInspection'\n    AND \"FarmingAreaId\" IS NOT NULL\n)");
 
-                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_ModeInspector", "(\r\n    \"InspectionMode\" = 'SelfInspection'\r\n    AND \"AssignedByUserId\" = \"InspectorUserId\"\r\n)\r\nOR\r\n(\r\n    \"InspectionMode\" = 'StaffInspection'\r\n    AND \"AssignedByUserId\" <> \"InspectorUserId\"\r\n)");
+                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_ModeInspector", "(\n    \"InspectionMode\" = 'SelfInspection'\n    AND \"AssignedByUserId\" = \"InspectorUserId\"\n)\nOR\n(\n    \"InspectionMode\" = 'StaffInspection'\n    AND \"AssignedByUserId\" <> \"InspectorUserId\"\n)");
 
-                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_SelfInspectionStatus", "\"InspectionMode\" <> 'SelfInspection'\r\nOR \"Status\" = 'Completed'");
+                            t.HasCheckConstraint("CK_CrabLotInspectionAssignments_SelfInspectionStatus", "\"InspectionMode\" <> 'SelfInspection'\nOR \"Status\" = 'Completed'");
                         });
                 });
 
@@ -2064,21 +2064,21 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.ToTable("CrabLotInspectionReports", "be", t =>
                         {
-                            t.HasCheckConstraint("CK_CrabLotInspectionReports_DeclaredQuantity", "\"DeclaredQuantity\" > 0\r\nAND \"DeclaredDeadOnArrival\" >= 0\r\nAND \"DeclaredDeadOnArrival\" <= \"DeclaredQuantity\"");
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_DeclaredQuantity", "\"DeclaredQuantity\" > 0\nAND \"DeclaredDeadOnArrival\" >= 0\nAND \"DeclaredDeadOnArrival\" <= \"DeclaredQuantity\"");
 
-                            t.HasCheckConstraint("CK_CrabLotInspectionReports_GoodQuantity", "\"Result\" <> 'Good'\r\nOR \"ActualQuantity\" > \"ActualDeadOnArrival\"");
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_GoodQuantity", "\"Result\" <> 'Good'\nOR \"ActualQuantity\" > \"ActualDeadOnArrival\"");
 
-                            t.HasCheckConstraint("CK_CrabLotInspectionReports_Quantity", "\"ActualQuantity\" > 0\r\nAND \"ActualDeadOnArrival\" >= 0\r\nAND \"ActualDeadOnArrival\" <= \"ActualQuantity\"");
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_Quantity", "\"ActualQuantity\" > 0\nAND \"ActualDeadOnArrival\" >= 0\nAND \"ActualDeadOnArrival\" <= \"ActualQuantity\"");
 
-                            t.HasCheckConstraint("CK_CrabLotInspectionReports_RejectionReason", "\"Result\" = 'Bad'\r\nOR \"RejectionReason\" IS NULL");
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_RejectionReason", "\"Result\" = 'Bad'\nOR \"RejectionReason\" IS NULL");
 
                             t.HasCheckConstraint("CK_CrabLotInspectionReports_Result", "\"Result\" IN ('Good', 'Bad')");
 
-                            t.HasCheckConstraint("CK_CrabLotInspectionReports_ReviewState", "(\r\n    \"Status\" = 'Submitted'\r\n    AND \"ReviewedByUserId\" IS NULL\r\n    AND \"ReviewedAt\" IS NULL\r\n)\r\nOR\r\n(\r\n    \"Status\" IN ('Accepted', 'ChangesRequested')\r\n    AND \"ReviewedByUserId\" IS NOT NULL\r\n    AND \"ReviewedAt\" IS NOT NULL\r\n)");
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_ReviewState", "(\n    \"Status\" = 'Submitted'\n    AND \"ReviewedByUserId\" IS NULL\n    AND \"ReviewedAt\" IS NULL\n)\nOR\n(\n    \"Status\" IN ('Accepted', 'ChangesRequested')\n    AND \"ReviewedByUserId\" IS NOT NULL\n    AND \"ReviewedAt\" IS NOT NULL\n)");
 
                             t.HasCheckConstraint("CK_CrabLotInspectionReports_Revision", "\"RevisionNumber\" >= 1");
 
-                            t.HasCheckConstraint("CK_CrabLotInspectionReports_Status", "\"Status\" IN (\r\n    'Submitted',\r\n    'Accepted',\r\n    'ChangesRequested'\r\n)");
+                            t.HasCheckConstraint("CK_CrabLotInspectionReports_Status", "\"Status\" IN (\n    'Submitted',\n    'Accepted',\n    'ChangesRequested'\n)");
                         });
                 });
 
@@ -2153,11 +2153,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_CrabLotStockingAssignments_ManagerStaff", "\"AssignedByUserId\" <> \"AssignedStaffUserId\"");
 
-                            t.HasCheckConstraint("CK_CrabLotStockingAssignments_StartTime", "\"StartedAt\" IS NULL\r\nOR \"StartedAt\" >= \"AssignedAt\"");
+                            t.HasCheckConstraint("CK_CrabLotStockingAssignments_StartTime", "\"StartedAt\" IS NULL\nOR \"StartedAt\" >= \"AssignedAt\"");
 
-                            t.HasCheckConstraint("CK_CrabLotStockingAssignments_StartedState", "(\r\n    \"Status\" = 'Assigned'\r\n    AND \"StartedAt\" IS NULL\r\n)\r\nOR\r\n(\r\n    \"Status\" IN (\r\n        'InProgress',\r\n        'SummarySubmitted',\r\n        'Completed'\r\n    )\r\n    AND \"StartedAt\" IS NOT NULL\r\n)");
+                            t.HasCheckConstraint("CK_CrabLotStockingAssignments_StartedState", "(\n    \"Status\" = 'Assigned'\n    AND \"StartedAt\" IS NULL\n)\nOR\n(\n    \"Status\" IN (\n        'InProgress',\n        'SummarySubmitted',\n        'Completed'\n    )\n    AND \"StartedAt\" IS NOT NULL\n)");
 
-                            t.HasCheckConstraint("CK_CrabLotStockingAssignments_Status", "\"Status\" IN (\r\n    'Assigned',\r\n    'InProgress',\r\n    'SummarySubmitted',\r\n    'Completed'\r\n)");
+                            t.HasCheckConstraint("CK_CrabLotStockingAssignments_Status", "\"Status\" IN (\n    'Assigned',\n    'InProgress',\n    'SummarySubmitted',\n    'Completed'\n)");
 
                             t.HasCheckConstraint("CK_CrabLotStockingAssignments_TargetQuantity", "\"TargetQuantity\" > 0");
                         });
@@ -2269,15 +2269,15 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.ToTable("CrabLotStockingSummaries", "be", t =>
                         {
-                            t.HasCheckConstraint("CK_CrabLotStockingSummaries_Counts", "\"RegisteredCount\" > 0\r\nAND \"BoxCount\" > 0\r\nAND \"BoxCount\" <= \"RegisteredCount\"");
+                            t.HasCheckConstraint("CK_CrabLotStockingSummaries_Counts", "\"RegisteredCount\" > 0\nAND \"BoxCount\" > 0\nAND \"BoxCount\" <= \"RegisteredCount\"");
 
-                            t.HasCheckConstraint("CK_CrabLotStockingSummaries_DraftMetadata", "\"Status\" <> 'Draft'\r\nOR\r\n(\r\n    \"SubmittedByUserId\" IS NULL\r\n    AND \"SubmittedAt\" IS NULL\r\n    AND \"ReviewedByUserId\" IS NULL\r\n    AND \"ReviewedAt\" IS NULL\r\n    AND \"ReviewNotes\" IS NULL\r\n)");
+                            t.HasCheckConstraint("CK_CrabLotStockingSummaries_DraftMetadata", "\"Status\" <> 'Draft'\nOR\n(\n    \"SubmittedByUserId\" IS NULL\n    AND \"SubmittedAt\" IS NULL\n    AND \"ReviewedByUserId\" IS NULL\n    AND \"ReviewedAt\" IS NULL\n    AND \"ReviewNotes\" IS NULL\n)");
 
                             t.HasCheckConstraint("CK_CrabLotStockingSummaries_Fingerprint", "\"SourceFingerprint\" ~ '^[0-9a-f]{64}$'");
 
                             t.HasCheckConstraint("CK_CrabLotStockingSummaries_Revision", "\"Revision\" > 0");
 
-                            t.HasCheckConstraint("CK_CrabLotStockingSummaries_SubmissionMetadata", "(\r\n    \"SubmittedByUserId\" IS NULL\r\n    AND \"SubmittedAt\" IS NULL\r\n)\r\nOR\r\n(\r\n    \"SubmittedByUserId\" IS NOT NULL\r\n    AND \"SubmittedAt\" IS NOT NULL\r\n)");
+                            t.HasCheckConstraint("CK_CrabLotStockingSummaries_SubmissionMetadata", "(\n    \"SubmittedByUserId\" IS NULL\n    AND \"SubmittedAt\" IS NULL\n)\nOR\n(\n    \"SubmittedByUserId\" IS NOT NULL\n    AND \"SubmittedAt\" IS NOT NULL\n)");
 
                             t.HasCheckConstraint("CK_CrabLotStockingSummaries_TotalWeight", "\"TotalInitialWeightGram\" > 0");
 
@@ -2622,6 +2622,7 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("MacAddress")
+                        .IsConcurrencyToken()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
@@ -2993,6 +2994,64 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasIndex("DeviceCode", "Status", "CreatedAt");
 
                     b.ToTable("EdgeCommands", "be");
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.FarmHarvestSizeVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AppliedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("AppliedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<decimal>("ExtraLargeMaxGram")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
+                    b.Property<Guid>("FarmId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("LargeMaxGram")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
+                    b.Property<decimal>("MediumMaxGram")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
+                    b.Property<decimal>("SmallMaxGram")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
+                    b.Property<decimal>("SmallMinGram")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AppliedByUserId");
+
+                    b.HasIndex("FarmId", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("UX_FarmHarvestSizeVersions_Farm_Version");
+
+                    b.ToTable("FarmHarvestSizeVersions", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_FarmHarvestSizeVersions_ThresholdOrder", "\"SmallMinGram\" > 0 AND \"SmallMinGram\" < \"SmallMaxGram\"\nAND \"SmallMaxGram\" < \"MediumMaxGram\" AND \"MediumMaxGram\" < \"LargeMaxGram\"\nAND \"LargeMaxGram\" < \"ExtraLargeMaxGram\"");
+                        });
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.FarmKiosk", b =>
@@ -4061,6 +4120,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<Guid?>("SizeConfigVersionId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("text");
@@ -4075,6 +4137,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasIndex("CrabId")
                         .IsUnique()
                         .HasFilter("\"Status\" IN ('Assigned', 'Eligible', 'InProgress')");
+
+                    b.HasIndex("SizeConfigVersionId");
 
                     b.HasIndex("HarvestAssignmentId", "CrabId")
                         .IsUnique();
@@ -4149,6 +4213,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("RowName")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("SizeConfigVersionId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -4166,6 +4233,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasFilter("\"HarvestAssignmentLineId\" IS NOT NULL");
 
                     b.HasIndex("HarvestVoucherId");
+
+                    b.HasIndex("SizeConfigVersionId");
 
                     b.ToTable("HarvestLines", "be");
                 });
@@ -4758,6 +4827,15 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("ReadAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("TargetAreaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("TargetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TargetType")
+                        .HasColumnType("text");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasColumnType("text");
@@ -4777,12 +4855,6 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasIndex("AlertId");
 
                     b.HasIndex("UserId", "TypeCode");
-
-                    b.Property<Guid?>("TargetAreaId").HasColumnType("uuid");
-
-                    b.Property<Guid?>("TargetId").HasColumnType("uuid");
-
-                    b.Property<string>("TargetType").HasColumnType("text");
 
                     b.ToTable("Notifications", "be");
                 });
@@ -8002,6 +8074,21 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Navigation("FarmingArea");
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.FarmHarvestSizeVersion", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("AppliedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.FarmingArea", null)
+                        .WithMany()
+                        .HasForeignKey("FarmId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.FarmKiosk", b =>
                 {
                     b.HasOne("CrabSenseBE.Domain.Entities.FarmingArea", "FarmingArea")
@@ -8297,6 +8384,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("CrabSenseBE.Domain.Entities.FarmHarvestSizeVersion", null)
+                        .WithMany()
+                        .HasForeignKey("SizeConfigVersionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Assignment");
 
                     b.Navigation("Crab");
@@ -8322,6 +8414,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasForeignKey("HarvestVoucherId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.FarmHarvestSizeVersion", null)
+                        .WithMany()
+                        .HasForeignKey("SizeConfigVersionId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("AssignmentLine");
 

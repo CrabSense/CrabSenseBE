@@ -302,6 +302,30 @@ public class AppDbContext : DbContext
 
         // Schema riêng — không đụng bảng Cap_Ras snake_case trong public
         modelBuilder.HasDefaultSchema("be");
+
+        modelBuilder.Entity<FarmHarvestSizeVersion>(entity =>
+        {
+            entity.ToTable("FarmHarvestSizeVersions", table => table.HasCheckConstraint(
+                "CK_FarmHarvestSizeVersions_ThresholdOrder",
+                """
+                "SmallMinGram" > 0 AND "SmallMinGram" < "SmallMaxGram"
+                AND "SmallMaxGram" < "MediumMaxGram" AND "MediumMaxGram" < "LargeMaxGram"
+                AND "LargeMaxGram" < "ExtraLargeMaxGram"
+                """));
+            entity.HasIndex(x => new { x.FarmId, x.Version }).IsUnique()
+                .HasDatabaseName("UX_FarmHarvestSizeVersions_Farm_Version");
+            entity.HasOne<FarmingArea>().WithMany().HasForeignKey(x => x.FarmId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.AppliedByUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.Property(x => x.SmallMinGram).HasPrecision(10, 2);
+            entity.Property(x => x.SmallMaxGram).HasPrecision(10, 2);
+            entity.Property(x => x.MediumMaxGram).HasPrecision(10, 2);
+            entity.Property(x => x.LargeMaxGram).HasPrecision(10, 2);
+            entity.Property(x => x.ExtraLargeMaxGram).HasPrecision(10, 2);
+        });
+        modelBuilder.Entity<HarvestAssignmentLine>().HasOne<FarmHarvestSizeVersion>().WithMany()
+            .HasForeignKey(x => x.SizeConfigVersionId).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<HarvestLine>().HasOne<FarmHarvestSizeVersion>().WithMany()
+            .HasForeignKey(x => x.SizeConfigVersionId).OnDelete(DeleteBehavior.Restrict);
         WaterBenchModel.Configure(modelBuilder);
         modelBuilder.Entity<WaterTrainingSample>().HasOne<WaterColorCalibration>().WithMany().HasForeignKey(x => x.CalibrationId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<WaterTrainingSample>().HasOne<MediaAsset>().WithMany().HasForeignKey(x => x.MediaId).OnDelete(DeleteBehavior.Restrict);

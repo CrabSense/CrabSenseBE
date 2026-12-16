@@ -106,7 +106,8 @@ public record CreateHarvestVoucherRequest(
     Guid? FarmingAreaId = null,
     string? PerformedByName = null,
     IEnumerable<string>? PhotoUrls = null,
-    string? Status = null
+    string? Status = null,
+    int? SizeConfigVersion = null
 );
 
 public record HarvestLineRequest(
@@ -280,7 +281,8 @@ public record HarvestAssignmentResultRequest(
     IReadOnlyList<string>? PhotoUrls = null,
     bool MoltConfirmed = false, // để biết cua thu hoạch do lột hay do hết ngày quy định nhưng vẫn chưa lột
     string? CurrentCondition = null,
-    string? CurrentMoltingStage = null);
+    string? CurrentMoltingStage = null,
+    int? SizeConfigVersion = null);
 
 public record SubmitHarvestAssignmentResultsRequest(
     IReadOnlyCollection<HarvestAssignmentResultRequest> Lines,

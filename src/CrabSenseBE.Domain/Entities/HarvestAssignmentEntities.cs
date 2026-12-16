@@ -36,6 +36,7 @@ public class HarvestAssignment : BaseEntity
 
 public class HarvestAssignmentLine : BaseEntity
 {
+    public Guid? SizeConfigVersionId { get; set; }
     public Guid HarvestAssignmentId { get; set; }
     public Guid CrabId { get; set; }
 

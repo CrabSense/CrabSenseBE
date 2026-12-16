@@ -379,14 +379,41 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Equal(crab.Id, Assert.Single(fixture.MoltingRecords).CrabId);
         Assert.Single(fixture.Vouchers);
         Assert.Equal("PendingInbound", Assert.Single(fixture.FrozenCrabItems).StockState);
-        fixture.Notifications.Verify(n => n.NotifyAsync(
-                NotificationTypeCodes.AssignmentCompleted, It.IsAny<string>(), null,
-                assignment.FarmingAreaId, null,
-                It.Is<IReadOnlyDictionary<string, string?>?>(tokens =>
-                    tokens != null && tokens["targetType"] == "harvest_assignment"
-                        && tokens["targetId"] == assignment.Id.ToString()),
-                It.IsAny<CancellationToken>(), null),
-            Times.Once);
+        VerifyCompletionNotification(fixture, assignment);
+    }
+
+    [Fact]
+    public async Task SubmitResults_RequiresReviewWhenSizeConfigurationChanges()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var versions = new List<FarmHarvestSizeVersion>();
+        fixture.UnitOfWork.Setup(x => x.FarmHarvestSizeVersions)
+            .Returns(CreateRepository(versions).Object);
+        var configuration = new HarvestSizeConfiguration(fixture.UnitOfWork.Object);
+        var service = fixture.CreateService(configuration);
+        var original = await configuration.CurrentAsync(fixture.Assignment.FarmingAreaId, default);
+
+        var line = new HarvestAssignmentResultRequest(
+            AssignmentLineId: fixture.Lines[0].Id,
+            Outcome: HarvestAssignmentOutcome.Harvested,
+            WeightGram: 125,
+            CarapaceLengthMm: 72,
+            CarapaceWidthMm: 85,
+            HarvestedAt: DateTimeOffset.UtcNow,
+            SizeConfigVersion: original.Version);
+        var updated = await configuration.ApplyAsync(fixture.Assignment.FarmingAreaId,
+            fixture.StaffAccount.Id, original.Version, new(70, 100, 130, 150, 200), default);
+
+        var failure = await Assert.ThrowsAsync<AppException>(() => service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id, new([line])));
+        Assert.Equal(409, failure.StatusCode);
+        Assert.Null(fixture.Lines[0].HarvestGrade);
+        Assert.Empty(fixture.Vouchers);
+
+        await service.SubmitAssignmentResultsAsync(fixture.Assignment.Id,
+            new([line with { SizeConfigVersion = updated.Version }]));
+        Assert.Equal("M", fixture.Lines[0].HarvestGrade);
+        Assert.Equal(updated.VersionId, fixture.Lines[0].SizeConfigVersionId);
     }
 
     [Fact]
@@ -677,6 +704,7 @@ public sealed class HarvestAssignmentServiceTests
             .CrabStatusHistories.Query());
         Assert.Equal(CrabCondition.Normal, history.OldCondition);
         Assert.Equal(CrabCondition.Premolt, history.NewCondition);
+        VerifyCompletionNotification(fixture, fixture.Assignment);
     }
 
     [Fact]
@@ -851,6 +879,7 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Empty(fixture.Vouchers);
         Assert.Null(result.Data!.VoucherId);
         Assert.Equal(1, result.Data.DiedCount);
+        VerifyCompletionNotification(fixture, fixture.Assignment);
     }
 
     [Fact]
@@ -971,16 +1000,7 @@ public sealed class HarvestAssignmentServiceTests
     fixture.Assignment.Id,
     new CompleteHarvestAssignmentRequest("Thu hoạch theo task"));
 
-        fixture.Notifications.Verify(n => n.NotifyAsync(
-                NotificationTypeCodes.AssignmentCompleted,
-                It.IsAny<string>(),
-                It.IsAny<Guid?>(),
-                fixture.Assignment.FarmingAreaId,
-                It.IsAny<string?>(),
-                It.IsAny<IReadOnlyDictionary<string, string?>?>(),
-                It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyCollection<Guid>?>()),
-            Times.Once);
+        VerifyCompletionNotification(fixture, fixture.Assignment);
 
         Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
         Assert.NotNull(fixture.Assignment.CompletedAt);
@@ -1730,6 +1750,29 @@ public sealed class HarvestAssignmentServiceTests
     }
 
 
+    private static void VerifyCompletionNotification(Fixture fixture, HarvestAssignment assignment)
+    {
+        // Chỉ có một lần gửi thông báo hoàn tất, với đúng người giao và đúng nhiệm vụ.
+        Assert.Single(fixture.Notifications.Invocations.Where(call =>
+            call.Method.Name == nameof(INotificationService.NotifyAsync)
+            && Equals(call.Arguments[0], NotificationTypeCodes.AssignmentCompleted)));
+
+        fixture.Notifications.Verify(service => service.NotifyAsync(
+                NotificationTypeCodes.AssignmentCompleted,
+                It.Is<string>(message => message.Contains(assignment.AssignmentCode)),
+                null,
+                assignment.FarmingAreaId,
+                null,
+                It.Is<IReadOnlyDictionary<string, string?>?>(tokens =>
+                    tokens != null && tokens["targetType"] == "harvest_assignment"
+                        && tokens["targetId"] == assignment.Id.ToString()),
+                It.IsAny<CancellationToken>(),
+                It.Is<IReadOnlyCollection<Guid>?>(recipients =>
+                    recipients != null && recipients.Count == 1
+                        && recipients.Contains(assignment.AssignedByUserId))),
+            Times.Once);
+    }
+
     private sealed class Fixture
     {
         private readonly Mock<ICurrentUserService> _currentUser = new();
@@ -1758,6 +1801,9 @@ public sealed class HarvestAssignmentServiceTests
         public Mock<IUnitOfWork> UnitOfWork { get; } = new();
         public Mock<IRepository<HarvestVoucher>> VoucherRepository { get; }
         public HarvestAssignmentService Service { get; }
+        public HarvestAssignmentService CreateService(HarvestSizeConfiguration configuration) =>
+            new(UnitOfWork.Object, _currentUser.Object,
+                new HarvestRecorder(UnitOfWork.Object, _currentUser.Object), Notifications.Object, configuration);
         public HarvestAssignment Assignment { get; }
         public List<HarvestAssignmentLine> Lines { get; }
         public List<Crab> Crabs { get; }

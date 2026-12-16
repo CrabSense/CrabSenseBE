@@ -106,6 +106,7 @@ public interface IUnitOfWork : IDisposable
     IRepository<KioskProvisioningCode> KioskProvisioningCodes { get; }
     IRepository<KioskCredential> KioskCredentials { get; }
 
+    IRepository<FarmHarvestSizeVersion> FarmHarvestSizeVersions { get; }
     IRepository<HarvestAssignment> HarvestAssignments { get; }
     IRepository<HarvestAssignmentLine> HarvestAssignmentLines { get; }
     // 2026-12-01 10:03 (+07): việc kiểm tra hộp.
