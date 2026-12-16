@@ -1,0 +1,130 @@
+using System.Text;
+using CrabSenseBE.Application.Common;
+using PureHDF;
+
+namespace CrabSenseBE.Api.Services;
+
+internal static class KioskHdf5Reader
+{
+    internal const int MaxRows = 5000;
+    internal const int MaxTextBytes = 256;
+    internal static bool IsSource(string source) => source is "sensor" or "ups" or "edge-v2" or "waterbench";
+
+    internal sealed record Row(DateTimeOffset MeasuredAt, string Source, string DeviceCode,
+        string SensorCode, double Value, string Unit, int Pin, string EventId);
+
+    internal sealed record Sample(long TimeMs, string Source, string DeviceCode,
+        string SensorCode, double Value, string Unit, int Pin, string EventId);
+
+    // Construct the known Kiosk format before parsing any uploaded HDF5 bytes.
+    internal static void WriteCanonical(Stream stream, IReadOnlyList<Sample> samples)
+    {
+        if (samples.Count is 0 or > MaxRows || samples.Any(x => x is null
+            || !double.IsFinite(x.Value) || !IsSource(x.Source)
+            || string.IsNullOrWhiteSpace(x.DeviceCode) || string.IsNullOrWhiteSpace(x.SensorCode)
+            || string.IsNullOrWhiteSpace(x.EventId) || x.Unit is null
+            || x.TimeMs is < -62135596800000 or > 253402300799999))
+            throw AppException.BadRequest("Danh sách mẫu HDF5 không hợp lệ.");
+
+        byte[,] Text(Func<Sample, string> select)
+        {
+            var text = samples.Select(select).ToArray();
+            if (text.Any(value => value.Contains('\0') || Encoding.UTF8.GetByteCount(value) > MaxTextBytes))
+                throw AppException.BadRequest("Trường văn bản trong mẫu HDF5 không hợp lệ.");
+            var values = text.Select(Encoding.UTF8.GetBytes).ToArray();
+            var width = Math.Max(1, values.Max(value => value.Length));
+            var data = new byte[values.Length, width];
+            for (var row = 0; row < values.Length; row++)
+                for (var column = 0; column < values[row].Length; column++)
+                    data[row, column] = values[row][column];
+            return data;
+        }
+
+        var file = new H5File
+        {
+            ["schema_version"] = 1,
+            ["measurements"] = new H5Group
+            {
+                ["time_unix_ms"] = samples.Select(x => x.TimeMs).ToArray(),
+                ["value"] = samples.Select(x => x.Value).ToArray(),
+                ["pin"] = samples.Select(x => x.Pin).ToArray(),
+                ["source"] = Text(x => x.Source),
+                ["device_code"] = Text(x => x.DeviceCode),
+                ["sensor_code"] = Text(x => x.SensorCode),
+                ["unit"] = Text(x => x.Unit),
+                ["event_id"] = Text(x => x.EventId)
+            }
+        };
+        file.Write(stream);
+    }
+
+    internal static IReadOnlyList<Row> Read(Stream stream)
+    {
+        try
+        {
+            using var file = H5File.Open(stream, leaveOpen: true);
+            if (file.Dataset("schema_version").Read<int>() != 1)
+                throw new InvalidDataException("Unsupported archive schema.");
+
+            var data = file.Group("measurements");
+            var time = data.Dataset("time_unix_ms");
+            var size = time.Space.Dimensions;
+            if (size.Length != 1 || size[0] is 0 or > MaxRows)
+                throw new InvalidDataException("Invalid measurement count.");
+            var count = checked((int)size[0]);
+
+            T[] Column<T>(string name)
+            {
+                var dataset = data.Dataset(name);
+                var dims = dataset.Space.Dimensions;
+                if (dims.Length != 1 || dims[0] != (ulong)count)
+                    throw new InvalidDataException("Invalid column length.");
+                return dataset.Read<T[]>();
+            }
+
+            string[] TextColumn(string name)
+            {
+                var dataset = data.Dataset(name);
+                var dims = dataset.Space.Dimensions;
+                if (dims.Length != 2 || dims[0] != (ulong)count || dims[1] is 0 or > MaxTextBytes)
+                    throw new InvalidDataException("Invalid text column dimensions.");
+                var bytes = dataset.Read<byte[,]>();
+                var buffer = new byte[checked((int)dims[1])];
+                var utf8 = new UTF8Encoding(false, true);
+                var values = new string[count];
+                for (var row = 0; row < count; row++)
+                {
+                    var length = 0;
+                    for (; length < buffer.Length && bytes[row, length] != 0; length++)
+                        buffer[length] = bytes[row, length];
+                    values[row] = utf8.GetString(buffer, 0, length);
+                }
+                return values;
+            }
+
+            var timestamps = time.Read<long[]>();
+            var values = Column<double>("value");
+            var pins = Column<int>("pin");
+            var sources = TextColumn("source");
+            var devices = TextColumn("device_code");
+            var sensors = TextColumn("sensor_code");
+            var units = TextColumn("unit");
+            var events = TextColumn("event_id");
+            var rows = new Row[count];
+            for (var i = 0; i < count; i++)
+            {
+                if (!double.IsFinite(values[i]) || !IsSource(sources[i])
+                    || string.IsNullOrEmpty(devices[i]) || string.IsNullOrEmpty(sensors[i])
+                    || string.IsNullOrEmpty(events[i]))
+                    throw new InvalidDataException("Invalid archived measurement.");
+                rows[i] = new(DateTimeOffset.FromUnixTimeMilliseconds(timestamps[i]), sources[i],
+                    devices[i], sensors[i], values[i], units[i], pins[i], events[i]);
+            }
+            return rows;
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            throw AppException.BadRequest("File HDF5 không đúng cấu trúc lưu trữ Kiosk phiên bản 1.");
+        }
+    }
+}

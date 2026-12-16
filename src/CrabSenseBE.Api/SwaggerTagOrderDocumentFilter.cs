@@ -120,7 +120,7 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
         if (Is("api/controllers") || Is("api/devices") || Is("api/iot/controllers")
             || Is("api/iot/relay-state"))
             return "21. IoT - Controllers & Devices";
-        if (Is("api/kiosks") || Is("api/provision") || Is("api/sync")
+        if (Is("api/kiosks") || Is("api/kiosk-archives/edge") || Is("api/provision") || Is("api/sync")
             || Is("api/v1/sync") || Is("api/v1/synchronization") || Is("api/edge/commands"))
             return "22. IoT - Kiosks & Edge Sync";
         if (Is("api/areas") || Is("api/water-systems"))
@@ -154,7 +154,7 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
         if (Is("api/dashboard") || Is("api/reports"))
             return "70. Dashboard & Reports";
 
-        if (Is("api/admin/db") || Is("api/storage"))
+        if (Is("api/admin/db") || Is("api/storage") || Is("api/kiosk-archives"))
             return "81. System - Backups & Storage";
         if (Is("api/media"))
             return "82. System - Media";
