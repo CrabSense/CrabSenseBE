@@ -227,9 +227,14 @@ public class AiOpsService : IAiOpsService
             ?? throw AppException.NotFound("AI detection");
 
         if (detection.FarmingAreaId is Guid areaId)
-            await _areas.EnsureAsync(areaId, manage: false, ct);
+            await _areas.EnsureReadAsync(areaId, ct);
         else if (detection.BoxId is Guid boxId)
-            await _areas.EnsureBoxAsync(boxId, manage: false, ct);
+        {
+            var box = await _uow.Boxes.GetByIdAsync(boxId, ct)
+                ?? throw AppException.NotFound("Box");
+            var boxAreaId = await _areas.AreaIdOfBoxAsync(box, ct);
+            await _areas.EnsureReadAsync(boxAreaId, ct);
+        }
         else if (detection.MediaId is Guid mediaId)
         {
             var media = await _uow.MediaAssets.GetByIdAsync(mediaId, ct)
