@@ -24,15 +24,28 @@ public class OperationLogService : IOperationLogService
         var allowedAreas = await _areas.SelectionAsync(farmingAreaId, ct);
         var boxes = await GetBoxesForAreasAsync(allowedAreas, ct);
         var endOfDay = DateTime.UtcNow.Date.AddDays(1).AddTicks(-1);
+        var moltingBoxIds = boxes
+            .Where(box => string.Equals(box.Status, BoxStatuses.Molting, StringComparison.OrdinalIgnoreCase))
+            .Select(box => box.Id)
+            .ToHashSet();
+        var moltingAtByBox = (await _uow.BoxStatusHistories.FindAsync(
+                history => moltingBoxIds.Contains(history.BoxId)
+                    && string.Equals(history.NewStatus, BoxStatuses.Molting, StringComparison.OrdinalIgnoreCase),
+                ct))
+            .GroupBy(history => history.BoxId)
+            .ToDictionary(group => group.Key, group => group.Max(history => history.ChangedAt));
 
         foreach (var box in boxes.Where(b =>
                      string.Equals(b.Status, BoxStatuses.Molting, StringComparison.OrdinalIgnoreCase)))
         {
+            var moltAt = moltingAtByBox.TryGetValue(box.Id, out var historyAt)
+                ? historyAt
+                : box.UpdatedAt ?? box.CreatedAt;
             tasks.Add(new OperationTaskDto(
                 Id: $"molt-{box.Id}",
                 Title: "Kiểm tra / thu hoạch cua lột",
                 Target: box.Code,
-                Deadline: endOfDay,
+                Deadline: moltAt.AddHours(3),
                 Priority: "high",
                 IsCompleted: false));
         }

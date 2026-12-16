@@ -158,6 +158,7 @@ public class FarmOperationService : IFarmOperationService
 
         var op = new FarmOperation
         {
+            Id = req.Id ?? Guid.NewGuid(),
             Type = req.Type.Trim(),
             BoxIdsJson = JsonSerializer.Serialize(boxIds, JsonOpts),
             CrabIdsJson = JsonSerializer.Serialize(crabIds, JsonOpts),
