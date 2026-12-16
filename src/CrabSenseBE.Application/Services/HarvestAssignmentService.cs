@@ -1049,13 +1049,21 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
         _uow.HarvestAssignments.Update(assignment);
         await _uow.SaveChangesAsync(ct);
         // Gửi thông báo cho Manager nhiệm vụ đã hoàn tất.
+        // Chỉ gửi thông báo hoàn tất cho Manager đã giao nhiệm vụ.
         await _notifications.NotifyAsync(
-    NotificationTypeCodes.AssignmentCompleted,
-    $"Staff đã hoàn tất Assignment {assignment.AssignmentCode}: " +
-    $"{harvestedLines.Count} cua thu hoạch, {deferredLines.Count} cua tiếp tục nuôi, {diedLines.Count} cua tử vong.",
-    areaId: assignment.FarmingAreaId,
-    tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
-    ct: ct);
+            NotificationTypeCodes.AssignmentCompleted,
+            $"Nhân viên đã hoàn thành nhiệm vụ thu hoạch {assignment.AssignmentCode}: " +
+            $"{harvestedLines.Count} cua thu hoạch, " +
+            $"{deferredLines.Count} cua tiếp tục nuôi, " +
+            $"{diedLines.Count} cua đã chết.",
+            areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?>
+            {
+                ["targetType"] = "harvest_assignment",
+                ["targetId"] = assignment.Id.ToString()
+            },
+            ct: ct,
+            recipientUserIds: [assignment.AssignedByUserId]);
 
         return ApiResponse<HarvestAssignmentResultDto>.Ok(
             new HarvestAssignmentResultDto(

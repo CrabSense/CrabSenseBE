@@ -379,14 +379,7 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Equal(crab.Id, Assert.Single(fixture.MoltingRecords).CrabId);
         Assert.Single(fixture.Vouchers);
         Assert.Equal("PendingInbound", Assert.Single(fixture.FrozenCrabItems).StockState);
-        fixture.Notifications.Verify(n => n.NotifyAsync(
-                NotificationTypeCodes.AssignmentCompleted, It.IsAny<string>(), null,
-                assignment.FarmingAreaId, null,
-                It.Is<IReadOnlyDictionary<string, string?>?>(tokens =>
-                    tokens != null && tokens["targetType"] == "harvest_assignment"
-                        && tokens["targetId"] == assignment.Id.ToString()),
-                It.IsAny<CancellationToken>(), null),
-            Times.Once);
+        VerifyCompletionNotification(fixture, assignment);
     }
 
     [Fact]
@@ -677,6 +670,7 @@ public sealed class HarvestAssignmentServiceTests
             .CrabStatusHistories.Query());
         Assert.Equal(CrabCondition.Normal, history.OldCondition);
         Assert.Equal(CrabCondition.Premolt, history.NewCondition);
+        VerifyCompletionNotification(fixture, fixture.Assignment);
     }
 
     [Fact]
@@ -851,6 +845,7 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Empty(fixture.Vouchers);
         Assert.Null(result.Data!.VoucherId);
         Assert.Equal(1, result.Data.DiedCount);
+        VerifyCompletionNotification(fixture, fixture.Assignment);
     }
 
     [Fact]
@@ -971,16 +966,7 @@ public sealed class HarvestAssignmentServiceTests
     fixture.Assignment.Id,
     new CompleteHarvestAssignmentRequest("Thu hoạch theo task"));
 
-        fixture.Notifications.Verify(n => n.NotifyAsync(
-                NotificationTypeCodes.AssignmentCompleted,
-                It.IsAny<string>(),
-                It.IsAny<Guid?>(),
-                fixture.Assignment.FarmingAreaId,
-                It.IsAny<string?>(),
-                It.IsAny<IReadOnlyDictionary<string, string?>?>(),
-                It.IsAny<CancellationToken>(),
-                It.IsAny<IReadOnlyCollection<Guid>?>()),
-            Times.Once);
+        VerifyCompletionNotification(fixture, fixture.Assignment);
 
         Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
         Assert.NotNull(fixture.Assignment.CompletedAt);
@@ -1729,6 +1715,29 @@ public sealed class HarvestAssignmentServiceTests
             Times.Never);
     }
 
+
+    private static void VerifyCompletionNotification(Fixture fixture, HarvestAssignment assignment)
+    {
+        // Chỉ có một lần gửi thông báo hoàn tất, với đúng người giao và đúng nhiệm vụ.
+        Assert.Single(fixture.Notifications.Invocations.Where(call =>
+            call.Method.Name == nameof(INotificationService.NotifyAsync)
+            && Equals(call.Arguments[0], NotificationTypeCodes.AssignmentCompleted)));
+
+        fixture.Notifications.Verify(service => service.NotifyAsync(
+                NotificationTypeCodes.AssignmentCompleted,
+                It.Is<string>(message => message.Contains(assignment.AssignmentCode)),
+                null,
+                assignment.FarmingAreaId,
+                null,
+                It.Is<IReadOnlyDictionary<string, string?>?>(tokens =>
+                    tokens != null && tokens["targetType"] == "harvest_assignment"
+                        && tokens["targetId"] == assignment.Id.ToString()),
+                It.IsAny<CancellationToken>(),
+                It.Is<IReadOnlyCollection<Guid>?>(recipients =>
+                    recipients != null && recipients.Count == 1
+                        && recipients.Contains(assignment.AssignedByUserId))),
+            Times.Once);
+    }
 
     private sealed class Fixture
     {
