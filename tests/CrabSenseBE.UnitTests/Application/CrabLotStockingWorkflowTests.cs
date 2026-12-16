@@ -2219,6 +2219,9 @@ public async Task
     single.Data.Crabs.Single().BoxId
         .Should().Be(manualBox.Id);
 
+    var partialDetails = await fixture.Service.GetStockingDetailsAsync(fixture.Lot.Id);
+    partialDetails.Data!.RegistrationCompletedAt.Should().BeNull();
+
     // Register the remaining five crabs automatically.
     var batch = await fixture.Service.RegisterCrabsAsync(
         fixture.Lot.Id,
@@ -2234,6 +2237,9 @@ public async Task
     result.RegisteredInOperation.Should().Be(5);
 
     fixture.Crabs.Should().HaveCount(6);
+    var completedDetails = await fixture.Service.GetStockingDetailsAsync(fixture.Lot.Id);
+    completedDetails.Data!.RegistrationCompletedAt
+        .Should().Be(fixture.Crabs.Max(crab => crab.StockedAt));
     fixture.QrCodes.Should().HaveCount(6);
     fixture.Allocations.Should().HaveCount(6);
 

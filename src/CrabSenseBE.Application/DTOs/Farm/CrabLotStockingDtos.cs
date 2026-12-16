@@ -184,6 +184,9 @@ public sealed class CrabLotStockingDetailDto
 
     public DateTime? StockedAt { get; set; }
 
+    /// <summary>UTC time of the final initial crab registration, when the target is reached.</summary>
+    public DateTime? RegistrationCompletedAt { get; set; }
+
     public DateTime? ClosedAt { get; set; }
 
     public uint LotConcurrencyVersion { get; set; }

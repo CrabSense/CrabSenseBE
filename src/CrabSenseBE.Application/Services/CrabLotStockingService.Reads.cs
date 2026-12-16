@@ -68,6 +68,16 @@ var response =
         context,
         progress);
 
+        if (progress.RemainingQuantity == 0 && context.Assignment.StartedAt is DateTime startedAt)
+        {
+            var timestamps = _uow.Crabs.Query()
+                .Where(crab => crab.CrabLotId == crabLotId && crab.StockedAt >= startedAt)
+                .Select(crab => (DateTime?)crab.StockedAt);
+            response.RegistrationCompletedAt = timestamps.Provider is IAsyncQueryProvider
+                ? await timestamps.MaxAsync(ct)
+                : timestamps.Max();
+        }
+
         ct.ThrowIfCancellationRequested();
 
         return ApiResponse<CrabLotStockingDetailDto>
