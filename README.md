@@ -70,6 +70,10 @@ Kiosk tại trại **không** chỉ gọi CRUD nghiệp vụ — còn:
 - Hot path tùy chọn: `POST /api/iot/sensor-data` khi Kiosk online
 
 Luồng: **IoT + AI WQ → Kiosk (HDF5) → BE**.
+
+Kiosk đã đăng ký dùng `/api/kiosk-archives/edge` với khóa Kiosk riêng để tải gói HDF5 cảm biến, Edge V2, UPS và số đo WaterBench. Áp dụng migration `KioskHdf5Management` cùng cấu hình MinIO hiện có. Quản lý đặt chính sách ở **Quản lý Kiosk → Lưu trữ HDF5** và xem bảng, biểu đồ theo nguồn hoặc tải file ở **Quản lý lưu trữ → File HDF5 của Kiosk**.
+
+Sao lưu lên Drive chỉ khởi động khi đặt `Hdf5Archive__EnableDriveBackup=true` trên BE, dùng provider Google Drive và cấu hình thư mục Drive riêng tư cho media. Web chỉ báo đã sao lưu sau khi BE đọc lại bản Drive và xác minh SHA-256. Bản sao đã xác minh có thể tải riêng trên Web.
 dotnet run --project src/CrabSenseBE.Api
 dotnet run --project src/CrabSenseBE.Api --no-launch-profile --urls http://0.0.0.0:5080
 ## Stack đề xuất

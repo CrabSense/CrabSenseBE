@@ -282,6 +282,8 @@ public class AppDbContext : DbContext
     public DbSet<RailCaptureSchedule> RailCaptureSchedules => Set<RailCaptureSchedule>();
     public DbSet<RailCaptureRun> RailCaptureRuns => Set<RailCaptureRun>();
     public DbSet<FarmKiosk> FarmKiosks => Set<FarmKiosk>();
+    public DbSet<KioskArchivePolicy> KioskArchivePolicies => Set<KioskArchivePolicy>();
+    public DbSet<KioskHdf5File> KioskHdf5Files => Set<KioskHdf5File>();
     public DbSet<KioskProvisioningCode> KioskProvisioningCodes => Set<KioskProvisioningCode>();
     public DbSet<KioskCredential> KioskCredentials => Set<KioskCredential>();
     public DbSet<CameraRecordingSetting> CameraRecordingSettings => Set<CameraRecordingSetting>();
@@ -302,6 +304,11 @@ public class AppDbContext : DbContext
 
         // Schema riêng — không đụng bảng Cap_Ras snake_case trong public
         modelBuilder.HasDefaultSchema("be");
+        modelBuilder.Entity<KioskArchivePolicy>().HasOne<FarmKiosk>()
+            .WithOne().HasForeignKey<KioskArchivePolicy>(p => p.Id).OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<KioskArchivePolicy>().Property(x => x.Version).IsConcurrencyToken();
+        modelBuilder.Entity<KioskHdf5File>().HasIndex(x => new { x.FarmingAreaId, x.FromUtc });
+        modelBuilder.Entity<KioskHdf5File>().HasIndex(x => new { x.KioskId, x.FileId }).IsUnique();
 
         modelBuilder.Entity<FarmHarvestSizeVersion>(entity =>
         {
