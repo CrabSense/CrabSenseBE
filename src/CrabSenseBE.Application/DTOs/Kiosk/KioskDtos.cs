@@ -3,7 +3,7 @@ namespace CrabSenseBE.Application.DTOs.Kiosk;
 public record CreateKioskRequest(Guid FarmingAreaId, string? Name);
 public record RenameKioskRequest(string Name);
 public record ChangeControllerKioskRequest(Guid? KioskId, Guid? ExpectedKioskId);
-public sealed record RailBindingScope(Guid DeviceId, Guid KioskId, string ProfileCode);
+public sealed record RailBindingScope(Guid DeviceId, Guid KioskId, string ProfileCode, bool AllowCrossAreaReuse = false);
 
 public sealed class RailBoardInUseException(Guid ownerId, bool canReuse, string message)
     : CrabSenseBE.Application.Common.AppException(message, 409)

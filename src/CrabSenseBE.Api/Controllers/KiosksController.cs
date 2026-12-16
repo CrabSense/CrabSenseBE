@@ -86,6 +86,7 @@ public sealed class KiosksController : ControllerBase
         => Execute(async () =>
         {
             var scope = await _kiosks.GetRailBindingScopeAsync(id, ct);
+            scope = scope with { AllowCrossAreaReuse = User.IsInRole(AppRoles.Platform) };
             var ticket = BindingProtector(protection).Protect(JsonSerializer.Serialize(scope), TimeSpan.FromMinutes(20));
             return ApiResponse<object>.Ok(new { ticket, scope.ProfileCode, scope.KioskId });
         });
