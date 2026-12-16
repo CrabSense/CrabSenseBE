@@ -21,6 +21,9 @@ public sealed class KioskArchivePolicy : BaseEntity
     public DateTime? OldestSampleAt { get; set; }
     public DateTime? LastUploadAt { get; set; }
     public DateTime? LastReportAt { get; set; }
+    public Guid? FailedVersion { get; set; }
+    public string? LastApplyError { get; set; }
+    public DateTime? LastApplyErrorAt { get; set; }
 }
 
 public sealed class KioskHdf5File : BaseEntity
@@ -35,6 +38,8 @@ public sealed class KioskHdf5File : BaseEntity
     public DateTime FromUtc { get; set; }
     public DateTime ToUtc { get; set; }
     public int SampleCount { get; set; }
+    public int? SourceMask { get; set; }
+    public DateTime? SourceScanAttemptedAt { get; set; }
     public string? DriveStorageKey { get; set; }
     public DateTime? BackupAttemptedAt { get; set; }
     public DateTime? BackedUpAt { get; set; }

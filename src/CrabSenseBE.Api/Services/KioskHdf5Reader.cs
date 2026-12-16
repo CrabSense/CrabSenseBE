@@ -8,7 +8,19 @@ internal static class KioskHdf5Reader
 {
     internal const int MaxRows = 5000;
     internal const int MaxTextBytes = 256;
-    internal static bool IsSource(string source) => source is "sensor" or "ups" or "edge-v2" or "waterbench";
+    internal static int SourceFlag(string source) => source switch
+    {
+        "sensor" => 1, "ups" => 2, "edge-v2" => 4, "waterbench" => 8, _ => 0
+    };
+    internal static bool IsSource(string source) => SourceFlag(source) != 0;
+    internal static int SourceMask(IEnumerable<string> sources) =>
+        sources.Aggregate(0, (mask, source) => mask | SourceFlag(source));
+    internal static string[] Sources(int? mask) =>
+        mask is null ? [] : new[] { "sensor", "ups", "edge-v2", "waterbench" }
+            .Where(source => (mask.Value & SourceFlag(source)) != 0).ToArray();
+
+    internal sealed record Field(string Name, string Type, ulong[] Dimensions, string? Encoding = null);
+    internal sealed record Group(string Path, IReadOnlyList<Field> Fields);
 
     internal sealed record Row(DateTimeOffset MeasuredAt, string Source, string DeviceCode,
         string SensorCode, double Value, string Unit, int Pin, string EventId);
@@ -58,12 +70,15 @@ internal static class KioskHdf5Reader
         file.Write(stream);
     }
 
-    internal static IReadOnlyList<Row> Read(Stream stream)
+    internal static IReadOnlyList<Row> Read(Stream stream) => Read(stream, out _);
+
+    internal static IReadOnlyList<Row> Read(Stream stream, out Group[] structure)
     {
         try
         {
             using var file = H5File.Open(stream, leaveOpen: true);
-            if (file.Dataset("schema_version").Read<int>() != 1)
+            var schema = file.Dataset("schema_version");
+            if (schema.Read<int>() != 1)
                 throw new InvalidDataException("Unsupported archive schema.");
 
             var data = file.Group("measurements");
@@ -72,13 +87,15 @@ internal static class KioskHdf5Reader
             if (size.Length != 1 || size[0] is 0 or > MaxRows)
                 throw new InvalidDataException("Invalid measurement count.");
             var count = checked((int)size[0]);
+            var fields = new List<Field> { new("time_unix_ms", "Int64", size) };
 
-            T[] Column<T>(string name)
+            T[] Column<T>(string name, string type)
             {
                 var dataset = data.Dataset(name);
                 var dims = dataset.Space.Dimensions;
                 if (dims.Length != 1 || dims[0] != (ulong)count)
                     throw new InvalidDataException("Invalid column length.");
+                fields.Add(new(name, type, dims));
                 return dataset.Read<T[]>();
             }
 
@@ -88,6 +105,7 @@ internal static class KioskHdf5Reader
                 var dims = dataset.Space.Dimensions;
                 if (dims.Length != 2 || dims[0] != (ulong)count || dims[1] is 0 or > MaxTextBytes)
                     throw new InvalidDataException("Invalid text column dimensions.");
+                fields.Add(new(name, "UInt8", dims, "UTF-8"));
                 var bytes = dataset.Read<byte[,]>();
                 var buffer = new byte[checked((int)dims[1])];
                 var utf8 = new UTF8Encoding(false, true);
@@ -103,8 +121,8 @@ internal static class KioskHdf5Reader
             }
 
             var timestamps = time.Read<long[]>();
-            var values = Column<double>("value");
-            var pins = Column<int>("pin");
+            var values = Column<double>("value", "Float64");
+            var pins = Column<int>("pin", "Int32");
             var sources = TextColumn("source");
             var devices = TextColumn("device_code");
             var sensors = TextColumn("sensor_code");
@@ -120,6 +138,7 @@ internal static class KioskHdf5Reader
                 rows[i] = new(DateTimeOffset.FromUnixTimeMilliseconds(timestamps[i]), sources[i],
                     devices[i], sensors[i], values[i], units[i], pins[i], events[i]);
             }
+            structure = [new("/", [new("schema_version", "Int32", schema.Space.Dimensions)]), new("/measurements", fields)];
             return rows;
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))

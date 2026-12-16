@@ -4520,6 +4520,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Enabled")
                         .HasColumnType("boolean");
 
+                    b.Property<Guid?>("FailedVersion")
+                        .HasColumnType("uuid");
+
                     b.Property<bool>("IncludeSensors")
                         .HasColumnType("boolean");
 
@@ -4535,15 +4538,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<int>("KeepLocalDays")
                         .HasColumnType("integer");
 
-                    b.Property<int>("MaxFileMiB")
-                        .HasColumnType("integer");
+                    b.Property<string>("LastApplyError")
+                        .HasColumnType("text");
 
-                    b.Property<DateTime?>("UpdatedAt")
+                    b.Property<DateTime?>("LastApplyErrorAt")
                         .HasColumnType("timestamp with time zone");
-
-                    b.Property<Guid>("Version")
-                        .IsConcurrencyToken()
-                        .HasColumnType("uuid");
 
                     b.Property<DateTime?>("LastReportAt")
                         .HasColumnType("timestamp with time zone");
@@ -4553,6 +4552,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<long?>("LocalFreeBytes")
                         .HasColumnType("bigint");
+
+                    b.Property<int>("MaxFileMiB")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime?>("OldestSampleAt")
                         .HasColumnType("timestamp with time zone");
@@ -4564,6 +4566,13 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("bigint");
 
                     b.Property<Guid?>("RequestedSealId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
@@ -4650,6 +4659,12 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("Sha256")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int?>("SourceMask")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("SourceScanAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime>("ToUtc")
                         .HasColumnType("timestamp with time zone");
