@@ -100,10 +100,12 @@ public class NotificationServiceTests
     }
 
     [Theory]
-    [InlineData(AlertStatus.Active, CrabStatus.Alive)]
-    [InlineData(AlertStatus.Resolved, CrabStatus.Molting)]
-    public async Task RejectMolting_OnlyOpenAlertResetsCrabAndBothDismissNotifications(
-        AlertStatus initialAlertStatus, CrabStatus expectedCrabStatus)
+    [InlineData(null, 0, CrabStatus.Alive, CrabCondition.Problem)]
+    [InlineData("molting", 0, CrabStatus.Molting, CrabCondition.Molting)]
+    [InlineData("softshell", 0, CrabStatus.Alive, CrabCondition.Softshell)]
+    [InlineData("molting", 180, CrabStatus.Alive, CrabCondition.Problem)]
+    public async Task ReviewMolting_ChangesCrabOnlyOnTimelyConfirmation(
+        string? confirmedCondition, int alertAgeMinutes, CrabStatus expectedStatus, CrabCondition expectedCondition)
     {
         var user = new AppUser
         {
@@ -129,15 +131,15 @@ public class NotificationServiceTests
             IncidentType = "crab_molting",
             SourceType = "Box",
             SourceId = boxId.ToString(),
-            Status = initialAlertStatus
+            Status = AlertStatus.Active,
+            CreatedAt = DateTime.UtcNow.AddMinutes(-alertAgeMinutes)
         };
         var crab = new Crab
         {
             Id = Guid.NewGuid(),
             BoxId = boxId,
-            Status = CrabStatus.Molting,
-            Condition = CrabCondition.Molting,
-            MoltingStartedAt = DateTime.UtcNow.AddMinutes(-20)
+            Status = CrabStatus.Alive,
+            Condition = CrabCondition.Problem
         };
         var otherNotification = new Notification
         {
@@ -186,6 +188,9 @@ public class NotificationServiceTests
         _uow.Setup(u => u.CrabStatusHistories).Returns(histories.Object);
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(1);
+        _uow.Setup(u => u.ExecuteSerializableAsync(
+                It.IsAny<Func<CancellationToken, Task<ApiResponse>>>(), It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<ApiResponse>> action, CancellationToken token) => action(token));
 
         var current = new Mock<ICurrentUserService>();
         current.SetupGet(x => x.IsAuthenticated).Returns(true);
@@ -194,24 +199,38 @@ public class NotificationServiceTests
             _uow.Object, _httpClientFactory.Object, _logger.Object,
             _fcm, _fallback, current.Object);
 
-        var result = await service.RejectMoltingAsync(
-            notification.Id, crab.Id, user.Id);
+        if (alertAgeMinutes == 180)
+        {
+            var error = await Assert.ThrowsAsync<AppException>(() => service.ConfirmMoltingAsync(
+                notification.Id, new(crab.Id, confirmedCondition!), user.Id));
+            error.StatusCode.Should().Be(409);
+            alert.Status.Should().Be(AlertStatus.Active);
+            notification.IsDismissed.Should().BeFalse();
+            crab.Status.Should().Be(expectedStatus);
+            crab.Condition.Should().Be(expectedCondition);
+            addedHistories.Should().BeEmpty();
+            return;
+        }
 
+        var result = confirmedCondition is null
+            ? await service.RejectMoltingAsync(notification.Id, crab.Id, user.Id)
+            : await service.ConfirmMoltingAsync(notification.Id, new(crab.Id, confirmedCondition), user.Id);
         result.Success.Should().BeTrue();
-        crab.Status.Should().Be(expectedCrabStatus);
+        crab.Status.Should().Be(expectedStatus);
+        crab.Condition.Should().Be(expectedCondition);
         alert.Status.Should().Be(AlertStatus.Resolved);
         notification.IsDismissed.Should().BeTrue();
         otherNotification.IsDismissed.Should().BeTrue();
-        if (initialAlertStatus == AlertStatus.Active)
+        if (confirmedCondition is not null)
         {
-            crab.Condition.Should().Be(CrabCondition.Normal);
-            crab.MoltingStartedAt.Should().BeNull();
             addedHistories.Should().ContainSingle().Which.ChangedByUserId.Should().Be(user.Id);
+            var repeat = await Assert.ThrowsAsync<AppException>(() => service.ConfirmMoltingAsync(
+                notification.Id, new(crab.Id, confirmedCondition), user.Id));
+            repeat.StatusCode.Should().Be(409);
+            addedHistories.Should().ContainSingle();
         }
         else
         {
-            crab.Condition.Should().Be(CrabCondition.Molting);
-            crab.MoltingStartedAt.Should().NotBeNull();
             addedHistories.Should().BeEmpty();
         }
     }

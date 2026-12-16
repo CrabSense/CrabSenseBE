@@ -59,22 +59,25 @@ public class NotificationService : INotificationService
                 && (!unreadOnly || !n.IsRead), ct);
         if (!includeMolting || (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff)
             list = list.Where(notification => !IsMoltingNotification(notification)).ToList();
+        var moltingDeadlines = new Dictionary<Guid, DateTime>();
         if (activeMoltingOnly)
         {
+            var cutoff = DateTime.UtcNow - AiMoltingCycle.Window;
             var alertIds = list.Where(n => IsMoltingNotification(n) && n.AlertId.HasValue)
                 .Select(n => n.AlertId!.Value).Distinct().ToList();
             if (alertIds.Count == 0)
                 return ApiResponse<IEnumerable<NotificationDto>>.Ok(Array.Empty<NotificationDto>());
 
-            var activeAlertIds = (await _uow.Alerts.FindAsync(
+            moltingDeadlines = (await _uow.Alerts.FindAsync(
                     alert => alertIds.Contains(alert.Id)
                         && alert.IncidentType == "crab_molting"
                         && alert.SourceType == "Box"
+                        && alert.CreatedAt > cutoff
                         && (alert.Status == AlertStatus.Active
                             || alert.Status == AlertStatus.Acknowledged
                             || alert.Status == AlertStatus.InProgress), ct))
-                .Select(alert => alert.Id).ToHashSet();
-            list = list.Where(n => IsMoltingNotification(n) && n.AlertId is Guid id && activeAlertIds.Contains(id))
+                .ToDictionary(alert => alert.Id, alert => alert.CreatedAt + AiMoltingCycle.Window);
+            list = list.Where(n => IsMoltingNotification(n) && n.AlertId is Guid id && moltingDeadlines.ContainsKey(id))
                 .ToList();
         }
         var ordered = list.OrderByDescending(n => n.CreatedAt).ToList();
@@ -85,7 +88,10 @@ public class NotificationService : INotificationService
             ordered.Select(notification =>
             {
                 evidenceByAlert.TryGetValue(notification.AlertId ?? Guid.Empty, out var imageUrl);
-                return Map(notification, imageUrl);
+                var dto = Map(notification, imageUrl);
+                return notification.AlertId is Guid alertId && moltingDeadlines.TryGetValue(alertId, out var deadline)
+                    ? dto with { MoltingReviewExpiresAt = deadline }
+                    : dto;
             }));
     }
 
@@ -125,25 +131,48 @@ public class NotificationService : INotificationService
         return ApiResponse.Ok("Marked as read.");
     }
 
-    public async Task<ApiResponse> RejectMoltingAsync(
+    public Task<ApiResponse> RejectMoltingAsync(
         Guid notificationId,
         Guid crabId,
         Guid userId,
+        CancellationToken ct = default) =>
+        ReviewMoltingAsync(notificationId, crabId, userId, null, ct);
+
+    public Task<ApiResponse> ConfirmMoltingAsync(
+        Guid notificationId,
+        ConfirmMoltingNotificationRequest request,
+        Guid userId,
         CancellationToken ct = default)
     {
+        var condition = request.Condition switch
+        {
+            "molting" => CrabCondition.Molting,
+            "softshell" => CrabCondition.Softshell,
+            _ => throw AppException.BadRequest("Chọn Đang lột hoặc Cua lột mềm.")
+        };
+        return ReviewMoltingAsync(notificationId, request.CrabId, userId, condition, ct);
+    }
+
+    private Task<ApiResponse> ReviewMoltingAsync(
+        Guid notificationId,
+        Guid crabId,
+        Guid userId,
+        CrabCondition? confirmedCondition,
+        CancellationToken ct) =>
+        _uow.ExecuteSerializableAsync(async token =>
+    {
+        var now = DateTime.UtcNow;
         if (userId == Guid.Empty || crabId == Guid.Empty)
             throw AppException.BadRequest("Notification and crab IDs are required.");
 
-        var notification = await _uow.Notifications.GetByIdAsync(notificationId, ct)
+        var notification = await _uow.Notifications.GetByIdAsync(notificationId, token)
             ?? throw AppException.NotFound("Notification");
         if (notification.UserId != userId)
             throw AppException.NotFound("Notification");
-        if (notification.IsDismissed)
-            return ApiResponse.Ok("Molting notification was already dismissed.");
         if (!IsMoltingNotification(notification) || notification.AlertId is not Guid alertId)
             throw AppException.Conflict("Thông báo này không phải cảnh báo cua lột.");
 
-        var alert = await _uow.Alerts.GetByIdAsync(alertId, ct)
+        var alert = await _uow.Alerts.GetByIdAsync(alertId, token)
             ?? throw AppException.NotFound("Molting alert");
         if (alert.IncidentType != "crab_molting"
             || alert.SourceType != "Box"
@@ -153,53 +182,62 @@ public class NotificationService : INotificationService
             throw AppException.Conflict("Không xác định được hộp của cảnh báo cua lột.");
         }
 
-        await _areas.EnsureAsync(areaId, manage: false, ct);
-        var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
+        await _areas.EnsureAsync(areaId, manage: false, token);
+        if (alert.CreatedAt <= now - AiMoltingCycle.Window)
+            throw AppException.Conflict("Cảnh báo nghi cua lột đã hết hạn sau 3 giờ.");
+        if (notification.IsDismissed
+            || alert.Status is not (AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress))
+            throw AppException.Conflict("Cảnh báo nghi cua lột đã được xử lý.");
+
+        var crab = await _uow.Crabs.GetByIdAsync(crabId, token)
             ?? throw AppException.NotFound("Crab");
         if (crab.BoxId != boxId)
             throw AppException.Conflict("Cua không thuộc hộp trong cảnh báo.");
 
-        var now = DateTime.UtcNow;
-        var crabReturnedToAlive = false;
-        var alertIsOpen = alert.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress;
-        if (alertIsOpen && crab.Status == CrabStatus.Molting)
+        if (confirmedCondition is CrabCondition condition)
         {
+            if (crab.Status is not (CrabStatus.Alive or CrabStatus.Molting)
+                || crab.StockedAt > alert.CreatedAt
+                || crab.MoltedAt >= alert.CreatedAt
+                || (crab.Condition == CrabCondition.Softshell && condition == CrabCondition.Molting))
+                throw AppException.Conflict("Tình trạng cua đã thay đổi kể từ khi AI gửi cảnh báo.");
+
             var oldStatus = crab.Status;
             var oldCondition = crab.Condition;
-            crab.Status = CrabStatus.Alive;
-            crab.Condition = CrabCondition.Normal;
-            crab.MoltingStage = "hard-shell";
+            crab.Status = CrabConditions.ToLifecycle(condition);
+            crab.Condition = condition;
+            crab.MoltingStage = condition == CrabCondition.Molting ? "molting" : "softshell";
             crab.MoltingStartedAt = null;
+            if (condition == CrabCondition.Softshell)
+                crab.MoltedAt = now;
             crab.UpdatedAt = now;
-            crabReturnedToAlive = true;
             _uow.Crabs.Update(crab);
             await _uow.CrabStatusHistories.AddAsync(new CrabStatusHistory
             {
                 CrabId = crab.Id,
                 OldStatus = oldStatus,
-                NewStatus = CrabStatus.Alive,
+                NewStatus = crab.Status,
                 OldCondition = oldCondition,
-                NewCondition = CrabCondition.Normal,
+                NewCondition = condition,
                 ChangedAt = now,
                 Source = "manual",
-                Reason = "Manager xác nhận AI nhận diện cua lột sai.",
+                Reason = "Quản lý xác nhận tình trạng lột xác từ cảnh báo AI.",
                 ChangedByUserId = userId
-            }, ct);
+            }, token);
         }
 
-        if (alertIsOpen)
-        {
-            alert.Status = AlertStatus.Resolved;
-            alert.ResolvedAt = now;
-            alert.ResolvedBy = userId;
-            alert.ResolutionReason = "AI false positive";
-            alert.ResolutionAction = "Crab returned to Alive";
-            alert.ResolutionNote = "Manager xác nhận cua không lột.";
-            _uow.Alerts.Update(alert);
-        }
+        alert.Status = AlertStatus.Resolved;
+        alert.ResolvedAt = now;
+        alert.ResolvedBy = userId;
+        alert.ResolutionReason = confirmedCondition.HasValue ? "Molt confirmed" : "AI false positive";
+        alert.ResolutionAction = confirmedCondition.HasValue ? "Crab condition updated" : "Crab condition unchanged";
+        alert.ResolutionNote = confirmedCondition.HasValue
+            ? "Quản lý đã xác nhận tình trạng lột xác."
+            : "Quản lý xác nhận AI báo sai.";
+        _uow.Alerts.Update(alert);
 
         var relatedNotifications = await _uow.Notifications.FindAsync(
-            n => n.AlertId == alertId && n.Channel != "delivery", ct);
+            n => n.AlertId == alertId && n.Channel != "delivery", token);
         foreach (var related in relatedNotifications.Where(IsMoltingNotification))
         {
             related.IsDismissed = true;
@@ -208,11 +246,11 @@ public class NotificationService : INotificationService
             _uow.Notifications.Update(related);
         }
 
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok(crabReturnedToAlive
-            ? "Cảnh báo AI đã bị từ chối; cua được trả về trạng thái Alive."
-            : "Cảnh báo AI đã bị từ chối; trạng thái hiện tại của cua được giữ nguyên.");
-    }
+        await _uow.SaveChangesAsync(token);
+        return ApiResponse.Ok(confirmedCondition.HasValue
+            ? "Đã xác nhận và cập nhật tình trạng cua."
+            : "Đã bác cảnh báo AI. Trạng thái cua được giữ nguyên.");
+    }, ct);
 
     public async Task<ApiResponse> MarkAllReadAsync(
         Guid userId, CancellationToken ct = default, bool includeMolting = false)
@@ -676,12 +714,16 @@ public class NotificationService : INotificationService
                 else
                 {
                     isNewNotification = false;
+                    if (own.IsDismissed)
+                        continue;
                     own.Title = title;
                     own.Body = body;
                     own.CreatedAt = DateTime.UtcNow;
                     own.IsRead = false;
                     own.ReadAt = null;
-                    _uow.Notifications.Update(own);
+                    own.TargetType ??= targetType;
+                    own.TargetId ??= targetId;
+                    own.TargetAreaId ??= targetId.HasValue ? areaId : null;
                 }
                 anchor ??= own;
             }

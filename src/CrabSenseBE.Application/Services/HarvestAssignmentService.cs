@@ -1583,6 +1583,7 @@ createdCrabItems
         var detectionByCrab = latestDetections
             .ToDictionary(detection => detection.CrabId!.Value);
         var currentBoxSources = currentBoxIds.Select(id => id.ToString("D")).ToList();
+        var reviewCutoff = DateTime.UtcNow - AiMoltingCycle.Window;
         var closedMoltBoxes = (await _uow.Alerts.FindAsync(
                 alert => alert.IncidentType == "crab_molting"
                     && alert.SourceType == "Box"
@@ -1591,7 +1592,8 @@ createdCrabItems
                 ct))
             .GroupBy(alert => alert.SourceId!)
             .Where(group => group.All(alert =>
-                alert.Status is not (AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress)))
+                alert.CreatedAt <= reviewCutoff
+                || alert.Status is not (AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress)))
             .Select(group => group.Key)
             .ToHashSet(StringComparer.Ordinal);
 
@@ -1633,6 +1635,7 @@ createdCrabItems
                     IsBoxLevelMoltingDetection: !hasCrabDetection);
             })
             .Where(candidate => !string.Equals(candidate.DetectionType, "molt", StringComparison.OrdinalIgnoreCase)
+                || candidate.Condition is "molting" or "softshell"
                 || !closedMoltBoxes.Contains(candidate.BoxId.ToString("D")))
             .OrderByDescending(candidate => candidate.DetectedAt)
             .Take(take)

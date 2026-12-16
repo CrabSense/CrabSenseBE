@@ -356,14 +356,18 @@ public class AlertService : IAlertService
                     || a.Status == AlertStatus.InProgress), ct)).FirstOrDefault();
         if (existing is not null)
         {
+            var isMolting = incidentType == "crab_molting" && typeCode == NotificationTypeCodes.CrabMolting;
+            if (isMolting && existing.CreatedAt <= DateTime.UtcNow - AiMoltingCycle.Window)
+                return;
             existing.OccurrenceCount = Math.Max(1, existing.OccurrenceCount) + 1;
             existing.LastOccurredAt = DateTime.UtcNow;
-            _uow.Alerts.Update(existing);
+            // This row is tracked. Only persist the counter and timestamp, even if review
+            // just closed the alert in another request.
             await _uow.SaveChangesAsync(ct);
-            if (incidentType == "crab_molting" && typeCode == NotificationTypeCodes.CrabMolting)
+            if (isMolting)
             {
                 await _notifications.NotifyAsync(
-                    typeCode,
+                    NotificationTypeCodes.CrabMolting,
                     existing.Message,
                     existing.Id,
                     areaId,

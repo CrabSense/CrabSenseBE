@@ -162,20 +162,20 @@ public sealed class RailAiQueue(
             };
             detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
             db.AiDetections.Add(detection);
-            var startedNewMoltingCycle = await ApplyMoltingDetectionAsync(media, result.Label, ct);
             await db.SaveChangesAsync(ct);
             if (result.Label == "molt"
-                && (startedNewMoltingCycle || media.CrabId is null)
-                && alerts is not null)
+                && alerts is not null
+                && media.CreatedAt > DateTime.UtcNow - AiMoltingCycle.Window
+                && await db.Crabs.AnyAsync(AiMoltingCycle.ReviewableOccupant(boxId, media.CrabId, media.CreatedAt), ct))
             {
                 await alerts.RaiseOnceAsync(
                     MoltingIncident,
                     "Box",
                     boxId.ToString("D"),
-                    "AI nhận diện cua lột tại hộp " + box.Code + ".",
+                    "AI nghi cua lột tại hộp " + box.Code + ". Chờ quản lý xác nhận.",
                     NotificationTypeCodes.CrabMolting,
                     areaId,
-                    new Dictionary<string, string?> { ["box"] = box.Code },
+                    new Dictionary<string, string?> { ["box"] = box.Code, ["targetType"] = "box", ["targetId"] = boxId.ToString("D") },
                     ct);
             }
         }
@@ -183,16 +183,6 @@ public sealed class RailAiQueue(
         {
             logger.LogWarning(ex, "Không gọi được AI cua lột cho ảnh {MediaId}", mediaId);
         }
-    }
-
-    private async Task<bool> ApplyMoltingDetectionAsync(MediaAsset media, string label, CancellationToken ct)
-    {
-        if (label is not ("molt" or "normal") || media.CrabId is not Guid id)
-            return false;
-
-        var crab = await db.Crabs.FirstOrDefaultAsync(x => x.Id == id && x.BoxId == media.BoxId, ct);
-        return crab is not null
-            && AiMoltingCycle.ApplyDetection(crab, label, media.CreatedAt, DateTime.UtcNow).Started;
     }
 
     internal static bool IsUsableImage(MediaAsset media)
