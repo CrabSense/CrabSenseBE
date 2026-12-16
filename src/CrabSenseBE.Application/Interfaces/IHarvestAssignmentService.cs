@@ -43,4 +43,12 @@ public interface IHarvestAssignmentService
     Guid? boxId = null,
     int take = 100,
     CancellationToken ct = default);
+
+    Task<ApiResponse<IEnumerable<MoltingAiHistoryDto>>> GetMoltingHistoryAsync(
+        Guid farmingAreaId,
+        DateOnly? from,
+        DateOnly? to,
+        string? outcome,
+        string? search,
+        CancellationToken ct = default);
 }

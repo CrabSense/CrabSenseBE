@@ -364,6 +364,19 @@ public class HarvestController : ControllerBase
     => Ok(await _assignmentService.GetAiCandidatesAsync(
         farmingAreaId, boxId, take, ct));
 
+    /// <summary>Lịch sử AI cua lột của một khu, theo ngày và kết quả xác nhận.</summary>
+    [HttpGet("~/api/harvest-assignments/molting-history")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> GetMoltingHistory(
+        [FromQuery] Guid farmingAreaId,
+        [FromQuery] DateOnly? from,
+        [FromQuery] DateOnly? to,
+        [FromQuery] string? outcome,
+        [FromQuery] string? search,
+        CancellationToken ct = default)
+        => Ok(await _assignmentService.GetMoltingHistoryAsync(
+            farmingAreaId, from, to, outcome, search, ct));
+
     private static IReadOnlyList<CrabImageFile> ToImageFiles(List<IFormFile>? files, IFormFile? file)
     {
         var list = new List<IFormFile>();

@@ -409,3 +409,18 @@ public sealed record AiHarvestCandidateDto(
     string? ImageContentUrl,
     string? ResultJson,
     bool IsBoxLevelMoltingDetection = false);
+
+public sealed record MoltingAiHistoryDto(
+    Guid DetectionId,
+    Guid? AlertId,
+    Guid? CrabId,
+    string? CrabCode,
+    Guid? BoxId,
+    string? BoxCode,
+    string DetectionType,
+    decimal Confidence,
+    DateTime DetectedAt,
+    string Outcome,
+    string OutcomeLabel,
+    DateTime? ReviewedAt,
+    string? ImageContentUrl);

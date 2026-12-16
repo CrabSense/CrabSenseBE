@@ -1643,6 +1643,146 @@ createdCrabItems
 
         return ApiResponse<IEnumerable<AiHarvestCandidateDto>>.Ok(result);
     }
+
+    public async Task<ApiResponse<IEnumerable<MoltingAiHistoryDto>>> GetMoltingHistoryAsync(
+        Guid farmingAreaId,
+        DateOnly? from,
+        DateOnly? to,
+        string? outcome,
+        string? search,
+        CancellationToken ct = default)
+    {
+        if (farmingAreaId == Guid.Empty)
+            throw AppException.BadRequest("Cần chọn khu nuôi.");
+        await _areas.EnsureAsync(farmingAreaId, manage: false, ct);
+
+        var zone = TimeZoneInfo.TryFindSystemTimeZoneById("Asia/Ho_Chi_Minh", out var found)
+            ? found
+            : TimeZoneInfo.FindSystemTimeZoneById("SE Asia Standard Time");
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone));
+        var startDay = from ?? today.AddDays(-29);
+        var endDay = to ?? today;
+        if (endDay < startDay)
+            throw AppException.BadRequest("Ngày kết thúc phải sau ngày bắt đầu.");
+        var start = TimeZoneInfo.ConvertTimeToUtc(startDay.ToDateTime(TimeOnly.MinValue), zone);
+        var end = TimeZoneInfo.ConvertTimeToUtc(endDay.AddDays(1).ToDateTime(TimeOnly.MinValue), zone);
+
+        var detections = (await _uow.AiDetections.FindAsync(
+                detection => detection.FarmingAreaId == farmingAreaId
+                    && detection.Status == "completed"
+                    && detection.ModelVersion != "heuristic-box-state"
+                    && detection.DetectedAt >= start
+                    && detection.DetectedAt < end,
+                ct))
+            .OrderByDescending(detection => detection.DetectedAt)
+            .Take(200)
+            .ToList();
+        if (detections.Count == 0)
+            return ApiResponse<IEnumerable<MoltingAiHistoryDto>>.Ok(Array.Empty<MoltingAiHistoryDto>());
+
+        var boxIds = detections.Where(d => d.BoxId.HasValue).Select(d => d.BoxId!.Value).Distinct().ToList();
+        var boxSources = boxIds.Select(id => id.ToString("D")).ToList();
+        var alerts = boxSources.Count == 0
+            ? []
+            : (await _uow.Alerts.FindAsync(
+                alert => alert.IncidentType == "crab_molting"
+                    && alert.SourceType == "Box"
+                    && alert.SourceId != null
+                    && boxSources.Contains(alert.SourceId),
+                ct)).ToList();
+        var crabIds = detections.Where(d => d.CrabId.HasValue).Select(d => d.CrabId!.Value).Distinct().ToList();
+        var crabs = crabIds.Count == 0
+            ? new Dictionary<Guid, Crab>()
+            : (await _uow.Crabs.FindAsync(crab => crabIds.Contains(crab.Id), ct)).ToDictionary(crab => crab.Id);
+        var boxes = boxIds.Count == 0
+            ? new Dictionary<Guid, Box>()
+            : (await _uow.Boxes.FindAsync(box => boxIds.Contains(box.Id), ct)).ToDictionary(box => box.Id);
+        var histories = crabIds.Count == 0
+            ? []
+            : (await _uow.CrabStatusHistories.FindAsync(
+                history => crabIds.Contains(history.CrabId) && history.Source == "manual",
+                ct)).ToList();
+
+        var now = DateTime.UtcNow;
+        var needle = search?.Trim();
+        var wanted = outcome?.Trim().ToLowerInvariant();
+        var rows = new List<MoltingAiHistoryDto>();
+        foreach (var detection in detections)
+        {
+            Alert? alert = null;
+            if (detection.BoxId is Guid boxId)
+            {
+                alert = alerts
+                    .Where(item => string.Equals(item.SourceId, boxId.ToString("D"), StringComparison.OrdinalIgnoreCase)
+                        && (item.CreatedAt - detection.DetectedAt).Duration() <= TimeSpan.FromMinutes(10))
+                    .OrderBy(item => (item.CreatedAt - detection.DetectedAt).Duration())
+                    .FirstOrDefault();
+            }
+
+            var (code, label, reviewedAt) = DescribeMoltingOutcome(alert, detection.CrabId, histories, now);
+            if (wanted is { Length: > 0 } && code != wanted)
+                continue;
+
+            crabs.TryGetValue(detection.CrabId ?? Guid.Empty, out var crab);
+            boxes.TryGetValue(detection.BoxId ?? Guid.Empty, out var box);
+            if (!string.IsNullOrWhiteSpace(needle)
+                && !(crab?.Code.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)
+                && !(box?.Code.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false))
+                continue;
+
+            rows.Add(new MoltingAiHistoryDto(
+                detection.Id,
+                alert?.Id,
+                detection.CrabId,
+                crab?.Code,
+                detection.BoxId,
+                box?.Code,
+                detection.DetectionType,
+                detection.Confidence,
+                detection.DetectedAt,
+                code,
+                label,
+                reviewedAt,
+                $"/api/ai/detections/{detection.Id}/image"));
+        }
+
+        return ApiResponse<IEnumerable<MoltingAiHistoryDto>>.Ok(rows);
+    }
+
+    private static (string Code, string Label, DateTime? ReviewedAt) DescribeMoltingOutcome(
+        Alert? alert,
+        Guid? crabId,
+        IReadOnlyList<CrabStatusHistory> histories,
+        DateTime now)
+    {
+        if (alert is null)
+            return ("recorded", "Không tạo cảnh báo", null);
+        if (alert.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress)
+        {
+            return alert.CreatedAt <= now - AiMoltingCycle.Window
+                ? ("expired", "Hết 3 giờ, giữ nguyên", alert.CreatedAt + AiMoltingCycle.Window)
+                : ("pending", "Chờ xác nhận", null);
+        }
+
+        if (alert.ResolutionReason == "AI false positive")
+            return ("rejected", "Báo sai", alert.ResolvedAt);
+        if (alert.ResolutionReason == "Molting confirmation window expired")
+            return ("expired", "Hết 3 giờ, giữ nguyên", alert.ResolvedAt);
+        if (alert.ResolutionReason == "Molt confirmed" && crabId is Guid confirmedCrabId && alert.ResolvedAt is DateTime resolvedAt)
+        {
+            var history = histories
+                .Where(item => item.CrabId == confirmedCrabId
+                    && (item.ChangedAt - resolvedAt).Duration() <= TimeSpan.FromMinutes(2))
+                .OrderBy(item => (item.ChangedAt - resolvedAt).Duration())
+                .FirstOrDefault();
+            return history?.NewCondition == CrabCondition.Softshell
+                ? ("softshell", "Cua lột mềm", resolvedAt)
+                : ("molting", "Đang lột", resolvedAt);
+        }
+
+        return ("recorded", alert.ResolutionReason ?? "Đã đóng", alert.ResolvedAt);
+    }
+
     private static string? NormalizeNullable(string? value)
     => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
