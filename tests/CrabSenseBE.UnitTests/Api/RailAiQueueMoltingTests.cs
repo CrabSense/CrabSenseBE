@@ -10,11 +10,10 @@ using Moq;
 
 namespace CrabSenseBE.UnitTests.Api;
 
-// 2026-12-04 21:10 (+07): ảnh ray → DetectAsync; molt thì RaiseOnceAsync (API cảnh báo desktop) và cập nhật cua.
 public sealed class RailAiQueueMoltingTests
 {
     [Fact]
-    public async Task Molt_label_raises_alert_for_manager_desktop_and_marks_crab()
+    public async Task Molt_label_raises_alert_for_manager_desktop_and_preserves_crab_condition()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
@@ -23,6 +22,7 @@ public sealed class RailAiQueueMoltingTests
         var boxId = Guid.NewGuid();
         var crabId = Guid.NewGuid();
         var mediaId = Guid.NewGuid();
+        var capturedAt = DateTime.UtcNow;
         await using (var db = new AppDbContext(options))
         {
             db.FarmingAreas.Add(new FarmingArea { Id = areaId, Code = "A15", Name = "A15" });
@@ -33,7 +33,7 @@ public sealed class RailAiQueueMoltingTests
             {
                 Id = mediaId, Category = "image", FileName = "rail.jpg", ContentType = "image/jpeg",
                 StorageKey = "k1", IsShared = true, BoxId = boxId, CrabId = crabId, SizeBytes = 8,
-                CreatedAt = new DateTime(2026, 12, 6, 10, 0, 0, DateTimeKind.Utc)
+                CreatedAt = capturedAt
             });
             await db.SaveChangesAsync();
         }
@@ -47,7 +47,7 @@ public sealed class RailAiQueueMoltingTests
         files.Setup(x => x.DownloadAsync("k1", It.IsAny<CancellationToken>()))
             .ReturnsAsync(() => new MemoryStream([1, 2, 3]));
         files.Setup(x => x.UploadAsync(It.IsAny<Stream>(), It.IsAny<string>(), "image/jpeg",
-                "09_AI/NhanDienCuaLot/A15/R1/A15-01/2026/12/06", It.IsAny<CancellationToken>(), true))
+                $"09_AI/NhanDienCuaLot/A15/R1/A15-01/{capturedAt:yyyy/MM/dd}", It.IsAny<CancellationToken>(), true))
             .ReturnsAsync(new MediaUploadResult("drive-annotation", null, null, null, 4));
         var alerts = new Mock<IAlertService>();
         alerts.Setup(x => x.RaiseOnceAsync(
@@ -65,8 +65,9 @@ public sealed class RailAiQueueMoltingTests
         alerts.VerifyAll();
         await using var check = new AppDbContext(options);
         var crab = await check.Crabs.SingleAsync();
-        Assert.Equal(CrabStatus.Molting, crab.Status);
-        Assert.Equal(CrabCondition.Molting, crab.Condition);
+        Assert.Equal(CrabStatus.Alive, crab.Status);
+        Assert.Equal(CrabCondition.Normal, crab.Condition);
+        Assert.Null(crab.MoltingStartedAt);
         var detection = await check.AiDetections.SingleAsync();
         Assert.Equal("molt", detection.DetectionType);
         using var result = System.Text.Json.JsonDocument.Parse(detection.ResultJson!);

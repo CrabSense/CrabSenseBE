@@ -191,31 +191,20 @@ public class AiOpsService : IAiOpsService
         };
         detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
         await _uow.AiDetections.AddAsync(detection, ct);
-        var startedNewMoltingCycle = false;
-        if (result.Label is ("molt" or "normal") && media.CrabId is Guid mediaCrabId)
-        {
-            var crabInBox = await _uow.Crabs.GetByIdAsync(mediaCrabId, ct);
-            if (crabInBox is not null && crabInBox.BoxId == box.Id)
-            {
-                var cycle = AiMoltingCycle.ApplyDetection(crabInBox, result.Label, media.CreatedAt, DateTime.UtcNow);
-                if (cycle.Changed)
-                    _uow.Crabs.Update(crabInBox);
-                startedNewMoltingCycle = cycle.Started;
-            }
-        }
         await _uow.SaveChangesAsync(ct);
         if (result.Label == "molt"
-            && (startedNewMoltingCycle || media.CrabId is null)
-            && _alerts is not null)
+            && _alerts is not null
+            && media.CreatedAt > DateTime.UtcNow - AiMoltingCycle.Window
+            && await _uow.Crabs.AnyAsync(AiMoltingCycle.ReviewableOccupant(box.Id, media.CrabId, media.CreatedAt), ct))
         {
             await _alerts.RaiseOnceAsync(
                 MoltingIncident,
                 "Box",
                 box.Id.ToString("D"),
-                "AI nhận diện cua lột tại hộp " + box.Code + ".",
+                "AI nghi cua lột tại hộp " + box.Code + ". Chờ quản lý xác nhận.",
                 NotificationTypeCodes.CrabMolting,
                 row.FarmingAreaId,
-                new Dictionary<string, string?> { ["box"] = box.Code },
+                new Dictionary<string, string?> { ["box"] = box.Code, ["targetType"] = "box", ["targetId"] = box.Id.ToString("D") },
                 ct);
         }
 

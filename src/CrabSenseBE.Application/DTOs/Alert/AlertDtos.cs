@@ -71,9 +71,10 @@ public record NotificationDto(
     Guid Id, Guid UserId, Guid? AlertId, string Title, string Body,
     string Channel, bool IsRead, DateTime CreatedAt, string? TypeCode = null,
     string? EvidenceImageUrl = null, string? TargetType = null,
-    Guid? TargetId = null, Guid? TargetAreaId = null);
+    Guid? TargetId = null, Guid? TargetAreaId = null, DateTime? MoltingReviewExpiresAt = null);
 
 public record RejectMoltingNotificationRequest(Guid CrabId);
+public record ConfirmMoltingNotificationRequest(Guid CrabId, string Condition);
 
 // --- Quy tắc thông báo (admin) ---
 public record NotificationRuleDto(

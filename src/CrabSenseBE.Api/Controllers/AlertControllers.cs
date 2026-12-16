@@ -220,6 +220,18 @@ public class NotificationsController : ControllerBase
             id, req.CrabId, _currentUser.UserId, ct));
     }
 
+    [HttpPost("{id:guid}/confirm-molting")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> ConfirmMolting(
+        Guid id,
+        [FromBody] ConfirmMoltingNotificationRequest req,
+        CancellationToken ct = default)
+    {
+        if (!_currentUser.IsAuthenticated || _currentUser.UserId == Guid.Empty)
+            throw AppException.Unauthorized();
+        return Ok(await _service.ConfirmMoltingAsync(id, req, _currentUser.UserId, ct));
+    }
+
     /// <summary>[READ] Notification channels (Telegram/Zalo/...) — admin only (ConfigJson chứa token)</summary>
     [HttpGet("channels")]
     [Authorize(Roles = AppRoles.Platform)]
