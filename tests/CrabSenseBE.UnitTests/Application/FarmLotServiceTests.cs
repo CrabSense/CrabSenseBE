@@ -130,6 +130,8 @@ public FarmLotServiceTests()
             new CreateCrabLotRequest(
                 Name: "Invalid stocking timestamp",
                 Quantity: 10,
+                SupplierName: "Supplier A",
+                TotalWeightKg: 2m,
                 LotCode: "LOT-INVALID-STOCKED-AT",
                 StockedAt: DateTime.UtcNow));
 
@@ -273,6 +275,8 @@ public async Task CreateLot_DuplicateCode_ThrowsConflict()
             new CreateCrabLotRequest(
                 Name: "Duplicate crab lot",
                 Quantity: 10,
+                SupplierName: "Supplier A",
+                TotalWeightKg: 2m,
                 LotCode: "LOT-001")));
 
     exception.StatusCode.Should().Be(409);
@@ -564,6 +568,8 @@ public async Task CreateLot_InvalidInboundData_IsRejectedWithoutPersistence()
     var validRequest = new CreateCrabLotRequest(
         Name: "Inbound validation lot",
         Quantity: 100,
+        SupplierName: "Supplier A",
+        TotalWeightKg: 20m,
         LotCode: "LOT-VALIDATION");
 
     var invalidRequests = new[]
@@ -658,7 +664,8 @@ public async Task CreateLot_DerivedCostExceedsPrecision_IsRejectedWithoutPersist
 
     var request = new CreateCrabLotRequest(
         Name: "Derived cost overflow",
-        Quantity: 1000,
+        Quantity: 999,
+        SupplierName: "Supplier A",
         LotCode: "LOT-COST-OVERFLOW",
         TotalWeightKg: 2000m,
         UnitPriceVndPerKg: 1_000_000_000m);
