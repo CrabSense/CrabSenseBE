@@ -383,6 +383,40 @@ public sealed class HarvestAssignmentServiceTests
     }
 
     [Fact]
+    public async Task SubmitResults_RequiresReviewWhenSizeConfigurationChanges()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var versions = new List<FarmHarvestSizeVersion>();
+        fixture.UnitOfWork.Setup(x => x.FarmHarvestSizeVersions)
+            .Returns(CreateRepository(versions).Object);
+        var configuration = new HarvestSizeConfiguration(fixture.UnitOfWork.Object);
+        var service = fixture.CreateService(configuration);
+        var original = await configuration.CurrentAsync(fixture.Assignment.FarmingAreaId, default);
+
+        var line = new HarvestAssignmentResultRequest(
+            AssignmentLineId: fixture.Lines[0].Id,
+            Outcome: HarvestAssignmentOutcome.Harvested,
+            WeightGram: 125,
+            CarapaceLengthMm: 72,
+            CarapaceWidthMm: 85,
+            HarvestedAt: DateTimeOffset.UtcNow,
+            SizeConfigVersion: original.Version);
+        var updated = await configuration.ApplyAsync(fixture.Assignment.FarmingAreaId,
+            fixture.StaffAccount.Id, original.Version, new(70, 100, 130, 150, 200), default);
+
+        var failure = await Assert.ThrowsAsync<AppException>(() => service.SubmitAssignmentResultsAsync(
+            fixture.Assignment.Id, new([line])));
+        Assert.Equal(409, failure.StatusCode);
+        Assert.Null(fixture.Lines[0].HarvestGrade);
+        Assert.Empty(fixture.Vouchers);
+
+        await service.SubmitAssignmentResultsAsync(fixture.Assignment.Id,
+            new([line with { SizeConfigVersion = updated.Version }]));
+        Assert.Equal("M", fixture.Lines[0].HarvestGrade);
+        Assert.Equal(updated.VersionId, fixture.Lines[0].SizeConfigVersionId);
+    }
+
+    [Fact]
     public async Task SubmitResults_SavesOutcomesWithoutCreatingVoucherOrChangingCrabStatus()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 2);
@@ -1767,6 +1801,9 @@ public sealed class HarvestAssignmentServiceTests
         public Mock<IUnitOfWork> UnitOfWork { get; } = new();
         public Mock<IRepository<HarvestVoucher>> VoucherRepository { get; }
         public HarvestAssignmentService Service { get; }
+        public HarvestAssignmentService CreateService(HarvestSizeConfiguration configuration) =>
+            new(UnitOfWork.Object, _currentUser.Object,
+                new HarvestRecorder(UnitOfWork.Object, _currentUser.Object), Notifications.Object, configuration);
         public HarvestAssignment Assignment { get; }
         public List<HarvestAssignmentLine> Lines { get; }
         public List<Crab> Crabs { get; }

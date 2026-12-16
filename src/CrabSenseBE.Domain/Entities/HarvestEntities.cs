@@ -46,6 +46,7 @@ public class HarvestVoucher : BaseEntity
 /// <summary>Chi tiết dòng thu hoạch</summary>
 public class HarvestLine : BaseEntity
 {
+    public Guid? SizeConfigVersionId { get; set; }
     public Guid HarvestVoucherId { get; set; }
     public Guid? CrabId { get; set; }
     public Guid? BoxId { get; set; }

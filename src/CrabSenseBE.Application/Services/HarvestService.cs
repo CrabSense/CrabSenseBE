@@ -19,18 +19,21 @@ public class HarvestService : IHarvestService
 
     private readonly HarvestRecorder _harvestRecorder;
     private readonly INotificationService? _notifications;
+    private readonly HarvestSizeConfiguration? _sizeConfiguration;
 
     public HarvestService(
         IUnitOfWork uow,
         ICurrentUserService currentUser,
         HarvestRecorder harvestRecorder,
-        INotificationService? notifications = null)
+        INotificationService? notifications = null,
+        HarvestSizeConfiguration? sizeConfiguration = null)
     {
         _uow = uow;
         _currentUser = currentUser;
         _areas = new FarmAreaScope(uow, currentUser);
         _harvestRecorder = harvestRecorder;
         _notifications = notifications;
+        _sizeConfiguration = sizeConfiguration;
     }
 
     public async Task<ApiResponse<HarvestVoucherDetailDto>> GetByIdAsync(
@@ -222,6 +225,10 @@ public class HarvestService : IHarvestService
         if (areaId is not Guid assignedAreaId || assignedAreaId == Guid.Empty)
             throw AppException.BadRequest("Không xác định được khu của phiếu thu hoạch.");
         await _areas.EnsureAsync(assignedAreaId, manage: false, ct);
+        var sizeConfig = _sizeConfiguration is null
+            ? new HarvestSizeConfig(0, null, HarvestSizeThresholds.Default)
+            : await _sizeConfiguration.CurrentAsync(assignedAreaId, ct);
+        HarvestSizeConfiguration.VerifyVersion(sizeConfig, request.SizeConfigVersion);
         await _harvestRecorder.ValidateCrabsAsync(
             suppliedCrabIds, assignedAreaId, checkAlreadyHarvested: true,
             currentVoucherId: null, ct: ct);
@@ -259,6 +266,8 @@ public class HarvestService : IHarvestService
                 voucher.Id,
                 requestLine,
                 ct);
+            line.Grade = HarvestSize.FromWeightGram(requestLine.WeightGram, sizeConfig.Thresholds);
+            line.SizeConfigVersionId = sizeConfig.VersionId;
             voucher.Lines.Add(line);
             line.HarvestedAt = harvestAt;
             if (!requestLine.CarapaceLengthMm.HasValue

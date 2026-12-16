@@ -18,14 +18,15 @@ public class HarvestServiceTests
     private readonly Mock<IUnitOfWork> _uow = new();
     private readonly Mock<ICurrentUserService> _currentUser = new();
 
-    private HarvestService Create(Guid? userId = null, INotificationService? notifications = null)
+    private HarvestService Create(Guid? userId = null, INotificationService? notifications = null,
+        HarvestSizeConfiguration? configuration = null)
     {
         _currentUser.Setup(c => c.UserId).Returns(userId ?? Guid.NewGuid());
         _currentUser.Setup(c => c.IsAuthenticated).Returns(true);
         return new HarvestService(
     _uow.Object,
     _currentUser.Object,
-    new HarvestRecorder(_uow.Object, _currentUser.Object), notifications);
+    new HarvestRecorder(_uow.Object, _currentUser.Object), notifications, configuration);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -67,20 +68,22 @@ public class HarvestServiceTests
     // ─────────────────────────────────────────────────────────────────────────
 
     [Theory]
-    [InlineData(false, 0, 0, false, false, false)]
-    [InlineData(false, 0, -60, false, false, false)]
-    [InlineData(false, 0, -8640, true, false, false)]
-    [InlineData(false, 0, 6, true, false, false)]
-    [InlineData(true, 1, 0, false, false, false)]
-    [InlineData(true, 1, 0, false, false, true)]
-    [InlineData(false, 0, 0, true, true, false)]
+    [InlineData(false, 0, 0, false, false, false, false)]
+    [InlineData(false, 0, -60, false, false, false, false)]
+    [InlineData(false, 0, -8640, true, false, false, false)]
+    [InlineData(false, 0, 6, true, false, false, false)]
+    [InlineData(true, 1, 0, false, false, false, false)]
+    [InlineData(true, 1, 0, false, false, true, false)]
+    [InlineData(false, 0, 0, true, true, false, false)]
+    [InlineData(false, 0, 0, false, false, true, true)]
     public async Task Create_VoucherWithLines_RecordsMoltOnlyWhenConfirmed(
         bool moltConfirmed,
         int expectedMoltingRecords,
         int harvestOffsetMinutes,
         bool expectFailure,
         bool omitMeasurements,
-        bool asStaff)
+        bool asStaff,
+        bool sizeChanged)
     {
         var now = DateTime.UtcNow;
         var currentUser = Guid.NewGuid();
@@ -241,7 +244,7 @@ public class HarvestServiceTests
             {
                 new(
                     crabId,
-                    250,
+                    sizeChanged ? 125 : 250,
                     "M",
                     true,
                     MoltConfirmed: moltConfirmed,
@@ -251,7 +254,32 @@ public class HarvestServiceTests
             FarmingAreaId: areaId);
 
         var notifications = new Mock<INotificationService>();
-        var service = Create(currentUser, notifications.Object);
+        HarvestSizeConfiguration? configuration = null;
+        FarmHarvestSizeVersion? newVersion = null;
+        if (sizeChanged)
+        {
+            newVersion = new FarmHarvestSizeVersion
+            {
+                FarmId = areaId, Version = 1, SmallMinGram = 70, SmallMaxGram = 100,
+                MediumMaxGram = 130, LargeMaxGram = 150, ExtraLargeMaxGram = 200
+            };
+            var configurations = new Mock<IRepository<FarmHarvestSizeVersion>>();
+            configurations.Setup(repo => repo.FindAsync(
+                    It.IsAny<System.Linq.Expressions.Expression<Func<FarmHarvestSizeVersion, bool>>>(),
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new[] { newVersion });
+            _uow.Setup(x => x.FarmHarvestSizeVersions).Returns(configurations.Object);
+            configuration = new HarvestSizeConfiguration(_uow.Object);
+        }
+        var service = Create(currentUser, notifications.Object, configuration);
+        if (newVersion is not null)
+        {
+            var failure = await Assert.ThrowsAsync<AppException>(
+                () => service.CreateAsync(request with { SizeConfigVersion = 0 }));
+            Assert.Equal(409, failure.StatusCode);
+            frozenItems.Should().BeEmpty();
+            request = request with { SizeConfigVersion = newVersion.Version };
+        }
         if (expectFailure)
         {
             await Assert.ThrowsAsync<AppException>(
@@ -263,7 +291,7 @@ public class HarvestServiceTests
 
         result.Success.Should().BeTrue();
         result.Data!.VoucherCode.Should().StartWith("HAR-");
-        result.Data.Lines.Should().ContainSingle().Which.Grade.Should().Be("XXL");
+        result.Data.Lines.Should().ContainSingle().Which.Grade.Should().Be(sizeChanged ? "M" : "XXL");
         crab.Status.Should().Be(CrabStatus.Harvested);
         notifications.Verify(n => n.NotifyAsync(
             NotificationTypeCodes.DirectHarvestRecorded,
