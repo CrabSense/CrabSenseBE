@@ -48,6 +48,20 @@ public FarmLotServiceTests()
 
 
 
+    [Theory]
+    [InlineData(-1, 400)]
+    [InlineData(999999999999, 400)]
+    public async Task UpdateRejectsNegativeCostOrCalculatedOverflow(long cost, int expected)
+    {
+        var lot = new CrabLot { Id = Guid.NewGuid(), Name = "A", LotCode = "L1", TotalWeightKg = 2, Quantity = 5 };
+        _uow.Setup(x => x.CrabLots).Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() => new[] { lot }).Object);
+        _uow.Setup(x => x.CrabLotAreas).Returns(RepoWithAll<CrabLotArea>().Object);
+        _uow.Setup(x => x.Crabs).Returns(RepoWithAll<Crab>().Object);
+        var update = () => Create().UpdateLotAsync(lot.Id, new UpdateCrabLotRequest(UnitPriceVndPerKg: cost));
+        (await update.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(expected);
+        _uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task CreateLot_StoresDeclaredQuantity_AndComputesAvgAndCost()
     {

@@ -237,6 +237,15 @@ public class FarmingService : IFarmingService
     {
         var area = await RequireAreaAsync(id, requireActive: false, ct);
         await EnsureAreaAsync(area.Id, manage: true, ct);
+        var nextStatus = !string.IsNullOrWhiteSpace(req.Status) ? ParseFarmStatus(req.Status)
+            : req.IsActive is bool active ? (active ? FarmStatus.Active : FarmStatus.Closed) : area.Status;
+        if (nextStatus != FarmStatus.Active && (area.IsActive || nextStatus != area.Status))
+        {
+            var rows = (await _uow.FarmingRows.FindAsync(r => r.FarmingAreaId == area.Id, ct)).ToArray();
+            if (rows.Any(r => r.IsActive)) throw AppException.Conflict("Hãy ngừng hoạt động các dãy trước khi đóng khu.");
+            await EnsureRowsVacantAsync(rows.Select(r => r.Id).ToArray(), ct);
+        }
+        if (req.StatusOnly) req = new(area.Name);
         if (string.IsNullOrWhiteSpace(req.Name))
             throw AppException.BadRequest("Name is required.");
         if (req.AreaSquareMeters is < 0)
@@ -262,10 +271,7 @@ public class FarmingService : IFarmingService
         if (req.Longitude is not null)
             area.Longitude = NormalizeCoord(req.Longitude, -180, 180, "Longitude");
 
-        if (!string.IsNullOrWhiteSpace(req.Status))
-            ApplyStatus(area, ParseFarmStatus(req.Status));
-        else if (req.IsActive is bool active)
-            ApplyStatus(area, active ? FarmStatus.Active : FarmStatus.Closed);
+        ApplyStatus(area, nextStatus);
 
         _uow.FarmingAreas.Update(area);
         await AuditConfigAsync("UpdateFarmingArea", "FarmingArea", area.Id, area.Code, ct);
@@ -592,7 +598,33 @@ private async Task EnsureAreaCanBeDeletedAsync(
     public async Task<ApiResponse<NextRowCodeDto>> GetNextRowCodeAsync(CancellationToken ct = default)
         => ApiResponse<NextRowCodeDto>.Ok(new NextRowCodeDto(await PeekNextRowCodeAsync(ct)));
 
-    public async Task<ApiResponse<FarmingRowDto>> CreateRowAsync(CreateFarmingRowRequest req, CancellationToken ct = default)
+    private async Task<T> RunFarmMutationAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct)
+    {
+        try { return await _uow.ExecuteSerializableAsync(action, ct); }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict("Dữ liệu đã thay đổi. Vui lòng tải lại trước khi tiếp tục.");
+        }
+    }
+
+    private async Task EnsureRowsVacantAsync(Guid[] rows, CancellationToken ct)
+    {
+        if (rows.Length == 0) return;
+        var boxes = (await _uow.Boxes.FindAsync(b => rows.Contains(b.FarmingRowId), ct)).ToList();
+        var ids = boxes.Select(b => b.Id).ToArray();
+        if (ids.Length == 0) return;
+        if (boxes.Any(b => b.IsOccupied)
+            || await _uow.CrabBoxAllocations.AnyAsync(a => ids.Contains(a.BoxId) && a.EndTime == null, ct)
+            || await _uow.Crabs.AnyAsync(c => c.BoxId.HasValue && ids.Contains(c.BoxId.Value) &&
+                (c.Status == CrabStatus.Alive || c.Status == CrabStatus.Molting ||
+                 c.Status == CrabStatus.Quarantined || c.Status == CrabStatus.PendingDeath), ct))
+            throw AppException.Conflict("Còn hộp đang có cua hoặc phân bổ chưa kết thúc.");
+    }
+
+    public Task<ApiResponse<FarmingRowDto>> CreateRowAsync(CreateFarmingRowRequest req, CancellationToken ct = default)
+        => RunFarmMutationAsync(token => CreateRowCoreAsync(req, token), ct);
+
+    private async Task<ApiResponse<FarmingRowDto>> CreateRowCoreAsync(CreateFarmingRowRequest req, CancellationToken ct = default)
     {
         if (req.FarmingAreaId == Guid.Empty)
             throw AppException.BadRequest("FarmingAreaId is required — row must belong to an area.");
@@ -630,12 +662,23 @@ private async Task EnsureAreaCanBeDeletedAsync(
         return ApiResponse<FarmingRowDto>.Ok(MapRow(row, area), "Created.");
     }
 
-    public async Task<ApiResponse<FarmingRowDto>> UpdateRowAsync(Guid id, UpdateFarmingRowRequest req, CancellationToken ct = default)
+    public Task<ApiResponse<FarmingRowDto>> UpdateRowAsync(Guid id, UpdateFarmingRowRequest req, CancellationToken ct = default)
+        => RunFarmMutationAsync(token => UpdateRowCoreAsync(id, req, token), ct);
+
+    private async Task<ApiResponse<FarmingRowDto>> UpdateRowCoreAsync(Guid id, UpdateFarmingRowRequest req, CancellationToken ct = default)
     {
         var row = await RequireRowAsync(id, requireActive: false, ct);
         await EnsureAreaAsync(row.FarmingAreaId, manage: true, ct);
+        var nextStatus = !string.IsNullOrWhiteSpace(req.Status) ? ParseFarmStatus(req.Status)
+            : req.IsActive is bool active ? (active ? FarmStatus.Active : FarmStatus.Closed) : row.Status;
+        if (nextStatus == FarmStatus.Active)
+            await RequireAreaAsync(row.FarmingAreaId, requireActive: true, ct);
+        else if (row.IsActive || nextStatus != row.Status)
+            await EnsureRowsVacantAsync([row.Id], ct);
+        if (req.StatusOnly) req = new(row.Name);
         if (string.IsNullOrWhiteSpace(req.Name))
             throw AppException.BadRequest("Name is required.");
+        if (req.Capacity is > 500) throw AppException.BadRequest("Capacity cannot exceed 500 boxes.");
         if (req.Capacity is < 0)
             throw AppException.BadRequest("Capacity must be >= 0.");
         if (req.SortOrder is < 0)
@@ -663,10 +706,7 @@ private async Task EnsureAreaCanBeDeletedAsync(
         if (req.SortOrder is int sort)
             row.SortOrder = sort;
 
-        if (!string.IsNullOrWhiteSpace(req.Status))
-            ApplyStatus(row, ParseFarmStatus(req.Status));
-        else if (req.IsActive is bool active)
-            ApplyStatus(row, active ? FarmStatus.Active : FarmStatus.Closed);
+        ApplyStatus(row, nextStatus);
 
         _uow.FarmingRows.Update(row);
         await AuditConfigAsync("UpdateFarmingRow", "FarmingRow", row.Id, row.Code, ct);
@@ -719,28 +759,14 @@ private async Task EnsureAreaCanBeDeletedAsync(
         if (filter.FarmingRowId is Guid requestedRow && requestedRow != Guid.Empty)
             await _areas.EnsureRowAsync(requestedRow, manage: false, ct);
 
-        var ctx = await LoadBoxContextAsync(ct);
         var scope = await ScopeAreaIdsAsync(ct);
-        var q = ctx.Boxes.AsEnumerable();
-        if (scope is not null)
-        {
-            var allowedRows = ctx.Rows.Values
-                .Where(row => scope.Contains(row.FarmingAreaId))
-                .Select(row => row.Id)
-                .ToHashSet();
-            q = q.Where(box => allowedRows.Contains(box.FarmingRowId));
-        }
-
-        if (filter.FarmingRowId.HasValue)
-            q = q.Where(b => b.FarmingRowId == filter.FarmingRowId.Value);
-
-        if (filter.FarmingAreaId.HasValue)
-        {
-            var rowIds = ctx.Rows.Values
-                .Where(r => r.FarmingAreaId == filter.FarmingAreaId.Value)
-                .Select(r => r.Id).ToHashSet();
-            q = q.Where(b => rowIds.Contains(b.FarmingRowId));
-        }
+        var ctx = await LoadBoxContextAsync(ct, scope, filter.FarmingAreaId, filter.FarmingRowId);
+        // Keep the authorization boundary at response construction as well as in SQL.
+        var q = ctx.Boxes.Where(box =>
+            ctx.Rows.TryGetValue(box.FarmingRowId, out var row) &&
+            (scope is null || scope.Contains(row.FarmingAreaId)) &&
+            (!filter.FarmingAreaId.HasValue || row.FarmingAreaId == filter.FarmingAreaId) &&
+            (!filter.FarmingRowId.HasValue || row.Id == filter.FarmingRowId));
 
         if (filter.IsOccupied.HasValue)
             q = q.Where(b => b.IsOccupied == filter.IsOccupied.Value);
@@ -778,19 +804,13 @@ private async Task EnsureAreaCanBeDeletedAsync(
         }
 
         var snapshot = await BuildAvailabilityAsync(farmingAreaId, farmingRowId, ct);
-        var scope = await ScopeAreaIdsAsync(ct);
-        if (scope is not null && (farmingAreaId is null || farmingAreaId == Guid.Empty))
-        {
-            var rows = snapshot.Rows.Where(row => scope.Contains(row.FarmingAreaId)).ToList();
-            var emptyBoxes = snapshot.EmptyBoxes.Where(box => scope.Contains(box.FarmingAreaId)).ToList();
-            var occupied = rows.Sum(row => Math.Max(0, row.BoxCount - row.EmptyBoxCount));
-            snapshot = new FarmAvailabilityDto(
-                emptyBoxes.Count, occupied, emptyBoxes.FirstOrDefault(), emptyBoxes, rows);
-        }
         return ApiResponse<FarmAvailabilityDto>.Ok(snapshot);
     }
 
-    public async Task<ApiResponse<BoxDto>> CreateBoxAsync(CreateBoxRequest req, CancellationToken ct = default)
+    public Task<ApiResponse<BoxDto>> CreateBoxAsync(CreateBoxRequest req, CancellationToken ct = default)
+        => RunFarmMutationAsync(token => CreateBoxCoreAsync(req, token), ct);
+
+    private async Task<ApiResponse<BoxDto>> CreateBoxCoreAsync(CreateBoxRequest req, CancellationToken ct = default)
     {
         if (req.FarmingRowId == Guid.Empty)
             throw AppException.BadRequest("FarmingRowId is required — box must belong to a row.");
@@ -835,7 +855,11 @@ private async Task EnsureAreaCanBeDeletedAsync(
         return ApiResponse<BoxDto>.Ok(MapBox(box, ctx), $"Created under {area.Name} / {row.Name}.");
     }
 
-    public async Task<ApiResponse<IReadOnlyList<BoxDto>>> CreateBoxesBulkAsync(
+    public Task<ApiResponse<IReadOnlyList<BoxDto>>> CreateBoxesBulkAsync(
+        Guid rowId, int quantity, CancellationToken ct = default)
+        => RunFarmMutationAsync(token => CreateBoxesBulkCoreAsync(rowId, quantity, token), ct);
+
+    private async Task<ApiResponse<IReadOnlyList<BoxDto>>> CreateBoxesBulkCoreAsync(
         Guid rowId, int quantity, CancellationToken ct = default)
     {
         if (quantity < 1)
@@ -953,7 +977,10 @@ private async Task EnsureAreaCanBeDeletedAsync(
         return codes;
     }
 
-    public async Task<ApiResponse<BoxDto>> UpdateBoxAsync(Guid id, UpdateBoxRequest req, CancellationToken ct = default)
+    public Task<ApiResponse<BoxDto>> UpdateBoxAsync(Guid id, UpdateBoxRequest req, CancellationToken ct = default)
+        => RunFarmMutationAsync(token => UpdateBoxCoreAsync(id, req, token), ct);
+
+    private async Task<ApiResponse<BoxDto>> UpdateBoxCoreAsync(Guid id, UpdateBoxRequest req, CancellationToken ct = default)
     {
         var box = await RequireBoxAsync(id, ct);
         await EnsureAreaAsync(await AreaIdOfBoxAsync(box, ct), manage: true, ct);
@@ -963,6 +990,12 @@ private async Task EnsureAreaCanBeDeletedAsync(
         var code = req.Code.Trim();
         if (await _uow.Boxes.AnyAsync(b => b.Code == code && b.Id != id, ct))
             throw AppException.Conflict($"Box code '{code}' already exists.");
+
+        if ((req.ExpectedCode is not null && req.ExpectedCode != box.Code) ||
+            (req.ExpectedStatus is not null && req.ExpectedStatus != box.Status))
+            throw AppException.Conflict("Hộp đã thay đổi. Hãy tải lại trước khi lưu.");
+        if (code != box.Code && await _uow.QrCodes.AnyAsync(q => q.BoxId == box.Id && q.IsActive, ct))
+            throw AppException.Conflict("Hộp đã có mã QR. Không thể thay đổi mã hộp.");
 
         // Configuration edits cannot invent or remove an occupied allocation.
         var occupied = await HasLiveCrabAsync(box.Id, ct);
@@ -984,7 +1017,11 @@ private async Task EnsureAreaCanBeDeletedAsync(
         return ApiResponse<BoxDto>.Ok(MapBox(box, ctx));
     }
 
-    public async Task<ApiResponse<BoxDto>> UpdateBoxStatusAsync(
+    public Task<ApiResponse<BoxDto>> UpdateBoxStatusAsync(
+        Guid boxId, UpdateBoxStatusRequest req, CancellationToken ct = default)
+        => RunFarmMutationAsync(token => UpdateBoxStatusCoreAsync(boxId, req, token), ct);
+
+    private async Task<ApiResponse<BoxDto>> UpdateBoxStatusCoreAsync(
         Guid boxId, UpdateBoxStatusRequest req, CancellationToken ct = default)
     {
         var box = await RequireBoxAsync(boxId, ct);
@@ -2824,57 +2861,49 @@ if (crab.InitialRegistrationDataVersion == 1 &&
     private async Task<FarmAvailabilityDto> BuildAvailabilityAsync(
         Guid? farmingAreaId, Guid? farmingRowId, CancellationToken ct)
     {
-        var ctx = await LoadBoxContextAsync(ct);
-        var emptyBoxes = await ListEmptyBoxesAsync(farmingAreaId, farmingRowId, ct);
-        var emptyIds = emptyBoxes.Select(b => b.Id).ToHashSet();
-
-        IEnumerable<Box> scopedBoxes = ctx.Boxes;
-        if (farmingRowId.HasValue && farmingRowId != Guid.Empty)
-            scopedBoxes = scopedBoxes.Where(b => b.FarmingRowId == farmingRowId.Value);
-        else if (farmingAreaId.HasValue && farmingAreaId != Guid.Empty)
+        var scope = await ScopeAreaIdsAsync(ct);
+        var allowed = scope?.ToArray() ?? Array.Empty<Guid>();
+        var unrestricted = scope is null;
+        var areas = (await _uow.FarmingAreas.FindAsync(a =>
+            (unrestricted || allowed.Contains(a.Id)) &&
+            (farmingAreaId == null || farmingAreaId == Guid.Empty || a.Id == farmingAreaId), ct))
+            .Where(a => (scope is null || scope.Contains(a.Id)) &&
+                (!farmingAreaId.HasValue || farmingAreaId == Guid.Empty || a.Id == farmingAreaId))
+            .ToDictionary(a => a.Id);
+        var areaIds = areas.Keys.ToArray();
+        var rows = (await _uow.FarmingRows.FindAsync(r => areaIds.Contains(r.FarmingAreaId) &&
+            (farmingRowId == null || farmingRowId == Guid.Empty || r.Id == farmingRowId), ct))
+            .Where(r => areas.ContainsKey(r.FarmingAreaId) &&
+                (!farmingRowId.HasValue || farmingRowId == Guid.Empty || r.Id == farmingRowId)).ToArray();
+        var rowIds = rows.Select(r => r.Id).ToArray();
+        var boxes = (await _uow.Boxes.FindAsync(b => rowIds.Contains(b.FarmingRowId), ct)).ToArray();
+        var boxIds = boxes.Select(b => b.Id).ToArray();
+        var occupied = (await _uow.CrabBoxAllocations.FindAsync(a =>
+            a.EndTime == null && boxIds.Contains(a.BoxId), ct)).Select(a => a.BoxId).ToHashSet();
+        var live = await _uow.Crabs.FindAsync(c => c.BoxId.HasValue && boxIds.Contains(c.BoxId.Value) &&
+            (c.Status == CrabStatus.Alive || c.Status == CrabStatus.Molting ||
+             c.Status == CrabStatus.Quarantined || c.Status == CrabStatus.PendingDeath), ct);
+        occupied.UnionWith(live.Select(c => c.BoxId!.Value));
+        var byRow = boxes.ToLookup(b => b.FarmingRowId);
+        var empty = new List<AvailableBoxDto>();
+        var result = new List<RowAvailabilityDto>();
+        foreach (var row in rows.OrderBy(r => r.Name))
         {
-            var rowIds = ctx.Rows.Values
-                .Where(r => r.FarmingAreaId == farmingAreaId.Value)
-                .Select(r => r.Id).ToHashSet();
-            scopedBoxes = scopedBoxes.Where(b => rowIds.Contains(b.FarmingRowId));
+            var area = areas[row.FarmingAreaId];
+            var group = byRow[row.Id].ToArray();
+            var taken = group.Count(b => occupied.Contains(b.Id));
+            var available = group.Where(b => area.IsActive && row.IsActive &&
+                !occupied.Contains(b.Id) && CrabRegistrationRules.IsEmptyBox(b)).ToArray();
+            empty.AddRange(available.Select(b => new AvailableBoxDto(
+                b.Id, b.Code, row.Id, area.Id, row.Name, area.Name, b.Status)));
+            var free = !area.IsActive || !row.IsActive ? 0 :
+                row.Capacity <= 0 ? -1 : Math.Max(0, row.Capacity - group.Length);
+            result.Add(new RowAvailabilityDto(row.Id, area.Id, row.Name, area.Name, row.Capacity,
+                group.Length, available.Length, free, taken, group.Length - taken - available.Length));
         }
-
-        var scopedList = scopedBoxes.ToList();
-        var occupiedCount = scopedList.Count(b => !emptyIds.Contains(b.Id));
-
-        var emptyDtos = emptyBoxes.Select(b =>
-        {
-            ctx.Rows.TryGetValue(b.FarmingRowId, out var row);
-            FarmingArea? area = null;
-            if (row is not null) ctx.Areas.TryGetValue(row.FarmingAreaId, out area);
-            return new AvailableBoxDto(
-                b.Id, b.Code, b.FarmingRowId, row?.FarmingAreaId ?? Guid.Empty,
-                row?.Name, area?.Name, b.Status);
-        }).ToList();
-
-        IEnumerable<FarmingRow> rows = ctx.Rows.Values.Where(r => r.IsActive);
-        if (farmingRowId.HasValue && farmingRowId != Guid.Empty)
-            rows = rows.Where(r => r.Id == farmingRowId.Value);
-        else if (farmingAreaId.HasValue && farmingAreaId != Guid.Empty)
-            rows = rows.Where(r => r.FarmingAreaId == farmingAreaId.Value);
-
-        var rowDtos = rows.OrderBy(r => r.Name).Select(r =>
-        {
-            ctx.Areas.TryGetValue(r.FarmingAreaId, out var area);
-            var boxesInRow = ctx.Boxes.Where(b => b.FarmingRowId == r.Id).ToList();
-            var emptyInRow = boxesInRow.Count(b => emptyIds.Contains(b.Id));
-            var freeSlots = r.Capacity <= 0 ? -1 : Math.Max(0, r.Capacity - boxesInRow.Count);
-            return new RowAvailabilityDto(
-                r.Id, r.FarmingAreaId, r.Name, area?.Name,
-                r.Capacity, boxesInRow.Count, emptyInRow, freeSlots);
-        }).ToList();
-
-        return new FarmAvailabilityDto(
-            emptyDtos.Count,
-            occupiedCount,
-            emptyDtos.FirstOrDefault(),
-            emptyDtos,
-            rowDtos);
+        empty.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Code, b.Code));
+        return new FarmAvailabilityDto(empty.Count, result.Sum(r => r.OccupiedBoxCount),
+            empty.FirstOrDefault(), empty, result, result.Sum(r => r.UnavailableBoxCount));
     }
 
     private sealed class BoxContext
@@ -2889,15 +2918,34 @@ if (crab.InitialRegistrationDataVersion == 1 &&
         public List<Alert> ActiveAlerts { get; init; } = [];
     }
 
-    private async Task<BoxContext> LoadBoxContextAsync(CancellationToken ct)
+    private async Task<BoxContext> LoadBoxContextAsync(CancellationToken ct,
+        HashSet<Guid>? scope = null, Guid? areaId = null, Guid? rowId = null)
     {
-        var boxes = (await _uow.Boxes.GetAllAsync(ct)).ToList();
-        var rows = (await _uow.FarmingRows.GetAllAsync(ct)).ToDictionary(r => r.Id);
-        var areas = (await _uow.FarmingAreas.GetAllAsync(ct)).ToDictionary(a => a.Id);
+        List<Box> boxes;
+        Dictionary<Guid, FarmingRow> rows;
+        Dictionary<Guid, FarmingArea> areas;
+        if (scope is null && !areaId.HasValue && !rowId.HasValue)
+        {
+            boxes = (await _uow.Boxes.GetAllAsync(ct)).ToList();
+            rows = (await _uow.FarmingRows.GetAllAsync(ct)).ToDictionary(r => r.Id);
+            areas = (await _uow.FarmingAreas.GetAllAsync(ct)).ToDictionary(a => a.Id);
+        }
+        else
+        {
+            var allowed = scope?.ToArray() ?? Array.Empty<Guid>();
+            var unrestricted = scope is null;
+            rows = (await _uow.FarmingRows.FindAsync(r =>
+                (unrestricted || allowed.Contains(r.FarmingAreaId)) &&
+                (areaId == null || r.FarmingAreaId == areaId) &&
+                (rowId == null || r.Id == rowId), ct)).ToDictionary(r => r.Id);
+            if (rows.Count == 0) return new BoxContext();
+            var rowIds = rows.Keys.ToArray();
+            var areaIds = rows.Values.Select(r => r.FarmingAreaId).Distinct().ToArray();
+            boxes = (await _uow.Boxes.FindAsync(b => rowIds.Contains(b.FarmingRowId), ct)).ToList();
+            areas = (await _uow.FarmingAreas.FindAsync(a => areaIds.Contains(a.Id), ct)).ToDictionary(a => a.Id);
+        }
         var (crabsByBox, boxByCrab, inBoxSince) = await LoadLiveCrabLocationsAsync(ct);
-        var alerts = (await _uow.Alerts.GetAllAsync(ct))
-            .Where(a => a.Status == AlertStatus.Active)
-            .ToList();
+        var alerts = (await _uow.Alerts.FindAsync(a => a.Status == AlertStatus.Active, ct)).ToList();
         return new BoxContext
         {
             Boxes = boxes,
@@ -2967,7 +3015,7 @@ if (crab.InitialRegistrationDataVersion == 1 &&
                 Items = list.Select(map),
                 TotalCount = list.Count,
                 Page = 1,
-                PageSize = list.Count
+                PageSize = Math.Max(1, list.Count)
             };
         }
 

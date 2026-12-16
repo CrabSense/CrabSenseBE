@@ -454,21 +454,14 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
 
         EnsureWorkflowFieldsUnchanged(lot, req);
 
-        var hasInspectionAssignment =
-            await HasInspectionAssignmentAsync(lot.Id, ct);
-
-        if (hasInspectionAssignment)
-        {
-            EnsureInspectionProtectedFieldsUnchanged(
-                lot,
-                req,
-                links);
-        }
+        if (lot.Status != CrabLotStatuses.Pending || lot.StockedAt.HasValue ||
+            await HasInspectionAssignmentAsync(lot.Id, ct) ||
+            await _uow.Crabs.CountAsync(c => c.CrabLotId == lot.Id, ct) > 0)
+            throw AppException.Conflict("Chỉ sửa lô đang chờ, chưa phân công kiểm tra và chưa thả cua.");
 
         IReadOnlyList<Guid>? replacementAreas = null;
 
-        if (req.FarmingAreaIds is not null &&
-            !hasInspectionAssignment)
+        if (req.FarmingAreaIds is not null)
         {
             replacementAreas =
                 await ValidateAreaLinkReplacementAsync(
@@ -487,7 +480,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
                 throw AppException.BadRequest("Tên lô không được vượt quá 128 ký tự.");
             lot.Name = name;
         }
-        if (req.ImportDate is { } d && d != default) lot.ImportDate = d;
+        if (req.ImportDate is { } d && d != default) lot.ImportDate = NormalizeImportDate(d);
         if (req.Quantity is int q)
         {
             if (q <= 0) throw AppException.BadRequest("Số lượng cua phải lớn hơn 0.");
@@ -513,9 +506,9 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             lot.WeightMinGram = minimum;
             lot.WeightMaxGram = maximum;
         }
-        if (req.UnitPriceVndPerKg is not null) lot.UnitPriceVndPerKg = NonNegOrNull(req.UnitPriceVndPerKg);
-        if (req.ShippingCostVnd is not null) lot.ShippingCostVnd = NonNegOrNull(req.ShippingCostVnd);
-        if (req.OtherCostVnd is not null) lot.OtherCostVnd = NonNegOrNull(req.OtherCostVnd);
+        if (req.UnitPriceVndPerKg is not null) lot.UnitPriceVndPerKg = NormalizeInboundDecimal(req.UnitPriceVndPerKg, nameof(req.UnitPriceVndPerKg), 2, 999_999_999_999.99m);
+        if (req.ShippingCostVnd is not null) lot.ShippingCostVnd = NormalizeInboundDecimal(req.ShippingCostVnd, nameof(req.ShippingCostVnd), 2, 999_999_999_999.99m);
+        if (req.OtherCostVnd is not null) lot.OtherCostVnd = NormalizeInboundDecimal(req.OtherCostVnd, nameof(req.OtherCostVnd), 2, 999_999_999_999.99m);
         if (req.Condition is not null) lot.Condition = ParseCondition(req.Condition);
         if (req.DeadOnArrival is int dead)
         {
@@ -524,32 +517,15 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             lot.DeadOnArrival = dead;
         }
 
-        // Preserve the legacy quantity validation for lots that
-        // do not yet have an inspection assignment.
-        //
-        // Inspected lots must use their accepted actual quantities
-        // during the dedicated stocking and registration workflow.
-        if (!hasInspectionAssignment)
-        {
-            var registeredCount = await _uow.Crabs.CountAsync(
-                crab => crab.CrabLotId == lot.Id,
-                ct);
-
-            if ((long)lot.Quantity <
-                (long)registeredCount + lot.DeadOnArrival)
-            {
-                throw AppException.Conflict(
-                    $"Quantity cannot be less than RegisteredCount " +
-                    $"({registeredCount}) plus DeadOnArrival " +
-                    $"({lot.DeadOnArrival}).");
-            }
-        }
+        if (lot.DeadOnArrival > lot.Quantity)
+            throw AppException.BadRequest("DeadOnArrival cannot exceed Quantity.");
 
         if (req.Notes is not null)
             lot.Notes = TrimOrNull(req.Notes);
         if (replacementAreas is not null)
             await ReplaceAreaLinksAsync(lot.Id, replacementAreas, ct);
         RecalcDerived(lot);
+        ValidateDerivedAmounts(lot);
         lot.ConcurrencyVersion++;
         _uow.CrabLots.Update(lot);
         await ConfigAudit.WriteAsync(
@@ -620,6 +596,9 @@ public async Task<ApiResponse> DeleteLotAsync(
                 "A closed crab lot must be preserved " +
                 "to protect its lifecycle history and reporting snapshot.");
         }
+
+        if (lot.Status != CrabLotStatuses.Pending || lot.StockedAt.HasValue)
+            throw AppException.Conflict("Chỉ xóa lô đang chờ, chưa thả cua.");
 
         if (await HasInspectionAssignmentAsync(lot.Id, ct))
         {
@@ -1639,96 +1618,6 @@ return assignment.TargetQuantity;
 }
 
 
-    /// <summary>
-    /// Prevents generic lot updates from modifying inbound information
-    /// protected by an existing inspection assignment.
-    ///
-    /// Unchanged values remain valid for API compatibility.
-    /// </summary>
-    private static void EnsureInspectionProtectedFieldsUnchanged(
-        CrabLot lot,
-        UpdateCrabLotRequest request,
-        IReadOnlyDictionary<Guid, List<Guid>> links)
-    {
-        if (request.Quantity.HasValue &&
-            request.Quantity.Value != lot.Quantity)
-        {
-            throw AppException.Conflict(
-                "Declared quantity cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.DeadOnArrival.HasValue &&
-            request.DeadOnArrival.Value != lot.DeadOnArrival)
-        {
-            throw AppException.Conflict(
-                "Declared dead-on-arrival quantity cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.Condition is not null &&
-            !string.Equals(
-                ParseCondition(request.Condition),
-                lot.Condition,
-                StringComparison.Ordinal))
-        {
-            throw AppException.Conflict(
-                "Declared condition cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.ImportDate.HasValue &&
-            request.ImportDate.Value != default &&
-            request.ImportDate.Value != lot.ImportDate)
-        {
-            throw AppException.Conflict(
-                "Import date cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.SupplierName is not null &&
-            !string.Equals(
-                TrimOrNull(request.SupplierName),
-                lot.SupplierName,
-                StringComparison.Ordinal))
-        {
-            throw AppException.Conflict(
-                "Supplier information cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.FarmingAreaIds is not null)
-        {
-            if (request.FarmingAreaIds.Any(
-                    areaId => areaId == Guid.Empty))
-            {
-                throw AppException.BadRequest(
-                    "Farming area identifiers must not be empty.");
-            }
-
-            if (!links.TryGetValue(
-                    lot.Id,
-                    out var currentAreaIds) ||
-                currentAreaIds.Count == 0)
-            {
-                throw AppException.Conflict(
-                    "The inspected crab lot does not have " +
-                    "valid farming area assignments.");
-            }
-
-            var requestedAreaIds =
-                request.FarmingAreaIds.ToHashSet();
-
-            if (!requestedAreaIds.SetEquals(currentAreaIds))
-            {
-                throw AppException.Conflict(
-                    "Farming area assignments cannot be changed " +
-                    "after an inspection assignment has been created.");
-            }
-        }
-    }
-
-
     private static DateTime NormalizeImportDate(DateTime? value)
     {
         if (!value.HasValue || value.Value == default)
@@ -1988,6 +1877,4 @@ return assignment.TargetQuantity;
     private static decimal? PositiveOrNull(decimal? v)
         => v is > 0 ? v : null;
 
-    private static decimal? NonNegOrNull(decimal? v)
-        => v is >= 0 ? v : null;
 }

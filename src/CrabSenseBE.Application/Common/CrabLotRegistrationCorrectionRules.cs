@@ -29,7 +29,7 @@ internal sealed record ValidatedCrabRegistrationCorrection(
 internal static class CrabLotRegistrationCorrectionRules
 {
     private const decimal MaxWeightGram =
-        99999999.99m;
+        5000m;
 
     private const decimal MaxCarapaceMeasurementMm =
         999999.99m;
