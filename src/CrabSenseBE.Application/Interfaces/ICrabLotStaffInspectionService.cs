@@ -97,6 +97,9 @@ public interface ICrabLotStaffInspectionService
     /// This operation must not expand the caller's
     /// general farming area permissions.
     /// </summary>
+    Task<ApiResponse<RejectedCrabLotInspectionDto>> GetOwnRejectedInspectionAsync(
+        string? lotCode, Guid? lotId, CancellationToken ct = default);
+
     Task<ApiResponse<IReadOnlyList<CrabLotInspectionTaskDto>>>
         GetInspectionTasksAsync(
             CancellationToken ct = default);

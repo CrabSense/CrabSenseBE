@@ -323,6 +323,15 @@ public async Task<IActionResult> GetInspectionDetails(
 /// An empty list is returned when no inspection tasks
 /// are visible to the current actor.
 /// </remarks>
+[HttpGet("inspection-rejections")]
+[Authorize(Roles = AppRoles.FarmStaff)]
+public async Task<IActionResult> GetOwnRejectedInspection(
+    [FromQuery] string? lotCode,
+    [FromQuery] Guid? lotId,
+    [FromServices] ICrabLotStaffInspectionService inspectionService,
+    CancellationToken ct)
+    => Ok(await inspectionService.GetOwnRejectedInspectionAsync(lotCode, lotId, ct));
+
 [HttpGet("inspection-tasks")]
 [Authorize(
     Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
