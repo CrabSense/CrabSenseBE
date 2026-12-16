@@ -1654,7 +1654,7 @@ createdCrabItems
     {
         if (farmingAreaId == Guid.Empty)
             throw AppException.BadRequest("Cần chọn khu nuôi.");
-        await _areas.EnsureAsync(farmingAreaId, manage: false, ct);
+        await _areas.EnsureReadAsync(farmingAreaId, ct);
 
         var zone = TimeZoneInfo.TryFindSystemTimeZoneById("Asia/Ho_Chi_Minh", out var found)
             ? found

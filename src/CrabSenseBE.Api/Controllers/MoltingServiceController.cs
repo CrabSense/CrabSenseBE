@@ -14,7 +14,8 @@ namespace CrabSenseBE.Api.Controllers;
 [Route("api/ai/molting-service")]
 public sealed class MoltingServiceController(
     ICrabMoltingDetectionClient client,
-    IMoltingServiceSettingsStore settings) : ControllerBase
+    IMoltingServiceSettingsStore settings,
+    IHarvestAssignmentService harvestAssignments) : ControllerBase
 {
     public sealed record MoltingServiceSettingsRequest(string? BaseUrl, string? ApiKey);
 
@@ -85,4 +86,16 @@ public sealed class MoltingServiceController(
 
         return Ok(ApiResponse<MoltingPreview>.Ok(new(result, annotationBase64), "Dịch vụ AI đã trả kết quả."));
     }
+
+    /// <summary>Lịch sử AI cua lột theo khu, ngày và kết quả xác nhận — System Administrator.</summary>
+    [HttpGet("history")]
+    public async Task<IActionResult> History(
+        [FromQuery] Guid farmingAreaId,
+        [FromQuery] DateOnly? from,
+        [FromQuery] DateOnly? to,
+        [FromQuery] string? outcome,
+        [FromQuery] string? search,
+        CancellationToken ct = default)
+        => Ok(await harvestAssignments.GetMoltingHistoryAsync(
+            farmingAreaId, from, to, outcome, search, ct));
 }
