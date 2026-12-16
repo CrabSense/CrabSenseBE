@@ -655,15 +655,20 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                 throw AppException.Conflict("Hồ sơ đã giữ MAC của mạch khác. Thu hồi hồ sơ trước khi đổi mạch.");
             if (owner is not null)
             {
-                if (owner.FarmingAreaId != kiosk.FarmingAreaId || !IsRailProfileCode(owner) || CameraConfiguration.IsCamera(owner))
+                if (owner.FarmingAreaId is null || !IsRailProfileCode(owner) || CameraConfiguration.IsCamera(owner))
                     throw AppException.Conflict("MAC đã thuộc thiết bị ngoài phạm vi ghép. Chọn mạch khác.");
+                var crossesArea = owner.FarmingAreaId != kiosk.FarmingAreaId;
+                if (crossesArea && !scope.AllowCrossAreaReuse)
+                    throw AppException.Conflict("Mạch thuộc khu nuôi khác. Cần quản trị hệ thống sao chép lệnh ghép mới.");
                 var label = string.IsNullOrWhiteSpace(owner.Name) ? owner.DeviceCode : $"{owner.Name} ({owner.DeviceCode})";
                 if (owner.EdgeState is not ("Rejected" or "Revoked") || owner.CredentialHash is not null || owner.PendingSecret is not null)
                     throw new RailBoardInUseException(owner.Id, false,
                         $"Mạch đang thuộc {label}. Hãy thu hồi controller đó trên Web trước khi dùng lại mạch.");
                 if (reuseOwnerId != owner.Id)
                     throw new RailBoardInUseException(owner.Id, true,
-                        $"Controller {label} đã được thu hồi. Xác nhận dùng lại mạch cho hồ sơ đang cài.");
+                        crossesArea
+                            ? $"Controller {label} đã được thu hồi ở khu khác. Xác nhận chuyển mạch vật lý sang khu của Kiosk {kiosk.Code}."
+                            : $"Controller {label} đã được thu hồi. Xác nhận dùng lại mạch cho hồ sơ đang cài.");
                 await EnsureRailIdleAsync(owner, device, token);
                 owner.EdgeState = "Revoked";
                 ResetRailConnection(owner, null);
