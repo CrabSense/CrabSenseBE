@@ -82,6 +82,7 @@ internal sealed record ValidatedReviewCrabLotInspectionReportRequest(
 internal static class CrabLotInspectionRequestValidator
 {
     public const int MaxEvidenceCount = 10;
+    public const int MaxActualQuantity = 999;
 
     public const int MaxEvidenceUrlLength = 2048;
 
@@ -118,6 +119,12 @@ internal static class CrabLotInspectionRequestValidator
             request.ActualQuantity.Value <= 0)
         {
             error = "Actual quantity must be greater than zero.";
+            return false;
+        }
+
+        if (request.ActualQuantity.Value > MaxActualQuantity)
+        {
+            error = "Tổng số cua thực tế phải nhỏ hơn 1.000 con.";
             return false;
         }
 
