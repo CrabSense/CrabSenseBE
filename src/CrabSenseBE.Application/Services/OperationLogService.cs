@@ -25,12 +25,23 @@ public class OperationLogService : IOperationLogService
         var boxes = await GetBoxesForAreasAsync(allowedAreas, ct);
         var endOfDay = DateTime.UtcNow.Date.AddDays(1).AddTicks(-1);
         var moltingBoxIds = boxes
-            .Where(box => string.Equals(box.Status, BoxStatuses.Molting, StringComparison.OrdinalIgnoreCase))
+            .Where(box => box.Status == BoxStatuses.Molting)
             .Select(box => box.Id)
             .ToHashSet();
+        var now = DateTime.UtcNow;
+        var sources = moltingBoxIds.Select(id => id.ToString("D")).ToArray();
+        var alerts = (await _uow.Alerts.FindAsync(a => a.IncidentType == "crab_molting"
+                && a.SourceType == "Box" && a.SourceId != null && sources.Contains(a.SourceId)
+                && a.CreatedAt <= now && (a.Status == AlertStatus.Active ||
+                    a.Status == AlertStatus.Acknowledged || a.Status == AlertStatus.InProgress), ct))
+            .ToLookup(a => a.SourceId);
+        var occupants = (await _uow.Crabs.FindAsync(c => c.BoxId.HasValue &&
+                moltingBoxIds.Contains(c.BoxId.Value) && c.Status == CrabStatus.Molting, ct))
+            .ToLookup(c => c.BoxId);
         var moltingAtByBox = (await _uow.BoxStatusHistories.FindAsync(
                 history => moltingBoxIds.Contains(history.BoxId)
-                    && string.Equals(history.NewStatus, BoxStatuses.Molting, StringComparison.OrdinalIgnoreCase),
+                    && history.NewStatus == BoxStatuses.Molting
+                    && history.OldStatus != BoxStatuses.Molting && history.ChangedAt <= now,
                 ct))
             .GroupBy(history => history.BoxId)
             .ToDictionary(group => group.Key, group => group.Max(history => history.ChangedAt));
@@ -38,14 +49,19 @@ public class OperationLogService : IOperationLogService
         foreach (var box in boxes.Where(b =>
                      string.Equals(b.Status, BoxStatuses.Molting, StringComparison.OrdinalIgnoreCase)))
         {
-            var moltAt = moltingAtByBox.TryGetValue(box.Id, out var historyAt)
-                ? historyAt
-                : box.UpdatedAt ?? box.CreatedAt;
+            var crab = occupants[box.Id].OrderByDescending(c => c.StockedAt).FirstOrDefault();
+            var since = crab?.StockedAt ?? DateTime.MinValue;
+            var moltAt = alerts[box.Id.ToString("D")].Where(a => a.CreatedAt >= since)
+                .Select(a => (DateTime?)a.CreatedAt).Min();
+            if (crab?.MoltingStartedAt is DateTime started && started >= since && started <= now)
+                moltAt ??= started;
+            if (moltingAtByBox.TryGetValue(box.Id, out var historyAt) && historyAt >= since)
+                moltAt ??= historyAt;
             tasks.Add(new OperationTaskDto(
                 Id: $"molt-{box.Id}",
-                Title: "Kiểm tra / thu hoạch cua lột",
+                Title: moltAt.HasValue ? "Kiểm tra / thu hoạch cua lột" : "Kiểm tra ngay: thiếu thời điểm lột xác",
                 Target: box.Code,
-                Deadline: moltAt.AddHours(3),
+                Deadline: moltAt + AiMoltingCycle.Window ?? now,
                 Priority: "high",
                 IsCompleted: false));
         }

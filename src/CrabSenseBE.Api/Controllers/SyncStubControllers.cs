@@ -31,13 +31,16 @@ public partial class SyncQueueStubController : ControllerBase
     private readonly IFarmHistoryService _farmHistory;
     private readonly IFarmingService? _farming;
     private readonly FarmAreaScope _areas;
+    private readonly IFarmOperationService _operations;
 
     public SyncQueueStubController(
         AppDbContext db,
         IUnitOfWork uow,
         IFarmHistoryService farmHistory,
-        ICurrentUserService currentUser, IFarmingService? farming = null)
+        ICurrentUserService currentUser, IFarmingService? farming = null,
+        IFarmOperationService? operations = null)
     {
+        _operations = operations ?? new FarmOperationService(uow, currentUser);
         _farming = farming;
         _db = db;
         _uow = uow;

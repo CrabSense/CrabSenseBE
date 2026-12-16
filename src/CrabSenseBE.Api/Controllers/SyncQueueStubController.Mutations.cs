@@ -1,4 +1,5 @@
 using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Ops;
 using CrabSenseBE.Application.DTOs.Farm;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
@@ -36,9 +37,9 @@ public partial class SyncQueueStubController
             else if (op.Equals("update_box", StringComparison.OrdinalIgnoreCase))
                 await ApplyUpdateBox(item, inboxItem, processed, failed);
             else if (op.Equals("create_operation_log", StringComparison.OrdinalIgnoreCase))
-                await ApplyCreateOperationLog(item, inboxItem, processed, failed);
+                await ApplyOperationLog(item, inboxItem, processed, failed, create: true);
             else if (op.Equals("update_operation_log", StringComparison.OrdinalIgnoreCase))
-                await ApplyUpdateOperationLog(item, inboxItem, processed, failed);
+                await ApplyOperationLog(item, inboxItem, processed, failed, create: false);
             else
                 Fail(inboxItem, failed, item, $"OperationType '{op}' không được hỗ trợ.");
         }
@@ -427,198 +428,41 @@ public partial class SyncQueueStubController
         Done(inbox, processed, item);
     }
 
-    async Task ApplyCreateOperationLog(
-        SyncBatchItem item, SyncInboxItem inbox, List<string> processed, List<string> failed)
+    private static readonly JsonSerializerOptions OperationJson = new(JsonSerializerDefaults.Web);
+
+    private async Task ApplyOperationLog(
+        SyncBatchItem item, SyncInboxItem inbox, List<string> processed, List<string> failed, bool create)
     {
-        if (!Guid.TryParse(item.EntityId, out var operationId) || operationId == Guid.Empty)
-        {
-            Fail(inbox, failed, item, "create_operation_log cần entityId Guid.");
-            return;
-        }
+        if (!Guid.TryParse(item.EntityId, out var id) || id == Guid.Empty)
+            throw AppException.BadRequest("Mã phiếu công việc không hợp lệ.");
 
+        var ct = HttpContext.RequestAborted;
         var payload = SyncPayload.MergeNested(item.Payload, "operation");
-        var actor = await _areas.CurrentUserAsync(HttpContext.RequestAborted)
-            ?? throw AppException.Unauthorized();
-        if (Guid.TryParse(SyncPayload.Str(payload, "operatorId"), out var operatorId)
-            && operatorId != Guid.Empty && operatorId != actor.Id)
-        {
-            Fail(inbox, failed, item, "Operation log phải thuộc về Farm Staff đang đồng bộ.");
-            return;
-        }
+        var json = JsonSerializer.SerializeToElement(payload);
+        var request = json.Deserialize<CreateFarmOperationRequest>(OperationJson)
+            ?? throw AppException.BadRequest("Thiếu thông tin phiếu công việc.");
+        var actor = await _areas.CurrentUserAsync(ct) ?? throw AppException.Unauthorized();
+        if (request.Id.HasValue && request.Id != id ||
+            request.OperatorId.HasValue && request.OperatorId != actor.Id)
+            throw AppException.Forbidden("Mã phiếu hoặc người ghi không khớp.");
 
-        var existing = await _db.FarmOperations.FindAsync(
-            new object[] { operationId }, HttpContext.RequestAborted);
-        if (existing is not null)
+        if (create)
         {
-            if (existing.OperatorId == actor.Id)
+            await _operations.CreateAsync(request with { Id = id }, ct);
+        }
+        else
+        {
+            var op = await _uow.FarmOperations.GetByIdAsync(id, ct)
+                ?? throw AppException.NotFound("Farm operation");
+            if (op.OperatorId != actor.Id)
+                throw AppException.Forbidden("Chỉ nhân viên tạo phiếu được sửa.");
+            if (ServerWins(item, op.UpdatedAt ?? op.CreatedAt))
+            {
                 Conflict(inbox, failed, item);
-            else
-                Fail(inbox, failed, item, "Không thể ghi đè operation log đã tồn tại.");
-            return;
-        }
-
-        var boxIds = SyncPayload.StringList(payload, "boxIds", "boxId");
-        var crabIds = SyncPayload.StringList(payload, "crabIds", "crabId");
-        if (boxIds.Count == 0 && crabIds.Count == 0)
-        {
-            Fail(inbox, failed, item, "Operation log phải gắn với ít nhất một box hoặc crab.");
-            return;
-        }
-
-        foreach (var boxId in boxIds)
-        {
-            if (!Guid.TryParse(boxId, out var parsedBoxId))
-            {
-                Fail(inbox, failed, item, "Operation log chứa boxId không hợp lệ.");
                 return;
             }
-            await _areas.EnsureBoxAsync(parsedBoxId, manage: false, HttpContext.RequestAborted);
+            await _operations.UpdateAsync(id, json.Deserialize<UpdateFarmOperationRequest>(OperationJson)!, ct);
         }
-
-        foreach (var crabId in crabIds)
-        {
-            if (!Guid.TryParse(crabId, out var parsedCrabId))
-            {
-                Fail(inbox, failed, item, "Operation log chứa crabId không hợp lệ.");
-                return;
-            }
-            var crab = await _db.Crabs.FindAsync(new object[] { parsedCrabId }, HttpContext.RequestAborted);
-            if (crab is null)
-            {
-                Fail(inbox, failed, item, "Không tìm thấy cua trong operation log.");
-                return;
-            }
-            var currentBoxId = crab.BoxId
-                ?? (await _uow.CrabBoxAllocations.FindAsync(
-                    allocation => allocation.CrabId == crab.Id && allocation.EndTime == null,
-                    HttpContext.RequestAborted))
-                    .OrderByDescending(allocation => allocation.StartTime)
-                    .FirstOrDefault()?.BoxId;
-            if (currentBoxId is not Guid scopedBoxId)
-            {
-                Fail(inbox, failed, item, "Không xác định được khu hiện tại của cua.");
-                return;
-            }
-            await _areas.EnsureBoxAsync(scopedBoxId, manage: false, HttpContext.RequestAborted);
-        }
-
-        var timestamp = SyncPayload.DateTime(payload, "timestamp") ?? DateTime.UtcNow;
-        if (timestamp > DateTime.UtcNow.AddMinutes(5))
-        {
-            Fail(inbox, failed, item, "Thời điểm operation log không được ở tương lai.");
-            return;
-        }
-
-        var quantity = SyncPayload.Dec(payload, "quantity");
-        if (quantity < 0)
-        {
-            Fail(inbox, failed, item, "Quantity không được âm.");
-            return;
-        }
-
-        _db.FarmOperations.Add(new FarmOperation
-        {
-            Id = operationId,
-            Type = (SyncPayload.Str(payload, "type") ?? "note").Trim(),
-            BoxIdsJson = JsonSerializer.Serialize(boxIds),
-            CrabIdsJson = JsonSerializer.Serialize(crabIds),
-            Quantity = quantity,
-            Unit = SyncPayload.Str(payload, "unit"),
-            Notes = SyncPayload.Str(payload, "notes") ?? string.Empty,
-            PhotoUrlsJson = JsonSerializer.Serialize(
-                SyncPayload.StringList(payload, "photoUrls").Where(IsRemotePhoto)),
-            Timestamp = timestamp.ToUniversalTime(),
-            OperatorId = actor.Id,
-            OperatorName = SyncPayload.Str(payload, "operatorName") ?? actor.Username,
-            Source = "manual",
-            LocationLabel = SyncPayload.Str(payload, "locationLabel")
-        });
         Done(inbox, processed, item);
     }
-
-    async Task ApplyUpdateOperationLog(
-        SyncBatchItem item, SyncInboxItem inbox, List<string> processed, List<string> failed)
-    {
-        if (!Guid.TryParse(item.EntityId, out var operationId) || operationId == Guid.Empty)
-        {
-            Fail(inbox, failed, item, "update_operation_log cần entityId Guid.");
-            return;
-        }
-
-        var operation = await _db.FarmOperations.FindAsync(
-            new object[] { operationId }, HttpContext.RequestAborted);
-        if (operation is null)
-        {
-            Fail(inbox, failed, item, "Không tìm thấy operation log.");
-            return;
-        }
-
-        var actor = await _areas.CurrentUserAsync(HttpContext.RequestAborted)
-            ?? throw AppException.Unauthorized();
-        if (operation.OperatorId != actor.Id)
-        {
-            Fail(inbox, failed, item, "Chỉ Farm Staff tạo phiếu mới được sửa operation log.");
-            return;
-        }
-        if (operation.Timestamp < DateTime.UtcNow.AddHours(-24))
-        {
-            Fail(inbox, failed, item, "Operation log chỉ được sửa trong vòng 24 giờ.");
-            return;
-        }
-        if (ServerWins(item, operation.UpdatedAt ?? operation.CreatedAt))
-        {
-            Conflict(inbox, failed, item);
-            return;
-        }
-
-        var payload = SyncPayload.MergeNested(item.Payload, "operation");
-        var proposedBoxIds = SyncPayload.StringList(payload, "boxIds", "boxId");
-        var proposedCrabIds = SyncPayload.StringList(payload, "crabIds", "crabId");
-        if (proposedBoxIds.Count > 0
-            && !proposedBoxIds.SequenceEqual(ParseIds(operation.BoxIdsJson)))
-        {
-            Fail(inbox, failed, item, "Không đổi box của operation log đã ghi nhận.");
-            return;
-        }
-        if (proposedCrabIds.Count > 0
-            && !proposedCrabIds.SequenceEqual(ParseIds(operation.CrabIdsJson)))
-        {
-            Fail(inbox, failed, item, "Không đổi crab của operation log đã ghi nhận.");
-            return;
-        }
-
-        var quantity = SyncPayload.Dec(payload, "quantity");
-        if (quantity < 0)
-        {
-            Fail(inbox, failed, item, "Quantity không được âm.");
-            return;
-        }
-        if (SyncPayload.Str(payload, "type") is string type && !string.IsNullOrWhiteSpace(type))
-            operation.Type = type.Trim();
-        if (payload.ContainsKey("notes")) operation.Notes = SyncPayload.Str(payload, "notes") ?? string.Empty;
-        if (payload.ContainsKey("quantity")) operation.Quantity = quantity;
-        if (payload.ContainsKey("unit")) operation.Unit = SyncPayload.Str(payload, "unit");
-        if (payload.ContainsKey("photoUrls"))
-            operation.PhotoUrlsJson = JsonSerializer.Serialize(
-                SyncPayload.StringList(payload, "photoUrls").Where(IsRemotePhoto));
-        operation.UpdatedAt = DateTime.UtcNow;
-        Done(inbox, processed, item);
-    }
-
-    static IReadOnlyList<string> ParseIds(string json)
-    {
-        try
-        {
-            return JsonSerializer.Deserialize<List<string>>(json) ?? new List<string>();
-        }
-        catch (JsonException)
-        {
-            return Array.Empty<string>();
-        }
-    }
-
-    static bool IsRemotePhoto(string value) =>
-        Uri.TryCreate(value, UriKind.Absolute, out var uri)
-        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
-
 }

@@ -1,3 +1,7 @@
+using CrabSenseBE.Api.Controllers;
+using Microsoft.AspNetCore.Http;
+using System.Linq.Expressions;
+using System.Reflection;
 using CrabSenseBE.Application.DTOs.Ops;
 using CrabSenseBE.Application.Common;
 using System.Text.Json;
@@ -128,6 +132,98 @@ public class FarmOperationFollowsCrabTests
         uow.VerifyNoOtherCalls();
     }
 
+
+    [Fact]
+    public async Task R402_BatchUpdate_RejectsOwnedLogOutsideAssignedArea()
+    {
+        var uow = new Mock<IUnitOfWork> { DefaultValue = DefaultValue.Mock };
+        var current = ConfigureScope(uow, Guid.NewGuid());
+        var op = new FarmOperation { Id = Guid.NewGuid(), OperatorId = current.Object.UserId,
+            Timestamp = DateTime.UtcNow, Notes = "before", BoxIdsJson = JsonSerializer.Serialize(new[] { Guid.NewGuid() }) };
+        uow.Setup(x => x.FarmOperations.GetByIdAsync(op.Id, default)).ReturnsAsync(op);
+        uow.Setup(x => x.FarmOperations.GetAllAsync(default)).ReturnsAsync(new[] { op });
+        var inbox = await Dispatch(uow, current, "update_operation_log", op.Id, new() { ["notes"] = "after" });
+        inbox.Status.Should().Be("failed");
+        inbox.ErrorMessage.Should().Contain("khu");
+        op.Notes.Should().Be("before");
+    }
+
+    [Theory]
+    [InlineData(-1, null)]
+    [InlineData(12, "/local/photo.jpg")]
+    public async Task R403_BatchCreate_ValidatesAmountAndEvidence(int quantity, string? photo)
+    {
+        var box = Guid.NewGuid();
+        var uow = new Mock<IUnitOfWork> { DefaultValue = DefaultValue.Mock };
+        var current = ConfigureScope(uow, box);
+        var crab = new Crab { Id = Guid.NewGuid(), BoxId = box, StockedAt = DateTime.UtcNow.AddHours(-1) };
+        uow.Setup(x => x.Crabs.GetByIdAsync(crab.Id, default)).ReturnsAsync(crab);
+        uow.Setup(x => x.MediaAssets.FirstOrDefaultAsync(It.IsAny<Expression<Func<MediaAsset,bool>>>(), default))
+            .ReturnsAsync((MediaAsset?)null);
+        var inbox = await Dispatch(uow, current, "create_operation_log", Guid.NewGuid(), new()
+        {
+            ["type"] = "feeding", ["quantity"] = quantity, ["boxIds"] = new[] { box.ToString() },
+            ["crabIds"] = new[] { crab.Id.ToString() }, ["photoUrls"] = photo == null ? Array.Empty<string>() : new[] { photo }
+        });
+        inbox.Status.Should().Be("failed");
+        inbox.ErrorMessage.Should().NotContain("Không thể thực hiện");
+        if (photo != null) inbox.ErrorMessage.Should().Contain("Ảnh");
+        uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static async Task<SyncInboxItem> Dispatch(Mock<IUnitOfWork> uow, Mock<ICurrentUserService> current,
+        string type, Guid id, Dictionary<string, object?> payload)
+    {
+        var controller = new SyncQueueStubController(null!, uow.Object, null!, current.Object)
+        {
+            ControllerContext = new() { HttpContext = new DefaultHttpContext() }
+        };
+        var item = new SyncBatchItem { OperationType = type, EntityId = id.ToString(), Payload = payload,
+            IdempotencyKey = "test", ClientUpdatedAt = DateTimeOffset.UtcNow };
+        var inbox = new SyncInboxItem();
+        var method = typeof(SyncQueueStubController).GetMethod("ApplyMobileOp", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        await (Task)method.Invoke(controller, new object[] { item, inbox, new List<string>(), new List<string>() })!;
+        return inbox;
+    }
+
+    [Fact]
+    public async Task R405_Create_RetryIsIdempotentOnlyForSamePayload()
+    {
+        var box = Guid.NewGuid();
+        var uow = new Mock<IUnitOfWork> { DefaultValue = DefaultValue.Mock };
+        var current = ConfigureScope(uow, box);
+        var crab = new Crab { Id = Guid.NewGuid(), BoxId = box, StockedAt = DateTime.UtcNow.AddHours(-1) };
+        uow.Setup(x => x.Crabs.GetByIdAsync(crab.Id, default)).ReturnsAsync(crab);
+        var id = Guid.NewGuid();
+        FarmOperation? saved = null;
+        uow.Setup(x => x.FarmOperations.GetByIdAsync(id, default)).ReturnsAsync(() => saved);
+        uow.Setup(x => x.FarmOperations.AddAsync(It.IsAny<FarmOperation>(), default))
+            .Callback<FarmOperation,CancellationToken>((op, _) => saved = op).Returns(Task.CompletedTask);
+        var service = new FarmOperationService(uow.Object, current.Object);
+        var request = new CreateFarmOperationRequest("feeding", new[] { box.ToString() }, Quantity: 5,
+            Timestamp: DateTime.UtcNow, CrabIds: new[] { crab.Id.ToString() }, Id: id);
+        await service.CreateAsync(request);
+        (await service.CreateAsync(request)).Data!.Id.Should().Be(id);
+        var changed = () => service.CreateAsync(request with { Quantity = 7 });
+        (await changed.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
+        uow.Verify(x => x.SaveChangesAsync(default), Times.Once);
+    }
+
+    [Fact]
+    public async Task R407_FirstOpenAlertWinsOverBoxUpdateAndRepeatedAlerts()
+    {
+        var box = new Box { Id = Guid.NewGuid(), Status = BoxStatuses.Molting, UpdatedAt = DateTime.UtcNow };
+        var first = DateTime.UtcNow.AddHours(-2);
+        var uow = new Mock<IUnitOfWork> { DefaultValue = DefaultValue.Mock };
+        var current = ConfigureScope(uow, box.Id);
+        uow.Setup(x => x.Boxes.FindAsync(It.IsAny<Expression<Func<Box,bool>>>(), default)).ReturnsAsync(new[] { box });
+        var alerts = new[] { first.AddHours(1), first }.Select(at => new Alert { SourceId = box.Id.ToString(),
+            IncidentType = "crab_molting", SourceType = "Box", CreatedAt = at, Status = AlertStatus.Active }).ToArray();
+        uow.Setup(x => x.Alerts.FindAsync(It.IsAny<Expression<Func<Alert,bool>>>(), default))
+            .ReturnsAsync((Expression<Func<Alert,bool>> filter, CancellationToken _) => alerts.Where(filter.Compile()).ToArray());
+        var result = await new OperationLogService(uow.Object, current.Object).GetTodayTasksAsync();
+        result.Data!.Single(t => t.Id.StartsWith("molt-")).Deadline.Should().Be(first.AddHours(3));
+    }
 
 private static Mock<ICurrentUserService> ConfigureScope(
     Mock<IUnitOfWork> uow,

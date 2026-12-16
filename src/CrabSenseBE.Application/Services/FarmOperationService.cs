@@ -152,6 +152,8 @@ public class FarmOperationService : IFarmOperationService
         var actor = await _areas.CurrentUserAsync(ct)
             ?? throw AppException.Unauthorized();
         if (actor.Role != UserRole.FarmStaff) throw AppException.Forbidden("Chỉ Farm Staff ghi nhận công việc.");
+        if (req.OperatorId.HasValue && req.OperatorId.Value != actor.Id)
+            throw AppException.Forbidden("Người ghi phiếu không khớp với phiên đăng nhập.");
         var condition = NormalizeConditionKey(req.Condition);
         ValidateFeedingAmounts(req.Quantity, req.EatenQuantity);
         await ValidateEvidenceAsync(req.PhotoUrls, boxIds, crabIds, ct);
@@ -182,6 +184,13 @@ public class FarmOperationService : IFarmOperationService
             Source = "manual",
             LocationLabel = req.LocationLabel
         };
+        if (op.Id == Guid.Empty) throw AppException.BadRequest("Mã phiếu không hợp lệ.");
+        if (req.Id.HasValue && await _uow.FarmOperations.GetByIdAsync(op.Id, ct) is { } existing)
+        {
+            if (!SameSubmission(Map(existing), Map(op), req.Timestamp.HasValue))
+                throw AppException.Conflict("Mã phiếu đã được sử dụng với nội dung khác.");
+            return ApiResponse<FarmOperationDto>.Ok(Map(existing), "Already recorded.");
+        }
         await _uow.FarmOperations.AddAsync(op, ct);
 
         // Đánh dấu tình trạng khi cho ăn → cập nhật luôn con cua, để hộp/hồ sơ/
@@ -191,6 +200,20 @@ public class FarmOperationService : IFarmOperationService
 
         await _uow.SaveChangesAsync(ct);
         return ApiResponse<FarmOperationDto>.Ok(Map(op), "Created.");
+    }
+
+    private static bool SameSubmission(FarmOperationDto saved, FarmOperationDto incoming, bool explicitTime)
+    {
+        // PostgreSQL timestamps have microsecond precision. Display names may change.
+        if (explicitTime && saved.Timestamp.Ticks / 10 != incoming.Timestamp.Ticks / 10) return false;
+        return saved.BoxIds.SequenceEqual(incoming.BoxIds)
+            && saved.CrabIds!.SequenceEqual(incoming.CrabIds!)
+            && saved.PhotoUrls.SequenceEqual(incoming.PhotoUrls)
+            && saved == (incoming with
+            {
+                Timestamp = saved.Timestamp, OperatorName = saved.OperatorName,
+                BoxIds = saved.BoxIds, CrabIds = saved.CrabIds, PhotoUrls = saved.PhotoUrls
+            });
     }
 
     public async Task<ApiResponse<FarmOperationDto>> UpdateAsync(
@@ -205,14 +228,14 @@ public class FarmOperationService : IFarmOperationService
         if (op.Timestamp < DateTime.UtcNow.AddHours(-24))
             throw AppException.BadRequest("Operation can only be edited within 24 hours.");
 
-        await EnsureRequestedBoxesAsync(req.BoxIds, ct);
-        await EnsureRequestedCrabsAsync(NormalizeIds(req.CrabIds), ct);
         var proposedBoxIds = req.BoxIds is null
             ? ParseStringList(op.BoxIdsJson)
             : NormalizeIds(req.BoxIds);
         var proposedCrabIds = req.CrabIds is null
             ? ParseStringList(op.CrabIdsJson)
             : NormalizeIds(req.CrabIds);
+        await EnsureRequestedBoxesAsync(req.BoxIds ?? proposedBoxIds, ct);
+        await EnsureRequestedCrabsAsync(req.CrabIds ?? proposedCrabIds, ct);
         if (proposedBoxIds.Count == 0 && proposedCrabIds.Count == 0)
             throw AppException.BadRequest(
                 "Farm operation phải gắn với ít nhất một box hoặc crab trong khu được phân công.");
@@ -221,6 +244,7 @@ public class FarmOperationService : IFarmOperationService
             throw AppException.Conflict("Không đổi cua/hộp của phiếu đã ghi nhận; tạo phiếu bổ sung.");
         if (req.FeedingDurationMinutes is < 0) throw AppException.BadRequest("Thời lượng cho ăn không được âm.");
         await ValidateEvidenceAsync(req.PhotoUrls, proposedBoxIds, proposedCrabIds, ct);
+        ValidateFeedingAmounts(req.Quantity ?? op.Quantity, req.EatenQuantity ?? op.EatenQuantity);
         if (!string.IsNullOrWhiteSpace(req.Type)) op.Type = req.Type.Trim();
         if (req.BoxIds is not null)
             op.BoxIdsJson = JsonSerializer.Serialize(proposedBoxIds, JsonOpts);
@@ -237,7 +261,6 @@ public class FarmOperationService : IFarmOperationService
         if (req.ActivityAfter.HasValue) op.ActivityAfter = ClampScore(req.ActivityAfter);
         if (req.FeedingDurationMinutes.HasValue) op.FeedingDurationMinutes = req.FeedingDurationMinutes;
         if (req.CameraId is not null) op.CameraId = string.IsNullOrWhiteSpace(req.CameraId) ? null : req.CameraId.Trim();
-        ValidateFeedingAmounts(op.Quantity, op.EatenQuantity);
         if (req.PhotoUrls is not null)
             op.PhotoUrlsJson = JsonSerializer.Serialize(req.PhotoUrls, JsonOpts);
         op.UpdatedAt = DateTime.UtcNow;
@@ -402,6 +425,7 @@ public class FarmOperationService : IFarmOperationService
 
     private static void ValidateFeedingAmounts(decimal? served, decimal? eaten)
     {
+        if (served is < 0) throw AppException.BadRequest("Số lượng không được âm.");
         if (eaten is < 0) throw AppException.BadRequest("Lượng đã ăn không được âm.");
         if (served.HasValue && eaten.HasValue && eaten > served)
             throw AppException.BadRequest("Lượng đã ăn không được lớn hơn khẩu phần.");
