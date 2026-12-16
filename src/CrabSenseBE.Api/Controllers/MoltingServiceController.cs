@@ -2,8 +2,10 @@ using System.Security.Claims;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Api.Controllers;
 
@@ -15,7 +17,8 @@ namespace CrabSenseBE.Api.Controllers;
 public sealed class MoltingServiceController(
     ICrabMoltingDetectionClient client,
     IMoltingServiceSettingsStore settings,
-    IHarvestAssignmentService harvestAssignments) : ControllerBase
+    IHarvestAssignmentService harvestAssignments,
+    AppDbContext db) : ControllerBase
 {
     public sealed record MoltingServiceSettingsRequest(string? BaseUrl, string? ApiKey);
 
@@ -85,6 +88,17 @@ public sealed class MoltingServiceController(
         }
 
         return Ok(ApiResponse<MoltingPreview>.Ok(new(result, annotationBase64), "Dịch vụ AI đã trả kết quả."));
+    }
+
+    /// <summary>Danh sách khu để lọc lịch sử AI cua lột.</summary>
+    [HttpGet("areas")]
+    public async Task<IActionResult> Areas(CancellationToken ct)
+    {
+        var rows = await db.FarmingAreas.AsNoTracking()
+            .OrderBy(area => area.Code)
+            .Select(area => new { farmingAreaId = area.Id, code = area.Code, name = area.Name })
+            .ToListAsync(ct);
+        return Ok(ApiResponse<object>.Ok(rows));
     }
 
     /// <summary>Lịch sử AI cua lột theo khu, ngày và kết quả xác nhận — System Administrator.</summary>
