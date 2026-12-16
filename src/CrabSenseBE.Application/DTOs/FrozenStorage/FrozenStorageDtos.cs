@@ -251,7 +251,7 @@ public record PublicFrozenCrabTraceabilityDto(
     DateTime HarvestDate,
     DateTime FrozenDate,
     decimal WeightGram,
-    string Grade);
+    string Grade, DateTime? ExpiryDate = null);
 
 public record CancelFrozenOutboundRequest(
     string Reason,

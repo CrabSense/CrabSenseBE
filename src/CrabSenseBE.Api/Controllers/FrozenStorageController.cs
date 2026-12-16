@@ -105,7 +105,7 @@ public class FrozenStorageController : ControllerBase
     /// Ghi nhận từng cua trong lô và tạo một barcode riêng cho mỗi cua.
     /// </summary>
     [HttpPost("{lotId:guid}/crab-items")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> RegisterCrabItems(
         Guid lotId,
         [FromBody] RegisterFrozenCrabItemsRequest request,

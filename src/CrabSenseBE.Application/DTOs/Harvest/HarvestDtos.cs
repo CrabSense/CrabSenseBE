@@ -5,6 +5,9 @@ using CrabSenseBE.Domain.Enums;
 // Harvest Voucher
 // ─────────────────────────────────────────────────────────────────────────────
 
+public record HarvestQuery(Guid? BoxId, DateTime? StartDate, DateTime? EndDate,
+    string? QualityGrade, int Page = 1, int? Limit = null);
+
 public record HarvestVoucherDto(
     Guid Id,
     string VoucherCode,
@@ -107,7 +110,8 @@ public record CreateHarvestVoucherRequest(
     string? PerformedByName = null,
     IEnumerable<string>? PhotoUrls = null,
     string? Status = null,
-    int? SizeConfigVersion = null
+    int? SizeConfigVersion = null,
+    Guid? RequestId = null
 );
 
 public record HarvestLineRequest(
@@ -121,7 +125,8 @@ public record HarvestLineRequest(
     string? Result = null,
     bool MoltConfirmed = false,
     decimal? CarapaceLengthMm = null,
-    decimal? CarapaceWidthMm = null
+    decimal? CarapaceWidthMm = null,
+    Guid? ExpectedBoxId = null
 );
 
 public record HarvestOverviewDto(
@@ -408,7 +413,8 @@ public sealed record AiHarvestCandidateDto(
     Guid? MediaId,
     string? ImageContentUrl,
     string? ResultJson,
-    bool IsBoxLevelMoltingDetection = false);
+    bool IsBoxLevelMoltingDetection = false,
+    DateTime? MoltingReviewExpiresAt = null);
 
 public sealed record MoltingAiHistoryDto(
     Guid DetectionId,

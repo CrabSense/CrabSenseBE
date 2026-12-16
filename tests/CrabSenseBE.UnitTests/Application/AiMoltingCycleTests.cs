@@ -30,6 +30,25 @@ public sealed class AiMoltingCycleTests
     }
 
     [Fact]
+    public void CandidateDeadlineUsesAlertCreationEvenAfterRepeatOrAcknowledgement()
+    {
+        var alert = new Alert
+        {
+            Status = AlertStatus.Acknowledged, CreatedAt = StartedAt,
+            LastOccurredAt = StartedAt.AddHours(2)
+        };
+        var deadline = StartedAt.AddHours(3);
+        Assert.Equal(deadline, AiMoltingCycle.ActiveDeadline([alert], deadline.AddSeconds(-1)));
+        Assert.Null(AiMoltingCycle.ActiveDeadline([alert], deadline));
+        var repeat = new Alert { Status = AlertStatus.Active, CreatedAt = StartedAt.AddHours(2) };
+        Assert.Null(AiMoltingCycle.ActiveDeadline([alert, repeat], deadline));
+        Assert.Equal(repeat.CreatedAt.AddHours(3), AiMoltingCycle.ActiveDeadline([alert, repeat], deadline, StartedAt.AddHours(1)));
+        alert.Status = AlertStatus.Resolved;
+        Assert.Null(AiMoltingCycle.ActiveDeadline([alert], StartedAt.AddHours(2)));
+        Assert.Null(AiMoltingCycle.ActiveDeadline([], StartedAt));
+    }
+
+    [Fact]
     public async Task Expiration_closes_only_due_alerts_without_changing_crabs()
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()

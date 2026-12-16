@@ -23,7 +23,7 @@ public interface IHarvestService
     /// </summary>
     Task<ApiResponse<IEnumerable<HarvestVoucherDto>>> GetAllAsync(
         Guid? farmingAreaId = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default, HarvestQuery? query = null);
 
     Task<ApiResponse<HarvestOverviewDto>> GetOverviewAsync(
         Guid? farmingAreaId = null,
@@ -97,5 +97,5 @@ public interface IHarvestService
         DateTime from,
         DateTime to,
         string period,
-        CancellationToken ct = default);
+        CancellationToken ct = default, Guid? farmingAreaId = null);
 }

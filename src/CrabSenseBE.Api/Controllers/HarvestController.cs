@@ -59,9 +59,12 @@ public class HarvestController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetAll(
         [FromQuery] Guid? farmingAreaId,
-        CancellationToken ct)
+        CancellationToken ct, [FromQuery] Guid? boxId = null,
+        [FromQuery] DateTime? startDate = null, [FromQuery] DateTime? endDate = null,
+        [FromQuery] string? qualityGrade = null, [FromQuery] int page = 1, [FromQuery] int? limit = null)
     {
-        var result = await _harvestService.GetAllAsync(farmingAreaId, ct);
+        var result = await _harvestService.GetAllAsync(farmingAreaId, ct,
+            new HarvestQuery(boxId, startDate, endDate, qualityGrade, page, limit));
 
         return Ok(result);
     }
@@ -212,13 +215,13 @@ public class HarvestController : ControllerBase
         [FromQuery] DateTime from,
         [FromQuery] DateTime to,
         [FromQuery] string period = "day",
-        CancellationToken ct = default)
+        CancellationToken ct = default, [FromQuery] Guid? farmingAreaId = null)
     {
         var result = await _harvestService.GetStatisticsAsync(
             from,
             to,
             period,
-            ct);
+            ct, farmingAreaId);
 
         return Ok(result);
     }

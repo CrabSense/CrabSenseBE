@@ -51,8 +51,7 @@ public class OperationLogService : IOperationLogService
         {
             var crab = occupants[box.Id].OrderByDescending(c => c.StockedAt).FirstOrDefault();
             var since = crab?.StockedAt ?? DateTime.MinValue;
-            var moltAt = alerts[box.Id.ToString("D")].Where(a => a.CreatedAt >= since)
-                .Select(a => (DateTime?)a.CreatedAt).Min();
+            var moltAt = AiMoltingCycle.FirstOpenAlert(alerts[box.Id.ToString("D")], now, since);
             if (crab?.MoltingStartedAt is DateTime started && started >= since && started <= now)
                 moltAt ??= started;
             if (moltingAtByBox.TryGetValue(box.Id, out var historyAt) && historyAt >= since)
