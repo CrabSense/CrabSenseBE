@@ -10,13 +10,14 @@ internal static class KioskHdf5Reader
     internal const int MaxTextBytes = 256;
     internal static int SourceFlag(string source) => source switch
     {
-        "sensor" => 1, "ups" => 2, "edge-v2" => 4, "waterbench" => 8, _ => 0
+        "sensor" => 1, "ups" => 2, "edge-v2" => 4, "waterbench" => 8,
+        "rail" => 16, "relay" => 32, "waterbench-diagnostic" => 64, _ => 0
     };
     internal static bool IsSource(string source) => SourceFlag(source) != 0;
     internal static int SourceMask(IEnumerable<string> sources) =>
         sources.Aggregate(0, (mask, source) => mask | SourceFlag(source));
     internal static string[] Sources(int? mask) =>
-        mask is null ? [] : new[] { "sensor", "ups", "edge-v2", "waterbench" }
+        mask is null ? [] : new[] { "sensor", "ups", "edge-v2", "waterbench", "rail", "relay", "waterbench-diagnostic" }
             .Where(source => (mask.Value & SourceFlag(source)) != 0).ToArray();
 
     internal sealed record Field(string Name, string Type, ulong[] Dimensions, string? Encoding = null);
