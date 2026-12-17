@@ -4,7 +4,6 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
-using System.Text.Json;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -162,60 +161,6 @@ public class MortalityService : IMortalityService
             var row = box?.FarmingRow;
             return MapDto(x, x.Crab?.Tag, box, row, row?.FarmingArea);
         }).ToList();
-    }
-
-    public async Task<MortalityRecordDto> CorrectMortalityAsync(
-        Guid id,
-        Guid correctedBy,
-        CorrectMortalityRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        var record = await _uow.CrabMortalityRecords.GetByIdAsync(id, cancellationToken)
-            ?? throw AppException.NotFound("Mortality record");
-        if (record.BoxId is not Guid boxId)
-            throw AppException.Forbidden("Bản ghi tử vong chưa xác định khu.");
-        await _areas.EnsureBoxAsync(boxId, manage: false, cancellationToken);
-        var reason = string.IsNullOrWhiteSpace(request.Reason)
-            ? null
-            : request.Reason.Trim();
-        if (reason is null)
-            throw AppException.BadRequest("Cần ghi lý do chỉnh sửa sự kiện tử vong.");
-        ValidateMortality(request.MortalityDate, request.Cause, request.WeightGram, request.CarapaceWidthMm, request.CarapaceLengthMm);
-        var previous = JsonSerializer.Serialize(record);
-
-        if (request.MortalityDate.HasValue) record.MortalityDate = request.MortalityDate.Value;
-        if (request.Cause.HasValue) record.Cause = request.Cause.Value;
-        if (request.Notes is not null) record.Notes = request.Notes;
-        if (request.WeightGram.HasValue) record.WeightGram = request.WeightGram;
-        if (request.CarapaceWidthMm.HasValue) record.CarapaceWidthMm = request.CarapaceWidthMm;
-        if (request.CarapaceLengthMm.HasValue) record.CarapaceLengthMm = request.CarapaceLengthMm;
-
-        _uow.CrabMortalityRecords.Update(record);
-        if (_uow.CrabEventCorrections is not null)
-        {
-            await _uow.CrabEventCorrections.AddAsync(new CrabEventCorrection
-            {
-                CrabId = record.CrabId,
-                EventType = "mortality",
-                EventId = record.Id,
-                Action = "update",
-                PreviousDataJson = previous,
-                NewDataJson = JsonSerializer.Serialize(record),
-                Reason = reason,
-                CorrectedByUserId = correctedBy,
-                CorrectedAt = DateTime.UtcNow
-            }, cancellationToken);
-        }
-        await _uow.SaveChangesAsync(cancellationToken);
-
-        var box = await _uow.Boxes.GetByIdAsync(boxId, cancellationToken);
-        var row = box is null
-            ? null
-            : await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, cancellationToken);
-        var area = row is null
-            ? null
-            : await _uow.FarmingAreas.GetByIdAsync(row.FarmingAreaId, cancellationToken);
-        return MapDto(record, null, box, row, area);
     }
 
     private async Task MarkDeadAsync(

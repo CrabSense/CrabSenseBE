@@ -135,6 +135,9 @@ public sealed class HarvestAssignmentServiceTests
         var result = await fixture.Service.GetAiCandidatesAsync(fixture.Assignment.FarmingAreaId);
 
         Assert.Equal(expectedCandidate, result.Data!.Any());
+        if (expectedCandidate)
+            Assert.Equal(fixture.Alerts.Single().CreatedAt.AddHours(3),
+                Assert.Single(result.Data!).MoltingReviewExpiresAt);
     }
 
     [Fact]

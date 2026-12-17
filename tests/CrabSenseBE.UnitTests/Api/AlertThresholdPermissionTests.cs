@@ -1,4 +1,6 @@
 using System.Text;
+using Microsoft.EntityFrameworkCore;
+using CrabSenseBE.Infrastructure.Persistence;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Alert;
 using CrabSenseBE.Application.Interfaces;
@@ -36,7 +38,9 @@ public sealed class AlertThresholdPermissionTests : IAsyncLifetime
 
     private PermissionApiFactory _api = null!;
 
-    public Task InitializeAsync()
+    private AppDbContext queryDb = null!;
+
+    public async Task InitializeAsync()
     {
         var adminA = new AppUser { Id = AdminA, Role = UserRole.FarmAdministrator, IsActive = true, Username = "fa-a" };
         var manager = new AppUser { Id = ManagerA, Role = UserRole.FarmManager, IsActive = true, Username = "fm-a" };
@@ -108,7 +112,14 @@ public sealed class AlertThresholdPermissionTests : IAsyncLifetime
             .Callback<AlertThreshold, CancellationToken>((entity, _) => thresholds.Add(entity))
             .Returns(Task.CompletedTask);
 
+        queryDb = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        queryDb.AddRange(water);
+        queryDb.AddRange(sensors);
+        queryDb.AddRange(alerts);
+        await queryDb.SaveChangesAsync();
         var alertRepo = new Mock<IRepository<Alert>>();
+        alertRepo.Setup(r => r.Query()).Returns(queryDb.Set<Alert>());
         alertRepo.Setup(r => r.FindAsync(
                 It.IsAny<System.Linq.Expressions.Expression<Func<Alert, bool>>>(),
                 It.IsAny<CancellationToken>()))
@@ -117,12 +128,14 @@ public sealed class AlertThresholdPermissionTests : IAsyncLifetime
             .ReturnsAsync((Guid id, CancellationToken _) => alerts.FirstOrDefault(item => item.Id == id));
 
         var sensorRepo = new Mock<IRepository<Sensor>>();
+        sensorRepo.Setup(r => r.Query()).Returns(queryDb.Set<Sensor>());
         sensorRepo.Setup(r => r.FindAsync(
                 It.IsAny<System.Linq.Expressions.Expression<Func<Sensor, bool>>>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(sensors);
 
         var waterRepo = new Mock<IRepository<WaterSystem>>();
+        waterRepo.Setup(r => r.Query()).Returns(queryDb.Set<WaterSystem>());
         waterRepo.Setup(r => r.FindAsync(
                 It.IsAny<System.Linq.Expressions.Expression<Func<WaterSystem, bool>>>(),
                 It.IsAny<CancellationToken>()))
@@ -167,10 +180,10 @@ public sealed class AlertThresholdPermissionTests : IAsyncLifetime
             services.AddSingleton(new Mock<INotificationService>().Object);
             services.AddScoped<IAlertService, AlertService>();
         });
-        return Task.CompletedTask;
+
     }
 
-    public async Task DisposeAsync() => await _api.DisposeAsync();
+    public async Task DisposeAsync() { await _api.DisposeAsync(); await queryDb.DisposeAsync(); }
 
     [Fact]
     public async Task Thresholds_and_alerts_stay_inside_the_assigned_area()

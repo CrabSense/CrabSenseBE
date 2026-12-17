@@ -387,17 +387,26 @@ private async Task ValidateSyncCommitAsync()
         [FromQuery] string? cursor = null,
         [FromQuery] Guid? farmingAreaId = null,
         [FromQuery] int limit = 200,
+        [FromQuery] DateTimeOffset? until = null,
         CancellationToken ct = default)
     {
         limit = Math.Clamp(limit, 1, 500);
         var parsedCursor = SyncPullCursor.TryParse(cursor);
         if (!string.IsNullOrWhiteSpace(cursor) && parsedCursor is null)
             throw AppException.BadRequest("Sync cursor không hợp lệ.");
+        // Keep the same inclusive server boundary across all pages.
+        var now = DateTimeOffset.UtcNow;
+        // PostgreSQL and the mobile client both use microsecond precision.
+        var syncUntil = until?.ToUniversalTime() ?? now.AddTicks(-(now.Ticks % 10));
+        if (syncUntil > now || since > syncUntil || parsedCursor?.UpdatedAt > syncUntil
+            || parsedCursor?.UpdatedAt < since)
+            throw AppException.BadRequest("Invalid sync time window.");
         var sinceUtc = parsedCursor?.UpdatedAt.UtcDateTime ?? since?.UtcDateTime;
         var allowedAreas = await _areas.SelectionAsync(farmingAreaId, ct)
             ?? new HashSet<Guid>();
 
-        var boxQuery = _db.Boxes.AsNoTracking().Where(
+        var boxQuery = _db.Boxes.AsNoTracking().Where(box =>
+            (box.UpdatedAt ?? box.CreatedAt) <= syncUntil.UtcDateTime).Where(
             box => box.FarmingRow != null
                 && allowedAreas.Contains(box.FarmingRow.FarmingAreaId));
         if (sinceUtc.HasValue)
@@ -428,6 +437,8 @@ private async Task ValidateSyncCommitAsync()
                 code = box.Code,
                 status = box.Status,
                 isOccupied = box.IsOccupied,
+                currentCrabCount = box.IsOccupied ? 1 : 0,
+                capacity = 1,
                 farmingRowId = box.FarmingRowId,
                 farmingAreaId = box.FarmingRow != null
                     ? box.FarmingRow.FarmingAreaId
@@ -437,7 +448,8 @@ private async Task ValidateSyncCommitAsync()
             })
             .ToListAsync();
 
-        var crabQuery = _db.Crabs.AsNoTracking().Where(
+        var crabQuery = _db.Crabs.AsNoTracking().Where(crab =>
+            (crab.UpdatedAt ?? crab.CreatedAt) <= syncUntil.UtcDateTime).Where(
             crab => crab.Box != null
                 && crab.Box.FarmingRow != null
                 && allowedAreas.Contains(crab.Box.FarmingRow.FarmingAreaId));
@@ -467,6 +479,7 @@ private async Task ValidateSyncCommitAsync()
             {
                 id = crab.Id,
                 boxId = crab.BoxId,
+                farmingAreaId = crab.Box!.FarmingRow!.FarmingAreaId,
                 code = crab.Code,
                 tag = crab.Tag,
                 status = crab.Status.ToString(),
@@ -499,6 +512,7 @@ private async Task ValidateSyncCommitAsync()
         {
             since,
             farmingAreaId,
+            syncUntil,
             cursor = nextCursor,
             nextCursor,
             hasMore,

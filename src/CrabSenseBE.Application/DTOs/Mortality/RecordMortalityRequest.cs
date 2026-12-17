@@ -45,12 +45,3 @@ public record RecordMortalityRequest
 );
 
 public record ConfirmMortalityRequest(bool Confirmed);
-
-public record CorrectMortalityRequest(
-    DateTime? MortalityDate,
-    MortalityCause? Cause,
-    string? Notes,
-    decimal? WeightGram,
-    decimal? CarapaceWidthMm,
-    decimal? CarapaceLengthMm,
-    string Reason);

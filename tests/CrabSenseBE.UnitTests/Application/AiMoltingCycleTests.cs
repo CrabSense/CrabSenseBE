@@ -62,7 +62,8 @@ public sealed class AiMoltingCycleTests
             Condition = CrabCondition.Molting,
             MoltingStartedAt = StartedAt
         };
-        var deadline = StartedAt + AiMoltingCycle.Window;
+        // Derive the expected boundary independently of the configured duration.
+        var deadline = StartedAt.AddHours(3);
         var due = new Alert
         {
             IncidentType = "crab_molting", SourceType = "Box", CreatedAt = StartedAt,
@@ -72,17 +73,25 @@ public sealed class AiMoltingCycleTests
         {
             IncidentType = "crab_molting", SourceType = "Box", CreatedAt = StartedAt.AddMinutes(10)
         };
+        var acknowledged = new Alert
+        {
+            IncidentType = "crab_molting", SourceType = "Box", CreatedAt = StartedAt,
+            Status = AlertStatus.Acknowledged, LastOccurredAt = deadline.AddSeconds(-5)
+        };
+        db.Alerts.Add(acknowledged);
         db.Crabs.AddRange(awaitingReview, alreadyMolting);
         db.Alerts.AddRange(due, fresh);
         await db.SaveChangesAsync();
 
         await MoltingCycleWorker.ExpireAsync(db, deadline.AddSeconds(-1));
         Assert.Equal(AlertStatus.Active, due.Status);
+        Assert.Equal(AlertStatus.Acknowledged, acknowledged.Status);
         await MoltingCycleWorker.ExpireAsync(db, deadline);
         await MoltingCycleWorker.ExpireAsync(db, deadline.AddMinutes(1));
 
         Assert.Equal(AlertStatus.Resolved, due.Status);
         Assert.Equal(deadline, due.ResolvedAt);
+        Assert.Equal(deadline, acknowledged.ResolvedAt);
         Assert.Equal(AlertStatus.Active, fresh.Status);
         Assert.Equal(CrabStatus.Alive, awaitingReview.Status);
         Assert.Equal(CrabCondition.Problem, awaitingReview.Condition);

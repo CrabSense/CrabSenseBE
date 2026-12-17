@@ -34,6 +34,7 @@ public class Alert : BaseEntity
     public string? SourceId { get; set; }
     public string Message { get; set; } = string.Empty;
     public AlertSeverity Severity { get; set; } = AlertSeverity.Warning;
+    [System.ComponentModel.DataAnnotations.ConcurrencyCheck]
     public AlertStatus Status { get; set; } = AlertStatus.Active;
     public decimal? TriggerValue { get; set; }
     public DateTime? AcknowledgedAt { get; set; }
