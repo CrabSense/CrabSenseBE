@@ -751,6 +751,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 voucher.TotalWeightKg))
             .ToList();
 
+        var farmingArea = await _uow.FarmingAreas.GetByIdAsync(assignment.FarmingAreaId, ct);
         var response = new HarvestAssignmentDetailDto(
             assignment.Id,
             assignment.AssignmentCode,
@@ -765,7 +766,10 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             lineDtos,
             voucherDtos,
             assignment.SubmittedAt, assignment.SubmissionNotes, assignment.ReviewedAt,
-            assignment.ReviewedByUserId, assignment.ReviewNotes, ReadAudit(assignment));
+            assignment.ReviewedByUserId, assignment.ReviewNotes, ReadAudit(assignment))
+        {
+            FarmingAreaName = farmingArea?.Name
+        };
 
         return ApiResponse<HarvestAssignmentDetailDto>.Ok(response);
     }

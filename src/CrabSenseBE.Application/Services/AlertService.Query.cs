@@ -39,7 +39,11 @@ public partial class AlertService
                 : a.SensorId.HasValue && legacySensors.Contains(a.SensorId.Value));
         }
         if ((await _areas.CurrentUserAsync(ct))?.Role == UserRole.FarmStaff)
-            query = query.Where(a => a.IncidentType != "crab_molting");
+            {
+            var equipmentTypes = NotificationTypeCodes.EquipmentDisconnectTypes.ToArray();
+            query = query.Where(a => a.IncidentType != "crab_molting"
+                && !equipmentTypes.Contains(a.IncidentType));
+        }
         return query;
     }
 
@@ -91,7 +95,7 @@ public partial class AlertService
         var alert = await _uow.Alerts.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("Alert");
         await EnsureAlertAreaAsync(alert, ct);
-        if (!(await HideMoltingAlertsFromStaffAsync(new[] { alert }, ct)).Any())
+        if (!(await HideRestrictedAlertsFromStaffAsync(new[] { alert }, ct)).Any())
             throw AppException.NotFound("Alert");
         var dto = (await MapAlertsAsync(new[] { alert }, ct)).First();
         return ApiResponse<AlertDto>.Ok(dto);

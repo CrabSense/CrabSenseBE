@@ -376,7 +376,10 @@ public record HarvestAssignmentDetailDto(
     DateTime? ReviewedAt = null,
     Guid? ReviewedByUserId = null,
     string? ReviewNotes = null,
-    IReadOnlyList<HarvestAssignmentAuditDto>? WorkflowAudit = null);
+    IReadOnlyList<HarvestAssignmentAuditDto>? WorkflowAudit = null)
+{
+    public string? FarmingAreaName { get; init; }
+}
 
 public record HarvestAssignmentStaffDto(
     Guid Id,

@@ -307,10 +307,12 @@ public partial class NotificationService : INotificationService
             .ToArray();
         if (critical) roles = [UserRole.FarmAdministrator, UserRole.FarmManager, UserRole.FarmStaff];
         if (code == NotificationTypeCodes.CrabMolting) roles = [UserRole.FarmManager];
+        var equipmentDisconnect = NotificationTypeCodes.EquipmentDisconnectTypes.Contains(code);
+        if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
         if (roles.Length == 0) return;
 
         var recipients = (await _uow.Users.FindAsync(u => u.IsActive && roles.Contains(u.Role), ct)).ToList();
-        recipients = await FilterByAreaAsync(recipients, scoped, areaId, ct);
+        recipients = await FilterByAreaAsync(recipients, scoped || equipmentDisconnect, areaId, ct);
         // Lọc theo userID
         if (recipientUserIds is not null)
         {

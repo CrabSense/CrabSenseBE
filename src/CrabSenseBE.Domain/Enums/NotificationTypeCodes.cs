@@ -34,6 +34,9 @@ public static class NotificationTypeCodes
     public const string System = "system";
 
     /// <summary>Cảnh báo vận hành — chịu NotificationPrefs.WarningsEnabled.</summary>
+    public static readonly IReadOnlyList<string> EquipmentDisconnectTypes =
+        Array.AsReadOnly(new[] { SensorDisconnect, DeviceDisconnect, KioskDisconnect });
+
     public static bool IsWarningType(string? typeCode) => typeCode is
         SensorThreshold or TankOverflow or TankEmpty;
 }

@@ -710,13 +710,14 @@ public partial class AlertService : IAlertService
             throw AppException.Forbidden("Cảnh báo không thuộc khu được phân công.");
     }
 
-    private async Task<IEnumerable<Alert>> HideMoltingAlertsFromStaffAsync(
+    private async Task<IEnumerable<Alert>> HideRestrictedAlertsFromStaffAsync(
         IEnumerable<Alert> items,
         CancellationToken ct)
     {
         var user = await _areas.CurrentUserAsync(ct);
         return user?.Role == UserRole.FarmStaff
-            ? items.Where(alert => alert.IncidentType != "crab_molting").ToList()
+            ? items.Where(alert => alert.IncidentType != "crab_molting"
+                && !NotificationTypeCodes.EquipmentDisconnectTypes.Contains(alert.IncidentType)).ToList()
             : items;
     }
 

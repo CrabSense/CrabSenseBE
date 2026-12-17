@@ -267,8 +267,10 @@ public class NotificationServiceTests
         }
     }
 
-    [Fact]
-    public async Task GetUnreadCount_CountsOnlyUnread()
+    [Theory]
+    [InlineData(UserRole.FarmManager, 3)]
+    [InlineData(UserRole.FarmStaff, 2)]
+    public async Task GetUnreadCount_CountsOnlyVisibleUnread(UserRole role, int expected)
     {
         var userId = Guid.NewGuid();
         var all = new List<Notification>
@@ -276,6 +278,7 @@ public class NotificationServiceTests
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false },
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = true },
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false },
+            new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false, TypeCode = NotificationTypeCodes.KioskDisconnect },
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false, TypeCode = NotificationTypeCodes.CrabMolting },
             new() { Id = Guid.NewGuid(), UserId = userId, IsRead = false, TypeCode = NotificationTypeCodes.System, Body = "AI nhận diện cua lột tại hộp B-1" },
         };
@@ -285,7 +288,7 @@ public class NotificationServiceTests
                 all.AsQueryable().Count(pred));
         var users = new Mock<IRepository<AppUser>>();
         users.Setup(r => r.GetByIdAsync(userId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AppUser { Id = userId, Role = UserRole.FarmManager, IsActive = true });
+            .ReturnsAsync(new AppUser { Id = userId, Role = role, IsActive = true });
 
         _uow.Setup(u => u.Notifications).Returns(repo.Object);
         _uow.Setup(u => u.Users).Returns(users.Object);
@@ -293,7 +296,7 @@ public class NotificationServiceTests
         var result = await Create().GetUnreadCountAsync(userId);
 
         result.Success.Should().BeTrue();
-        result.Data!.Count.Should().Be(2);
+        result.Data!.Count.Should().Be(expected);
     }
 
     [Fact]
@@ -646,6 +649,32 @@ public class NotificationServiceTests
         notification.IsRead.Should().BeFalse();
         notification.ReadAt.Should().BeNull();
         notification.CreatedAt.Should().BeAfter(firstCreatedAt);
+    }
+
+    [Theory]
+    [InlineData(NotificationTypeCodes.KioskDisconnect)]
+    [InlineData(NotificationTypeCodes.DeviceDisconnect)]
+    [InlineData(NotificationTypeCodes.SensorDisconnect)]
+    public async Task Notify_EquipmentDisconnect_OnlyReachesAreaAdministrator(string typeCode)
+    {
+        var owner = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmAdministrator, IsActive = true };
+        var other = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmAdministrator, IsActive = true };
+        var staff = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmStaff, IsActive = true };
+        var manager = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmManager, IsActive = true };
+        var h = new Harness();
+        var service = WithRule(h, new NotificationRule
+        {
+            TypeCode = typeCode,
+            IsEnabled = true,
+            RecipientRoles = "FarmAdministrator,FarmStaff,FarmManager",
+            ChannelCodes = "in_app"
+        }, owner, other, staff, manager);
+        var area = SetupArea(owner);
+
+        await service.NotifyAsync(typeCode, "Mất kết nối", areaId: area.Id, severity: "Critical");
+        await service.NotifyAsync(typeCode, "Thiếu khu", severity: "Critical");
+
+        Assert.Equal(owner.Id, Assert.Single(h.Created).UserId);
     }
 
     [Fact]

@@ -19,6 +19,11 @@ namespace CrabSenseBE.Application.Services;
 
 public partial class NotificationService
 {
+    private async Task<string[]> HiddenInboxTypesAsync(Guid userId, CancellationToken ct) =>
+        (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff
+            ? NotificationTypeCodes.EquipmentDisconnectTypes.ToArray()
+            : [];
+
     public async Task<ApiResponse<IEnumerable<NotificationDto>>> GetPageAsync(Guid userId, bool unreadOnly,
         bool includeMolting, bool activeMoltingOnly, int page, int pageSize, bool oldestFirst, CancellationToken ct)
     {
@@ -27,6 +32,8 @@ public partial class NotificationService
         var allowMolting = includeMolting && (await _uow.Users.GetByIdAsync(userId, ct))?.Role != UserRole.FarmStaff;
         var rows = _uow.Notifications.Query().Where(n => n.UserId == userId &&
             n.Channel != "delivery" && !n.IsDismissed && (!unreadOnly || !n.IsRead));
+        var hiddenTypes = await HiddenInboxTypesAsync(userId, ct);
+        if (hiddenTypes.Length > 0) rows = rows.Where(n => !hiddenTypes.Contains(n.TypeCode));
         if (!allowMolting || activeMoltingOnly)
         {
             if (!allowMolting && activeMoltingOnly)
@@ -64,6 +71,8 @@ public partial class NotificationService
         var list = await _uow.Notifications.FindAsync(
             n => n.UserId == userId && n.Channel != "delivery" && !n.IsDismissed
                 && (!unreadOnly || !n.IsRead), ct);
+        var hiddenTypes = await HiddenInboxTypesAsync(userId, ct);
+        if (hiddenTypes.Length > 0) list = list.Where(n => !hiddenTypes.Contains(n.TypeCode)).ToList();
         if (!includeMolting || (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff)
             list = list.Where(notification => !IsMoltingNotification(notification)).ToList();
         var moltingDeadlines = new Dictionary<Guid, DateTime>();
@@ -105,13 +114,15 @@ public partial class NotificationService
     public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(
         Guid userId, CancellationToken ct = default)
     {
+        var hiddenTypes = await HiddenInboxTypesAsync(userId, ct);
+        var filterEquipment = hiddenTypes.Length > 0;
         var count = await _uow.Notifications.CountAsync(
             n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead
                 && !n.IsDismissed
                 && n.TypeCode != NotificationTypeCodes.CrabMolting
                 && !(n.TypeCode == NotificationTypeCodes.System
-                    && n.Body.Contains("AI nhận diện cua lột")),
-            ct);
+                    && n.Body.Contains("AI nhận diện cua lột"))
+                && (!filterEquipment || !hiddenTypes.Contains(n.TypeCode)), ct);
         return ApiResponse<AlertUnreadCountDto>.Ok(new AlertUnreadCountDto(count, count));
     }
 

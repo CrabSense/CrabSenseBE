@@ -13,9 +13,9 @@ public partial class AlertService
     private async Task EnsureOperationalAsync(Alert alert, CancellationToken ct)
     {
         await EnsureAlertAreaAsync(alert, ct);
-        if (alert.IncidentType != "crab_molting") return;
-        if ((await _areas.CurrentUserAsync(ct))?.Role == UserRole.FarmStaff)
+        if (!(await HideRestrictedAlertsFromStaffAsync([alert], ct)).Any())
             throw AppException.NotFound("Alert");
+        if (alert.IncidentType != "crab_molting") return;
         throw AppException.Conflict("Dùng quy trình xét duyệt cảnh báo lột xác.");
     }
 
