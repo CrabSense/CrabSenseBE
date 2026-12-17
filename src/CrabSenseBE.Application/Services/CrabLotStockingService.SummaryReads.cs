@@ -172,6 +172,24 @@ public sealed partial class CrabLotStockingService
                     validity.IsStale);
         }
 
+        CrabLotStockingSummaryDto? approvedSummaryDto = null;
+        if (revisions.ApprovedSummary is { } approved)
+        {
+            var invalid = CrabLotStockingSummaryValidator.ValidateApprovedSnapshot(
+                lot, assignment, approved, evaluatedAt);
+            if (invalid is not null)
+            {
+                validity = invalid;
+            }
+            else
+            {
+                approvedSummaryDto = MapStockingSummary(
+                    approved, lot, assignment, assignment.TargetQuantity,
+                    Math.Max(0, assignment.TargetQuantity - approved.RegisteredCount),
+                    isStale: false);
+            }
+        }
+
         var response =
             MapStockingSummaryReview(
                 context,
@@ -179,6 +197,8 @@ public sealed partial class CrabLotStockingService
                 hasSummary: current is not null,
                 summary: summaryDto,
                 validity: validity);
+
+        response.ApprovedSummary = approvedSummaryDto;
 
         response.CurrentSummaryMetadata =
             current is null
