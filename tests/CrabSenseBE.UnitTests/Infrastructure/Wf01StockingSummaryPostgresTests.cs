@@ -2624,6 +2624,13 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
 
             Assert.True(review.HasSummary);
             Assert.Null(review.Summary);
+            var approvedSnapshot = Assert.IsType<CrabLotStockingSummaryDto>(
+                review.ApprovedSummary);
+            Assert.Equal(draft.Id, approvedSnapshot.Id);
+            Assert.Equal("Approved", approvedSnapshot.Status);
+            Assert.Equal(historical.RegisteredCount, approvedSnapshot.RegisteredCount);
+            Assert.Equal(historical.TotalInitialWeightGram, approvedSnapshot.TotalInitialWeightGram);
+            Assert.Equal(System.Text.Json.JsonValueKind.Object, approvedSnapshot.Snapshot.ValueKind);
             Assert.Equal("Ineligible", review.Validity.Status);
             Assert.False(review.Validity.RequiresRegeneration);
 
