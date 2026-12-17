@@ -90,18 +90,17 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
 
         try
         {
-            if (publicRead)
+            // Gmail My Drive gives service accounts zero storage quota. When a
+            // webhook is configured, let Apps Script (executed as the owner's
+            // Gmail account) write both public and restricted media. Keep the
+            // streaming Drive API as a fallback for deployments without a
+            // webhook and for files too large for the base64 contract.
+            if (data.CanSeek && data.Length - data.Position <= 10L * 1024 * 1024)
             {
-                // Apps Script uses a base64 JSON contract and therefore buffers.
-                // Keep that compatibility path only for small files; large media
-                // uses the streaming Drive API below.
-                if (data.CanSeek && data.Length - data.Position <= 10L * 1024 * 1024)
-                {
-                    var viaScript = await TryWebhookUploadAsync(
-                        data, fileName, contentType, underProject, ct);
-                    if (viaScript is not null)
-                        return viaScript;
-                }
+                var viaScript = await TryWebhookUploadAsync(
+                    data, fileName, contentType, underProject, ct);
+                if (viaScript is not null)
+                    return viaScript;
             }
 
             var rootId = publicRead
