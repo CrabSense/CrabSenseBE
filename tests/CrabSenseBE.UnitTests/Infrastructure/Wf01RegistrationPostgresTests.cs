@@ -222,8 +222,17 @@ public async Task
         crabs.Select(item => item.QrCode)
             .Distinct().Count());
 
+    // Registration reserves the intended box. Physical placement happens
+    // only after the stocking summary is approved.
+    Assert.All(crabs, item => Assert.Null(item.BoxId));
+    Assert.All(crabs, item =>
+    {
+        Assert.Equal(2, item.InitialRegistrationDataVersion);
+        Assert.NotNull(item.PlannedStockingBoxId);
+    });
     Assert.Single(
-        crabs.Where(item => item.BoxId == lastBoxId));
+        crabs.Where(item => item.PlannedStockingBoxId == lastBoxId));
+    Assert.Equal(6, crabs.Select(item => item.PlannedStockingBoxId).Distinct().Count());
 
     var crabIds = crabs.Select(item => item.Id)
         .ToArray();
@@ -234,16 +243,7 @@ public async Task
             .Where(item => crabIds.Contains(item.CrabId))
             .ToListAsync(ct);
 
-    Assert.Equal(6, allocations.Count);
-
-    Assert.All(
-        allocations,
-        item => Assert.Null(item.EndTime));
-
-    Assert.Equal(
-        6,
-        allocations.Select(item => item.BoxId)
-            .Distinct().Count());
+    Assert.Empty(allocations);
 
     var qrCodes = await verify.Set<QrCode>()
         .AsNoTracking()
@@ -277,7 +277,7 @@ public async Task
                 item.IsOccupied,
             ct);
 
-    Assert.Equal(6, occupiedBoxes);
+    Assert.Equal(0, occupiedBoxes);
 
     var lot = await verify.Set<CrabLot>()
         .AsNoTracking()
