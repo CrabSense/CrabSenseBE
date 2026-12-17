@@ -676,7 +676,10 @@ public class NotificationService : INotificationService
         }
 
         var values = BuildTokens(code, message, severity, tokens);
-        var title = Render(defaults?.TitleTemplate ?? "CrabSense Alert", values);
+        var title = tokens is not null && tokens.TryGetValue("targetType", out var targetKind)
+            && targetKind == "crab_lot_stocking"
+            ? "Phân công thả cua vào hộp"
+            : Render(defaults?.TitleTemplate ?? "CrabSense Alert", values);
         var body = Render(
             string.IsNullOrWhiteSpace(defaults?.BodyTemplate) ? "{message}" : defaults!.BodyTemplate!, values);
 

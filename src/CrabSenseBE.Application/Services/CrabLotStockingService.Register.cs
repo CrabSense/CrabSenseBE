@@ -195,6 +195,7 @@ public sealed partial class CrabLotStockingService
                 "AllocationMode must be Manual or Automatic.")
         };
 
+        var usedImages = new HashSet<Guid>();
         foreach (var item in request.Items)
         {
             if (item is null)
@@ -203,10 +204,22 @@ public sealed partial class CrabLotStockingService
                     "Registration items cannot be null.");
             }
 
+            if (item.ImageUrls is null || item.ImageUrls.Count is < 1 or > 5)
+                throw AppException.BadRequest("Mỗi cua cần từ 1 đến 5 ảnh.");
+            foreach (var url in item.ImageUrls)
+            {
+                if (!MediaReferenceGuard.TryParseContentId(url, out var imageId) ||
+                    url != MediaReferenceGuard.ContentUrl(imageId) || !usedImages.Add(imageId))
+                    throw AppException.BadRequest("Ảnh cua không hợp lệ hoặc bị trùng.");
+            }
+
             CrabRegistrationRules.ValidateMeasurements(
                 item.WeightGram,
                 item.CarapaceWidthMm,
                 item.CarapaceLengthMm);
+
+            if (item.WeightGram > 5000m || item.CarapaceWidthMm > 500m || item.CarapaceLengthMm > 500m)
+                throw AppException.BadRequest("Khối lượng tối đa 5.000 g; kích thước mai tối đa 500 mm.");
 
             // Keep canonical registration and correction
             // measurement precision consistent.
@@ -300,6 +313,8 @@ InitialRegistrationDataVersion = 1,
         };
 
         await _uow.Crabs.AddAsync(crab, ct);
+        crab.ImageUrlsJson = JsonStringList.Serialize(item.ImageUrls);
+        await MediaReferenceGuard.BindCrabAsync(_uow, _areas, crab, item.ImageUrls, ct);
 
         // Create the canonical traceability QR record.
         var qr = CrabRegistrationIdentity

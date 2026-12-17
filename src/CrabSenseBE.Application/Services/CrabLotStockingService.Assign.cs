@@ -94,6 +94,8 @@ public sealed partial class CrabLotStockingService
                     ["assignmentId"] = assignment.Id.ToString(),
                     ["screen"] = "scheduled_tasks",
                     ["resourceType"] = "crab_lot_stocking",
+                    ["targetType"] = "crab_lot_stocking",
+                    ["targetId"] = details.CrabLotId.ToString(),
                 },
                 ct: CancellationToken.None,
                 recipientUserIds: [assignment.AssignedStaffUserId]);

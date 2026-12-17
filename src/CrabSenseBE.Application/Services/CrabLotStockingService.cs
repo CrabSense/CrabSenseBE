@@ -29,6 +29,7 @@ public sealed partial class CrabLotStockingService
     : ICrabLotStockingService
 {
     private readonly IUnitOfWork _uow;
+    private readonly FarmAreaScope _areas;
     private readonly INotificationService? _notifications;
     private readonly ILogger<CrabLotStockingService>? _logger;
 
@@ -64,6 +65,7 @@ public sealed partial class CrabLotStockingService
         _logger = logger;
 
         ArgumentNullException.ThrowIfNull(currentUser);
+        _areas = new FarmAreaScope(uow, currentUser);
 
         _authorizationGuard =
             new CrabLotStockingAuthorizationGuard(

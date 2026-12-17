@@ -27,6 +27,9 @@ public sealed class RegisterCrabLotCrabsRequest
 
 public sealed class CrabLotRegistrationItem
 {
+    [Required, MinLength(1), MaxLength(5)]
+    public List<string> ImageUrls { get; set; } = new();
+
     public Guid? BoxId { get; set; }
 
     [Required]

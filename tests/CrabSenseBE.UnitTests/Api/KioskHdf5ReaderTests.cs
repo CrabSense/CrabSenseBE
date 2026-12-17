@@ -27,7 +27,10 @@ public sealed class KioskHdf5ReaderTests
         KioskHdf5Reader.Sample[] samples =
         [
             new(1734300000000, "sensor", "Controller-1", "Nhiệt độ", 26.25, "°C", 1, "event-1"),
-            new(1734300060000, "ups", "UPS-1", "battery", 98.5, "%", 2, "event-2")
+            new(1734300060000, "ups", "UPS-1", "battery", 98.5, "%", 2, "event-2"),
+            new(1734300060000, "rail", "rail-1", "rail.position.x", 125.5, "mm", -1, "event-3"),
+            new(1734300060000, "relay", "relay-1", "relay.1", 1, "state", 1, "event-4"),
+            new(1734300060000, "waterbench-diagnostic", "bench-1", "diagnostic.ph_pin_mv", 1450, "mV", -1, "event-5")
         ];
         using var first = new MemoryStream();
         using var second = new MemoryStream();
@@ -42,6 +45,9 @@ public sealed class KioskHdf5ReaderTests
         Assert.Equal("°C", rows[0].Unit);
         Assert.Equal(98.5, rows[1].Value);
         Assert.Equal(1734300060000, rows[1].MeasuredAt.ToUnixTimeMilliseconds());
+        Assert.Equal(samples.Select(x => x.Source), rows.Select(x => x.Source));
+        Assert.Equal(new[] { "sensor", "ups", "rail", "relay", "waterbench-diagnostic" },
+            KioskHdf5Reader.Sources(KioskHdf5Reader.SourceMask(rows.Select(x => x.Source))));
     }
 
     [Fact]
