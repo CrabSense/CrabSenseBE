@@ -40,6 +40,8 @@ public static class DependencyInjection
 
         // Media (ảnh / video / log) — Google Drive / S3 / Local
         services.AddSingleton<S3MediaStorageService>();
+        services.AddSingleton<LocalMediaStorageService>();
+        services.AddSingleton<IInboundMediaStorage>(sp => sp.GetRequiredService<LocalMediaStorageService>());
         var mediaProvider = S3Settings.MediaProvider(config);
         if (mediaProvider.Equals("S3", StringComparison.OrdinalIgnoreCase)
             || mediaProvider.Equals("AwsS3", StringComparison.OrdinalIgnoreCase))
@@ -47,7 +49,7 @@ public static class DependencyInjection
         else if (mediaProvider.Equals("GoogleDrive", StringComparison.OrdinalIgnoreCase))
             services.AddSingleton<IMediaStorageService, GoogleDriveMediaStorageService>();
         else
-            services.AddSingleton<IMediaStorageService, LocalMediaStorageService>();
+            services.AddSingleton<IMediaStorageService>(sp => sp.GetRequiredService<LocalMediaStorageService>());
 
         // Ảnh công khai: cùng provider với MediaStorage (Drive khi Provider=GoogleDrive).
         services.AddSingleton<IPublicImageStorage>(sp =>

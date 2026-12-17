@@ -8,7 +8,7 @@ namespace CrabSenseBE.Infrastructure.Services;
 /// Fallback khi chưa cấu hình Google Drive — lưu local ./media-storage.
 /// Dùng cho dev/test; production nên Provider=GoogleDrive.
 /// </summary>
-public class LocalMediaStorageService : IMediaStorageService, IMediaStorageInventory
+public class LocalMediaStorageService : IInboundMediaStorage, IMediaStorageInventory
 {
     private readonly string _root;
     private readonly string _project;

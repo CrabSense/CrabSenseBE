@@ -274,7 +274,8 @@ var initialWeightHistoryId = Guid.NewGuid();
             Id = Guid.NewGuid(),
 
             CrabLotId = crabLotId,
-            BoxId = box.Id,
+            BoxId = null,
+            PlannedStockingBoxId = box.Id,
 
             Code = code,
             QrCode = CrabRegistrationIdentity.CreateQrCode(code),
@@ -302,7 +303,7 @@ InitialRegistrationNotes =
 InitialBoxAllocationId = initialAllocationId,
 InitialWeightHistoryId = initialWeightHistoryId,
 
-InitialRegistrationDataVersion = 1,
+InitialRegistrationDataVersion = 2,
 
             Status = CrabStatus.Alive,
             Condition = CrabCondition.Normal,
@@ -320,58 +321,11 @@ InitialRegistrationDataVersion = 1,
         var qr = CrabRegistrationIdentity
             .CreateTraceabilityRecord(
                 crab,
-                box.Id);
+                null);
 
         qr.CreatedAt = now;
 
         await _uow.QrCodes.AddAsync(qr, ct);
-
-        // Create the initial open box allocation.
-        await _uow.CrabBoxAllocations.AddAsync(
-            new CrabBoxAllocation
-            {
-
-                Id = initialAllocationId,
-                CrabId = crab.Id,
-                BoxId = box.Id,
-
-                StartTime = now,
-                CreatedAt = now,
-
-                Notes = mode ==
-                    CrabLotBoxAllocationMode.Automatic
-                        ? "Auto-assigned empty box"
-                        : "Initial placement"
-            },
-            ct);
-
-        // Update the physical box and record its status history.
-        var oldStatus = box.Status;
-        var oldOccupied = box.IsOccupied;
-
-        box.Status = "active";
-        box.IsOccupied = true;
-        box.UpdatedAt = now;
-
-        _uow.Boxes.Update(box);
-
-        await _uow.BoxStatusHistories.AddAsync(
-            new BoxStatusHistory
-            {
-                BoxId = box.Id,
-
-                OldStatus = oldStatus,
-                NewStatus = box.Status,
-
-                OldIsOccupied = oldOccupied,
-                NewIsOccupied = true,
-
-                ChangedAt = now,
-                ChangedByUserId = staff.Id,
-
-                Reason = "STOCKING_REGISTRATION"
-            },
-            ct);
 
         // Create the initial crab lifecycle history.
         await _uow.CrabStatusHistories.AddAsync(

@@ -414,7 +414,9 @@ if (await HarvestLifecycleGuard.HasOpenReservationAsync(
         CrabLotStockingAssignment assignment,
         CancellationToken ct)
     {
-        if (crab.BoxId is not Guid currentBoxId ||
+        var pending = crab.InitialRegistrationDataVersion == 2 && crab.BoxId is null;
+        var effectiveBoxId = pending ? crab.PlannedStockingBoxId : crab.BoxId;
+        if (effectiveBoxId is not Guid currentBoxId ||
             currentBoxId == Guid.Empty)
         {
             throw AppException.Conflict(
@@ -469,8 +471,8 @@ if (await HarvestLifecycleGuard.HasOpenReservationAsync(
             .Take(2)
             .ToArray();
 
-        if (openAllocations.Length != 1 ||
-            openAllocations[0].BoxId != currentBoxId)
+        if (pending ? openAllocations.Length != 0 :
+            openAllocations.Length != 1 || openAllocations[0].BoxId != currentBoxId)
         {
             throw AppException.Conflict(
                 "The crab's current box allocation " +
@@ -502,7 +504,8 @@ if (await HarvestLifecycleGuard.HasOpenReservationAsync(
 
         if (crab.Status != CrabStatus.Alive ||
             crab.Condition != CrabCondition.Normal ||
-            crab.BoxId != previous.InitialBoxId)
+            (crab.InitialRegistrationDataVersion == 2 && crab.BoxId is null
+                ? crab.PlannedStockingBoxId : crab.BoxId) != previous.InitialBoxId)
         {
             throw AppException.Conflict(
                 "The initial condition cannot be corrected " +

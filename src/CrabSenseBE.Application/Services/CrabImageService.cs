@@ -11,6 +11,7 @@ public class CrabImageService : ICrabImageService
     private readonly IUnitOfWork _uow;
     private readonly IMediaStorageService _storage;
     private readonly IPublicImageStorage _legacyStorage;
+    private readonly IInboundMediaStorage? _inbound;
     private readonly FarmAreaScope _areas;
     private readonly MediaAssetAreaGuard _mediaGuard;
 
@@ -18,10 +19,12 @@ public class CrabImageService : ICrabImageService
         IUnitOfWork uow,
         IPublicImageStorage legacyStorage,
         ICurrentUserService currentUser,
-        IMediaStorageService storage)
+        IMediaStorageService storage,
+        IInboundMediaStorage? inbound = null)
     {
         _uow = uow;
         _storage = storage;
+        _inbound = inbound;
         _legacyStorage = legacyStorage;
         _areas = new FarmAreaScope(uow, currentUser);
         _mediaGuard = new MediaAssetAreaGuard(uow, currentUser);
@@ -96,18 +99,21 @@ public class CrabImageService : ICrabImageService
         var urls = new List<string>(files.Count);
 
         var stored = new List<string>();
+        var storage = voucher is null && crab is null && _inbound is not null
+            ? _inbound : _storage;
         try
         {
             foreach (var file in files)
             {
                 var safeName = MediaService.ValidateFileName(file.FileName, "image");
                 var contentType = MediaService.ValidateContent(file.Data, "image", file.ContentType);
-                var uploaded = await _storage.UploadAsync(file.Data, safeName, contentType, folder, ct, publicRead: false);
+                var storageFolder = storage == _inbound ? MediaStorageLayout.Canonicalize(folder) : folder;
+                var uploaded = await storage.UploadAsync(file.Data, safeName, contentType, storageFolder, ct, publicRead: false);
                 stored.Add(uploaded.StorageKey);
                 var asset = new MediaAsset
                 {
                     Category = "image", FileName = safeName, ContentType = contentType,
-                    SizeBytes = uploaded.SizeBytes, Provider = _storage.ProviderName,
+                    SizeBytes = uploaded.SizeBytes, Provider = storage.ProviderName,
                     StorageKey = uploaded.StorageKey, IsShared = false,
                     CrabId = crab?.Id, BoxId = crab?.BoxId,
                     RelatedEntityType = voucher is not null ? "HarvestVoucher" : crab is null ? "crab-pending" : "crab",
@@ -116,7 +122,7 @@ public class CrabImageService : ICrabImageService
                 };
                 var url = MediaReferenceGuard.ContentUrl(asset.Id);
                 await _uow.MediaAssets.AddAsync(asset, ct);
-                results.Add(new CrabImageDto(url, string.Empty, safeName, _storage.ProviderName, uploaded.SizeBytes));
+                results.Add(new CrabImageDto(url, string.Empty, safeName, storage.ProviderName, uploaded.SizeBytes));
                 urls.Add(url);
             }
 
@@ -147,7 +153,7 @@ public class CrabImageService : ICrabImageService
         {
             var errors = new List<Exception> { original };
             foreach (var key in stored)
-                try { await _storage.DeleteAsync(key, CancellationToken.None); }
+                try { await storage.DeleteAsync(key, CancellationToken.None); }
                 catch (Exception cleanup) { errors.Add(cleanup); }
             if (errors.Count > 1) throw new AggregateException("Image upload failed and cleanup was incomplete.", errors);
             throw;
@@ -191,8 +197,10 @@ public class CrabImageService : ICrabImageService
         if (asset.RelatedEntityType == "HarvestVoucher") await _mediaGuard.EnsureAsync(asset, ct);
         if (asset.IsShared && asset.Provider != _storage.ProviderName)
             return await MediaPhotoResolver.OpenAsync(_legacyStorage, url, asset, ct);
-        if (!asset.IsShared) await _storage.EnsurePrivateAccessAsync(asset.StorageKey, ct);
-        var stream = await _storage.DownloadAsync(asset.StorageKey, ct);
+        var storage = asset.Provider == "Local" && !asset.IsShared && _inbound is not null
+            ? _inbound : _storage;
+        if (!asset.IsShared) await storage.EnsurePrivateAccessAsync(asset.StorageKey, ct);
+        var stream = await storage.DownloadAsync(asset.StorageKey, ct);
         return new CrabImageContent(stream, asset.ContentType, asset.FileName);
     }
 

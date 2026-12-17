@@ -336,7 +336,7 @@ var registeredCrab =
     ?? throw AppException.Conflict(
         "The crab associated with the allocation is missing.");
 
-if (registeredCrab.InitialRegistrationDataVersion == 1 &&
+if (registeredCrab.InitialRegistrationDataVersion is 1 or 2 &&
     registeredCrab.InitialBoxAllocationId == a.Id)
 {
     if (req.StartTime.HasValue &&

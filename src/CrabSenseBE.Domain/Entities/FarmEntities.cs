@@ -95,6 +95,8 @@ public class Crab : BaseEntity
     // PostgreSQL increments on every update; never supplied by API clients.
     public long ConcurrencyVersion { get; set; }
     public Guid? BoxId { get; set; }
+    /// <summary>Box selected during registration, before stocking approval.</summary>
+    public Guid? PlannedStockingBoxId { get; set; }
     public Guid CrabLotId { get; set; }
 
     /// <summary>Mã cua hệ thống: CRAB-0001… Không sửa từ client.</summary>

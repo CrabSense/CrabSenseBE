@@ -157,7 +157,7 @@ internal static class CrabLotRegistrationCorrectionRules
                 "not permit registration correction.");
         }
 
-        if (crab.InitialRegistrationDataVersion != 1)
+        if (crab.InitialRegistrationDataVersion is not (1 or 2))
         {
             throw AppException.Conflict(
                 "The canonical initial registration " +

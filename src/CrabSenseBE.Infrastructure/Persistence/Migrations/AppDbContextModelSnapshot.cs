@@ -1389,6 +1389,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("AiPrediction")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("PlannedStockingBoxId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("BoxId")
                         .HasColumnType("uuid");
 

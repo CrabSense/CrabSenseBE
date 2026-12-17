@@ -25,7 +25,8 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
 
     private readonly IConfiguration _config;
-    private readonly DriveService _drive;
+    private readonly Lazy<DriveService> _driveService;
+    private DriveService _drive => _driveService.Value;
     private readonly string _shareMode;
     private readonly ILogger<GoogleDriveMediaStorageService> _logger;
     private readonly ConcurrentDictionary<string, string> _folderCache = new(StringComparer.Ordinal);
@@ -58,12 +59,11 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
         _shareMode = (First(config, "GoogleDrive:ShareMode", "GOOGLE_DRIVE_SHARE_MODE") ?? "anyone")
             .ToLowerInvariant();
 
-        var credential = LoadCredential(config);
-        _drive = new DriveService(new BaseClientService.Initializer
+        _driveService = new Lazy<DriveService>(() => new DriveService(new BaseClientService.Initializer
         {
-            HttpClientInitializer = credential,
+            HttpClientInitializer = LoadCredential(config),
             ApplicationName = "CrabSenseBE"
-        });
+        }));
     }
 
     public async Task<MediaUploadResult> UploadAsync(

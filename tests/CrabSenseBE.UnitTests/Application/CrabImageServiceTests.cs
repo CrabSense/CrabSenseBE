@@ -56,6 +56,27 @@ public class CrabImageServiceTests
         new(_uow.Object, _legacyStorage.Object, _currentUser.Object, _storage.Object);
 
     [Fact]
+    public async Task Upload_PendingInbound_UsesPrivateLocalStorage()
+    {
+        var inbound = new Mock<IInboundMediaStorage>();
+        inbound.SetupGet(s => s.ProviderName).Returns("Local");
+        inbound.Setup(s => s.UploadAsync(It.IsAny<Stream>(), "a.jpg", "image/jpeg",
+                "01_NhapHang/_pending", It.IsAny<CancellationToken>(), false))
+            .ReturnsAsync(new MediaUploadResult("CrabSense/NhapHang/_pending/a.jpg", null, null, null, 3));
+        var service = new CrabImageService(_uow.Object, _legacyStorage.Object,
+            _currentUser.Object, _storage.Object, inbound.Object);
+        await using var stream = new MemoryStream(new byte[] { 0xFF, 0xD8, 0xFF });
+        var result = await service.UploadAsync(new[] { new CrabImageFile(stream, "a.jpg", "image/jpeg") },
+            null, null, null);
+
+        result.Data![0].Url.Should().StartWith("/api/media/").And.EndWith("/content");
+        _media.Verify(r => r.AddAsync(It.Is<MediaAsset>(a => a.Provider == "Local" && !a.IsShared
+            && a.RelatedEntityType == "crab-pending"), It.IsAny<CancellationToken>()), Times.Once);
+        _storage.Verify(s => s.UploadAsync(It.IsAny<Stream>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<bool>()), Times.Never);
+    }
+
+    [Fact]
     public async Task Upload_WithoutCrab_ReturnsPrivateContentUrl()
     {
         _storage.Setup(s => s.UploadAsync(

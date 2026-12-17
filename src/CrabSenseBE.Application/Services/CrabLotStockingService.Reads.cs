@@ -68,6 +68,14 @@ var response =
         context,
         progress);
 
+        if (context.Assignment.Status == CrabLotStockingAssignmentStatus.Completed)
+        {
+            var approved = await _uow.CrabLotStockingSummaries.FindAsync(s =>
+                s.StockingAssignmentId == context.Assignment.Id &&
+                s.Status == CrabLotStockingSummaryStatuses.Approved, ct);
+            response.StockingApprovedAt = approved.Select(s => s.ReviewedAt).Max();
+        }
+
         if (progress.RemainingQuantity == 0 && context.Assignment.StartedAt is DateTime startedAt)
         {
             var timestamps = _uow.Crabs.Query()
