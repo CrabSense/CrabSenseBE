@@ -325,7 +325,8 @@ public sealed class KioskHdf5Controller(
             && (!to.HasValue || r.MeasuredAt <= to.Value)
             && columnFilter(r)).OrderBy(r => r.MeasuredAt).ToArray();
         const int pageSize = 100;
-        var series = selected.GroupBy(r => new { r.Source, r.DeviceCode, r.SensorCode, r.Unit }).Take(12).Select(group =>
+        var series = selected.Where(r => r.Unit != "text")
+            .GroupBy(r => new { r.Source, r.DeviceCode, r.SensorCode, r.Unit }).Take(12).Select(group =>
         {
             var points = group.ToArray();
             var step = Math.Max(1, (int)Math.Ceiling(points.Length / 300d));
@@ -351,6 +352,7 @@ public sealed class KioskHdf5Controller(
             "source" => row => Contains(row.Source),
             "unit" => row => Contains(row.Unit),
             "eventId" => row => Contains(row.EventId),
+            "detail" => row => row.Detail is { } detail && Contains(detail),
             "pin" when int.TryParse(term, out var pin) => row => row.Pin == pin,
             "value" when double.TryParse(term.Replace(',', '.'), System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) => row => row.Value == value,

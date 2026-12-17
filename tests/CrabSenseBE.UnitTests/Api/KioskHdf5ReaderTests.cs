@@ -39,15 +39,37 @@ public sealed class KioskHdf5ReaderTests
         Assert.Equal(first.ToArray(), second.ToArray());
 
         using var read = new MemoryStream(first.ToArray());
-        var rows = KioskHdf5Reader.Read(read);
+        var rows = KioskHdf5Reader.Read(read, out var structure);
         Assert.Equal(samples.Length, rows.Count);
         Assert.Equal("Nhiệt độ", rows[0].SensorCode);
         Assert.Equal("°C", rows[0].Unit);
         Assert.Equal(98.5, rows[1].Value);
         Assert.Equal(1734300060000, rows[1].MeasuredAt.ToUnixTimeMilliseconds());
         Assert.Equal(samples.Select(x => x.Source), rows.Select(x => x.Source));
+        Assert.All(rows, row => Assert.Null(row.Detail));
+        Assert.DoesNotContain(structure.Single(group => group.Path == "/measurements").Fields, field => field.Name == "detail");
         Assert.Equal(new[] { "sensor", "ups", "rail", "relay", "waterbench-diagnostic" },
             KioskHdf5Reader.Sources(KioskHdf5Reader.SourceMask(rows.Select(x => x.Source))));
+    }
+
+    [Fact]
+    public void Controller_detail_round_trips_with_numeric_samples_in_the_same_archive()
+    {
+        KioskHdf5Reader.Sample[] samples =
+        [
+            new(1734300000000, "rail", "RailCam-1", "rail.board_fault", 1, "state", -1, "event-1", "Lỗi hành trình"),
+            new(1734300000000, "relay", "Relay-1", "relay.1", 1, "state", 1, "event-2")
+        ];
+        using var stream = new MemoryStream();
+        KioskHdf5Reader.WriteCanonical(stream, samples);
+        stream.Position = 0;
+        var rows = KioskHdf5Reader.Read(stream, out var structure);
+        Assert.Equal("Lỗi hành trình", rows[0].Detail);
+        Assert.Null(rows[1].Detail);
+        var detail = Assert.Single(structure.Single(group => group.Path == "/measurements").Fields,
+            field => field.Name == "detail");
+        Assert.Equal("UTF-8", detail.Encoding);
+        Assert.Equal((ulong)samples.Length, detail.Dimensions[0]);
     }
 
     [Fact]
@@ -85,7 +107,8 @@ public sealed class KioskHdf5ReaderTests
         [
             new(1734300000000, "sensor", "CTRL-1", "pH", 7.5, "pH", 1, "event"),
             new(1734300000000, "edge-v2", "CTRL-1", "pH", 8, "pH", -1, "event-v2"),
-            new(1734300000000, "waterbench", "station", "nh3.sample.temperature", 27, "°C", -1, "water")
+            new(1734300000000, "waterbench", "station", "nh3.sample.temperature", 27, "°C", -1, "water"),
+            new(1734300000000, "rail", "RailCam-1", "rail.command.result", 1, "text", -1, "command", "rejected")
         ];
         Assert.Throws<AppException>(() => KioskHdf5Reader.WriteCanonical(canonical,
             [samples[2] with { SensorCode = "NH3", Unit = "mg/L" }]));
@@ -192,6 +215,14 @@ public sealed class KioskHdf5ReaderTests
         Assert.Equal("edge-v2", data.GetProperty("series")[0].GetProperty("source").GetString());
         Assert.Equal("/measurements", data.GetProperty("structure")[1].GetProperty("path").GetString());
         Assert.Equal("Int64", data.GetProperty("structure")[1].GetProperty("fields")[0].GetProperty("type").GetString());
+        var railPreview = Assert.IsType<OkObjectResult>(await controller.Preview(saved.Id, null, null, default,
+            column: "detail", match: "REJECT"));
+        using var railResult = JsonDocument.Parse(JsonSerializer.Serialize(railPreview.Value,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var railData = railResult.RootElement.GetProperty("data");
+        Assert.Equal(1, railData.GetProperty("count").GetInt32());
+        Assert.Equal("rejected", railData.GetProperty("rows")[0].GetProperty("detail").GetString());
+        Assert.Equal(0, railData.GetProperty("series").GetArrayLength());
         var download = Assert.IsType<FileStreamResult>(await controller.Download(saved.Id, default));
         await using var received = download.FileStream;
         using var bytes = new MemoryStream();

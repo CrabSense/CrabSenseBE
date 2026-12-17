@@ -28,10 +28,10 @@ internal static class KioskHdf5Reader
             (code, unit) is ("nh3.sample.ph", "pH") or ("nh3.sample.temperature", "°C"));
 
     internal sealed record Row(DateTimeOffset MeasuredAt, string Source, string DeviceCode,
-        string SensorCode, double Value, string Unit, int Pin, string EventId);
+        string SensorCode, double Value, string Unit, int Pin, string EventId, string? Detail);
 
     internal sealed record Sample(long TimeMs, string Source, string DeviceCode,
-        string SensorCode, double Value, string Unit, int Pin, string EventId);
+        string SensorCode, double Value, string Unit, int Pin, string EventId, string? Detail = null);
 
     // Construct the known Kiosk format before parsing any uploaded HDF5 bytes.
     internal static void WriteCanonical(Stream stream, IReadOnlyList<Sample> samples)
@@ -57,20 +57,24 @@ internal static class KioskHdf5Reader
             return data;
         }
 
+        var measurements = new H5Group
+        {
+            ["time_unix_ms"] = samples.Select(x => x.TimeMs).ToArray(),
+            ["value"] = samples.Select(x => x.Value).ToArray(),
+            ["pin"] = samples.Select(x => x.Pin).ToArray(),
+            ["source"] = Text(x => x.Source),
+            ["device_code"] = Text(x => x.DeviceCode),
+            ["sensor_code"] = Text(x => x.SensorCode),
+            ["unit"] = Text(x => x.Unit),
+            ["event_id"] = Text(x => x.EventId)
+        };
+        var hasDetail = samples.Any(x => !string.IsNullOrEmpty(x.Detail));
+        if (hasDetail)
+            measurements["detail"] = Text(x => x.Detail ?? "");
         var file = new H5File
         {
-            ["schema_version"] = 1,
-            ["measurements"] = new H5Group
-            {
-                ["time_unix_ms"] = samples.Select(x => x.TimeMs).ToArray(),
-                ["value"] = samples.Select(x => x.Value).ToArray(),
-                ["pin"] = samples.Select(x => x.Pin).ToArray(),
-                ["source"] = Text(x => x.Source),
-                ["device_code"] = Text(x => x.DeviceCode),
-                ["sensor_code"] = Text(x => x.SensorCode),
-                ["unit"] = Text(x => x.Unit),
-                ["event_id"] = Text(x => x.EventId)
-            }
+            ["schema_version"] = hasDetail ? 2 : 1,
+            ["measurements"] = measurements
         };
         file.Write(stream);
     }
@@ -83,7 +87,8 @@ internal static class KioskHdf5Reader
         {
             using var file = H5File.Open(stream, leaveOpen: true);
             var schema = file.Dataset("schema_version");
-            if (schema.Read<int>() != 1)
+            var version = schema.Read<int>();
+            if (version is not (1 or 2))
                 throw new InvalidDataException("Unsupported archive schema.");
 
             var data = file.Group("measurements");
@@ -133,6 +138,7 @@ internal static class KioskHdf5Reader
             var sensors = TextColumn("sensor_code");
             var units = TextColumn("unit");
             var events = TextColumn("event_id");
+            var details = version == 2 ? TextColumn("detail") : null;
             var rows = new Row[count];
             for (var i = 0; i < count; i++)
             {
@@ -140,15 +146,17 @@ internal static class KioskHdf5Reader
                     || string.IsNullOrEmpty(devices[i]) || string.IsNullOrEmpty(sensors[i])
                     || string.IsNullOrEmpty(events[i]))
                     throw new InvalidDataException("Invalid archived measurement.");
+                var detail = details?[i];
                 rows[i] = new(DateTimeOffset.FromUnixTimeMilliseconds(timestamps[i]), sources[i],
-                    devices[i], sensors[i], values[i], units[i], pins[i], events[i]);
+                    devices[i], sensors[i], values[i], units[i], pins[i], events[i],
+                    string.IsNullOrEmpty(detail) ? null : detail);
             }
             structure = [new("/", [new("schema_version", "Int32", schema.Space.Dimensions)]), new("/measurements", fields)];
             return rows;
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
         {
-            throw AppException.BadRequest("File HDF5 không đúng cấu trúc lưu trữ Kiosk phiên bản 1.");
+            throw AppException.BadRequest("File HDF5 không đúng cấu trúc lưu trữ Kiosk phiên bản 1 hoặc 2.");
         }
     }
 }
