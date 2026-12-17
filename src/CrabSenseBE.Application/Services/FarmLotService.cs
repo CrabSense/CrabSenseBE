@@ -14,12 +14,15 @@ public class FarmLotService : IFarmLotService
 {
     private readonly IUnitOfWork _uow;
     private readonly IPublicImageStorage _images;
+    private readonly IInboundMediaStorage? _inbound;
     private readonly FarmAreaScope _areas;
 
-    public FarmLotService(IUnitOfWork uow, IPublicImageStorage images, ICurrentUserService? currentUser)
+    public FarmLotService(IUnitOfWork uow, IPublicImageStorage images, ICurrentUserService? currentUser,
+        IInboundMediaStorage? inbound = null)
     {
         _uow = uow;
         _images = images;
+        _inbound = inbound;
         _areas = new FarmAreaScope(uow, currentUser);
     }
 
@@ -794,32 +797,41 @@ return ApiResponse<CrabLotDto>.Ok(
         var folder = MediaFolderPath.Join(MediaFolderPath.InboundRoot, lot.LotCode);
         var results = new List<CrabImageDto>(files.Count);
         var urls = new List<string>(files.Count);
+        var localUploads = new List<string>();
 
+        try
+        {
         foreach (var file in files)
         {
-            var uploaded = await _images.UploadAsync(
-                file.Data, file.FileName, file.ContentType, folder, ct);
-            var url = MediaPhotoResolver.PublicUrl(uploaded);
-
-            await _uow.MediaAssets.AddAsync(new MediaAsset
+            var uploaded = _inbound is null
+                ? await _images.UploadAsync(file.Data, file.FileName, file.ContentType, folder, ct)
+                : await _inbound.UploadAsync(file.Data, file.FileName, file.ContentType,
+                    MediaStorageLayout.Canonicalize(folder), ct, publicRead: false);
+            if (_inbound is not null) localUploads.Add(uploaded.StorageKey);
+            var asset = new MediaAsset
             {
                 Category = "image",
                 FileName = file.FileName,
                 ContentType = string.IsNullOrWhiteSpace(file.ContentType) ? "image/jpeg" : file.ContentType,
                 SizeBytes = uploaded.SizeBytes,
-                Provider = _images.ProviderName,
+                Provider = _inbound?.ProviderName ?? _images.ProviderName,
                 StorageKey = uploaded.StorageKey,
                 WebViewLink = uploaded.WebViewLink,
                 WebContentLink = uploaded.WebContentLink,
-                ShareLink = url,
-                IsShared = true,
+                IsShared = _inbound is null,
                 RelatedEntityType = "CrabLot",
                 RelatedEntityId = lot.Id,
                 Notes = "crab-lot-image",
                 UploadedBy = uploadedBy
-            }, ct);
+            };
+            var url = _inbound is null
+                ? MediaPhotoResolver.PublicUrl(uploaded)
+                : MediaReferenceGuard.ContentUrl(asset.Id);
+            if (_inbound is null) asset.ShareLink = url;
 
-            results.Add(new CrabImageDto(url, uploaded.StorageKey, file.FileName, _images.ProviderName, uploaded.SizeBytes));
+            await _uow.MediaAssets.AddAsync(asset, ct);
+
+            results.Add(new CrabImageDto(url, string.Empty, file.FileName, asset.Provider, uploaded.SizeBytes));
             urls.Add(url);
         }
 
@@ -855,6 +867,17 @@ return ApiResponse<CrabLotDto>.Ok(
             throw AppException.Conflict(
                 "The crab lot was concurrently modified. " +
                 "Reload the current crab lot state before uploading again.");
+        }
+        }
+        catch (Exception original) when (_inbound is not null && localUploads.Count > 0)
+        {
+            var errors = new List<Exception> { original };
+            foreach (var key in localUploads)
+                try { await _inbound.DeleteAsync(key, CancellationToken.None); }
+                catch (Exception cleanup) { errors.Add(cleanup); }
+            if (errors.Count > 1)
+                throw new AggregateException("Image upload failed and cleanup was incomplete.", errors);
+            throw;
         }
 
         return ApiResponse<IReadOnlyList<CrabImageDto>>.Ok(
@@ -895,10 +918,16 @@ return ApiResponse<CrabLotDto>.Ok(
         if (index >= urls.Count) return null;
         var url = urls[index];
         var assetMatch = assets.FirstOrDefault(a =>
+            (MediaReferenceGuard.TryParseContentId(url, out var id) && a.Id == id) ||
             string.Equals(a.ShareLink, url, StringComparison.OrdinalIgnoreCase)
             || string.Equals(a.WebContentLink, url, StringComparison.OrdinalIgnoreCase)
             || string.Equals(a.WebViewLink, url, StringComparison.OrdinalIgnoreCase));
 
+        if (_inbound is not null && assetMatch?.Provider == "Local" && !assetMatch.IsShared)
+        {
+            var stream = await _inbound.DownloadAsync(assetMatch.StorageKey, ct);
+            return new CrabImageContent(stream, assetMatch.ContentType, assetMatch.FileName);
+        }
         return await MediaPhotoResolver.OpenAsync(_images, url, assetMatch, ct);
     }
 

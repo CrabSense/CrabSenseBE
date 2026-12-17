@@ -1888,7 +1888,7 @@ private async Task EnsureAreaCanBeDeletedAsync(
 // Canonical initial registration measurements are
 // maintained exclusively by the dedicated stocking
 // registration correction workflow.
-if (crab.InitialRegistrationDataVersion == 1 &&
+if (crab.InitialRegistrationDataVersion is 1 or 2 &&
     crab.InitialWeightHistoryId == row.Id)
 {
     throw AppException.Conflict(

@@ -136,6 +136,10 @@ public sealed partial class CrabLotStockingService
 
         ct.ThrowIfCancellationRequested();
 
+        // Physical occupancy becomes effective only on approval. Recheck all
+        // planned boxes inside the same serializable transaction.
+        await ActivateApprovedStockingBoxesAsync(lot.Id, assignment.FarmingAreaId, context.Manager.Id, now, ct);
+
         // Summary and assignment domain methods both
         // require their original pending-review state.
         // The lot is transitioned only after both succeed.
@@ -169,6 +173,48 @@ public sealed partial class CrabLotStockingService
             now,
             "Stocking summary approved successfully.",
             ct);
+    }
+
+    private async Task ActivateApprovedStockingBoxesAsync(Guid lotId, Guid areaId,
+        Guid managerId, DateTime now, CancellationToken ct)
+    {
+        var pending = (await _uow.Crabs.FindAsync(c => c.CrabLotId == lotId &&
+            c.InitialRegistrationDataVersion == 2 && c.BoxId == null, ct)).ToArray();
+        if (pending.Length == 0) return; // Historical registrations were already placed.
+        var available = (await _capacityGuard.GetAvailableBoxesAsync(areaId, null, ct, includePlanned: true))
+            .ToDictionary(box => box.Id);
+        var selected = new HashSet<Guid>();
+        foreach (var crab in pending)
+        {
+            if (crab.PlannedStockingBoxId is not Guid boxId || !selected.Add(boxId) ||
+                !available.ContainsKey(boxId) || crab.InitialBoxAllocationId is null || now < crab.StockedAt)
+                throw AppException.Conflict("Hộp dự kiến không còn trống hoặc dữ liệu phân hộp không hợp lệ. Chưa thể duyệt tổng kết.");
+        }
+        foreach (var crab in pending)
+        {
+            var box = available[crab.PlannedStockingBoxId!.Value];
+            var oldStatus = box.Status;
+            await _uow.CrabBoxAllocations.AddAsync(new CrabBoxAllocation {
+                Id = crab.InitialBoxAllocationId!.Value, CrabId = crab.Id, BoxId = box.Id,
+                StartTime = now, CreatedAt = now, Notes = "Stocking summary approved"
+            }, ct);
+            crab.BoxId = box.Id;
+            crab.UpdatedAt = now;
+            _uow.Crabs.Update(crab);
+            var qr = (await _uow.QrCodes.FindAsync(q => q.CrabId == crab.Id && q.IsActive, ct)).SingleOrDefault()
+                ?? throw AppException.Conflict("Không tìm thấy mã QR của cua đăng ký.");
+            qr.BoxId = box.Id;
+            _uow.QrCodes.Update(qr);
+            box.Status = "active";
+            box.IsOccupied = true;
+            box.UpdatedAt = now;
+            _uow.Boxes.Update(box);
+            await _uow.BoxStatusHistories.AddAsync(new BoxStatusHistory {
+                BoxId = box.Id, OldStatus = oldStatus, NewStatus = box.Status,
+                OldIsOccupied = false, NewIsOccupied = true, ChangedAt = now,
+                ChangedByUserId = managerId, Reason = "STOCKING_SUMMARY_APPROVED"
+            }, ct);
+        }
     }
 
     private async Task<

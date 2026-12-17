@@ -285,7 +285,7 @@ internal static partial class CrabLotStockingSummaryValidator
 
                 !qrCodes.Add(crab.QrCode) ||
 
-                crab.RegistrationDataVersion != 1 ||
+                crab.RegistrationDataVersion is not (1 or 2) ||
 
                 crab.InitialAllocationId == Guid.Empty ||
 
