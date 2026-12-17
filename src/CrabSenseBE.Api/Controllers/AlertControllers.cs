@@ -32,8 +32,8 @@ public class AlertsController : ControllerBase
 
     /// <summary>[READ] Unread / active alert count (Mobile)</summary>
     [HttpGet("unread/count")]
-    public async Task<IActionResult> UnreadCount(CancellationToken ct)
-        => Ok(await _service.GetUnreadCountAsync(ct));
+    public async Task<IActionResult> UnreadCount(CancellationToken ct, [FromQuery] Guid? farmingAreaId = null)
+        => Ok(await _service.GetUnreadCountAsync(ct, farmingAreaId));
 
     /// <summary>[READ] Lịch sử cảnh báo vận hành của khu được phân công.</summary>
     [HttpGet("history")]

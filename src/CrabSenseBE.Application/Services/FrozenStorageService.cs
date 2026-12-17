@@ -39,9 +39,28 @@ public partial class FrozenStorageService : IFrozenStorageService
     }
 
     public async Task<ApiResponse<IEnumerable<FrozenLotDto>>> GetAllAsync(
-        CancellationToken ct = default)
+        CancellationToken ct = default, FrozenLotListFilter? filter = null)
     {
         var allowedAreas = await _areas.AreaIdsAsync(ct);
+        if (filter is not null)
+        {
+            if (filter.AreaId is Guid area) await _areas.EnsureAsync(area, manage: false, ct);
+            var offset = FrozenListOffset(filter.Page, filter.PageSize);
+            var query = _uow.FrozenLots.Query().AsNoTracking();
+            if (allowedAreas is not null)
+                query = query.Where(x => x.FarmingAreaId.HasValue && allowedAreas.Contains(x.FarmingAreaId.Value));
+            if (filter.AreaId is Guid scope) query = query.Where(x => x.FarmingAreaId == scope);
+            if (filter.OpenForInbound is bool open) query = query.Where(x => x.IsOpenForInbound == open);
+            var rows = await query.OrderByDescending(x => x.FrozenDate).ThenByDescending(x => x.Id)
+                .Skip(offset).Take(filter.PageSize)
+                .Select(x => new { Lot = x, HasOpenOutbound = x.StorageTransactions.Any(t =>
+                    t.Type == FrozenStorageTransactionType.Outbound &&
+                    (t.Status == FrozenStorageTransactionStatus.PendingApproval ||
+                     t.Status == FrozenStorageTransactionStatus.Approved)) })
+                .ToListAsync(ct);
+            return ApiResponse<IEnumerable<FrozenLotDto>>.Ok(rows.Select(row =>
+                MapToDto(row.Lot) with { HasOpenOutbound = row.HasOpenOutbound }).ToList());
+        }
         var lots = (await _uow.FrozenLots.GetAllAsync(ct))
             .Where(lot => allowedAreas is null
                 || (lot.FarmingAreaId is Guid areaId && allowedAreas.Contains(areaId)));
@@ -54,6 +73,13 @@ public partial class FrozenStorageService : IFrozenStorageService
         return ApiResponse<IEnumerable<FrozenLotDto>>.Ok(
             result,
             "Lấy danh sách lô cấp đông thành công.");
+    }
+
+    private static int FrozenListOffset(int page, int pageSize)
+    {
+        if (page is < 1 or > 100000 || pageSize is < 1 or > 100)
+            throw AppException.BadRequest("Trang dữ liệu kho đông không hợp lệ.");
+        return (page - 1) * pageSize;
     }
 
     public async Task<ApiResponse<FrozenLotDto>> GetByIdAsync(

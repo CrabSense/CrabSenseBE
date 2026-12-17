@@ -1,4 +1,10 @@
+using CrabSenseBE.Domain.Enums;
+
 namespace CrabSenseBE.Application.DTOs.FrozenStorage;
+
+public record FrozenLotListFilter(Guid? AreaId, bool? OpenForInbound, int Page, int PageSize);
+public record FrozenTransactionListFilter(Guid? AreaId, Guid? LotId,
+    FrozenStorageTransactionType? Type, bool? OpenOnly, int Page, int PageSize);
 
 /// <summary>Thông tin lô cua cấp đông.</summary>
 public record FrozenLotDto(
@@ -15,9 +21,10 @@ public record FrozenLotDto(
     DateTime CreatedAt,
     DateTime? UpdatedAt,
     Guid? FarmingAreaId = null,
-    bool IsOpenForInbound = false // Cho biết lot còn nhận cua từ các phiếu thu hoạch mới hay không
-
-);
+    bool IsOpenForInbound = false)
+{
+    public bool? HasOpenOutbound { get; init; }
+}
 
 /// <summary>Yêu cầu tạo lô cua cấp đông.</summary>
 public record CreateFrozenLotRequest(

@@ -24,9 +24,29 @@ public partial class FrozenStorageService
     }
 
     public async Task<ApiResponse<IEnumerable<FrozenStorageTransactionDto>>> GetTransactionsAsync(
-        CancellationToken ct = default)
+        CancellationToken ct = default, FrozenTransactionListFilter? filter = null)
     {
         var allowed = await _areas.AreaIdsAsync(ct);
+        if (filter is not null)
+        {
+            if (filter.AreaId is Guid area) await _areas.EnsureAsync(area, manage: false, ct);
+            var offset = FrozenListOffset(filter.Page, filter.PageSize);
+            var query = _uow.FrozenStorageTransactions.Query().AsNoTracking();
+            if (allowed is not null) query = query.Where(x => allowed.Contains(x.FarmingAreaId));
+            if (filter.AreaId is Guid scope) query = query.Where(x => x.FarmingAreaId == scope);
+            if (filter.LotId is Guid lotId) query = query.Where(x => x.FrozenLotId == lotId);
+            if (filter.Type is FrozenStorageTransactionType type)
+            {
+                if (!Enum.IsDefined(type)) throw AppException.BadRequest("Loại phiếu kho đông không hợp lệ.");
+                query = query.Where(x => x.Type == type);
+            }
+            if (filter.OpenOnly is bool open)
+                query = query.Where(x => (x.Status == FrozenStorageTransactionStatus.PendingApproval ||
+                    x.Status == FrozenStorageTransactionStatus.Approved) == open);
+            var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+                .Skip(offset).Take(filter.PageSize).ToListAsync(ct);
+            return ApiResponse<IEnumerable<FrozenStorageTransactionDto>>.Ok(rows.Select(MapTransaction).ToList());
+        }
         var transactions = (await _uow.FrozenStorageTransactions.GetAllAsync(ct))
             .Where(item => allowed is null || allowed.Contains(item.FarmingAreaId))
             .OrderByDescending(item => item.CreatedAt)

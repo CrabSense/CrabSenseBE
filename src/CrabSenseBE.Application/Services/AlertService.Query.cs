@@ -82,9 +82,9 @@ public partial class AlertService
         query.Where(a => a.Status == AlertStatus.Active || a.Status == AlertStatus.Acknowledged ||
             a.Status == AlertStatus.InProgress);
 
-    public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(CancellationToken ct = default)
+    public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(CancellationToken ct = default, Guid? farmingAreaId = null)
     {
-        var groups = await Open(await ScopedAsync(null, ct)).GroupBy(a => a.Status)
+        var groups = await Open(await ScopedAsync(farmingAreaId, ct)).GroupBy(a => a.Status)
             .Select(g => new { Status = g.Key, Total = g.Count() }).ToListAsync(ct);
         var fresh = groups.Where(g => g.Status == AlertStatus.Active).Sum(g => g.Total);
         return ApiResponse<AlertUnreadCountDto>.Ok(new(fresh, fresh) { OpenCount = groups.Sum(g => g.Total) });

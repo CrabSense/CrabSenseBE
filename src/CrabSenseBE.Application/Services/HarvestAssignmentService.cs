@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Harvest;
 using CrabSenseBE.Application.Interfaces;
@@ -523,8 +524,16 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
     public async Task<ApiResponse<IEnumerable<HarvestAssignmentListItemDto>>>
     GetAssignmentsAsync(
         Guid? farmingAreaId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int? page = null,
+        int? pageSize = null,
+        bool? finished = null)
     {
+        var pageNumber = page ?? 1;
+        var size = pageSize ?? 20;
+        if (pageNumber is < 1 or > 100000 || size is < 1 or > 100)
+            throw AppException.BadRequest("Trang nhiệm vụ không hợp lệ.");
+
         var caller = await _areas.CurrentUserAsync(ct)
             ?? throw AppException.Unauthorized();
 
@@ -556,20 +565,31 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
 
         // Manager xem task trong khu mình quản lý.
         // Staff chỉ xem task được giao cho chính mình.
-        var assignments = caller.Role == UserRole.FarmManager
-            ? (await _uow.HarvestAssignments.FindAsync(
-                    x => allowedAreaIds.Contains(x.FarmingAreaId),
-                    ct))
-                .ToList()
-            : (await _uow.HarvestAssignments.FindAsync(
-                    x => x.AssignedToUserId == caller.Id
-                        && allowedAreaIds.Contains(x.FarmingAreaId),
-                    ct))
+        var isManager = caller.Role == UserRole.FarmManager;
+        System.Linq.Expressions.Expression<Func<HarvestAssignment, bool>> scope =
+            assignment => allowedAreaIds.Contains(assignment.FarmingAreaId)
+                && (isManager || assignment.AssignedToUserId == caller.Id);
+        List<HarvestAssignment> assignments;
+        if (page.HasValue || pageSize.HasValue || finished.HasValue)
+        {
+            var query = _uow.HarvestAssignments.Query().AsNoTracking().Where(scope);
+            if (finished is bool closed)
+                query = query.Where(assignment =>
+                    (assignment.Status == HarvestAssignmentStatus.Completed ||
+                     assignment.Status == HarvestAssignmentStatus.Cancelled) == closed);
+            var ordered = query.OrderByDescending(assignment => assignment.CreatedAt)
+                .ThenByDescending(assignment => assignment.Id);
+            assignments = await (page.HasValue || pageSize.HasValue
+                ? ordered.Skip((pageNumber - 1) * size).Take(size)
+                : ordered).ToListAsync(ct);
+        }
+        else
+        {
+            assignments = (await _uow.HarvestAssignments.FindAsync(scope, ct))
+                .OrderByDescending(assignment => assignment.CreatedAt)
+                .ThenByDescending(assignment => assignment.Id)
                 .ToList();
-
-        assignments = assignments
-            .OrderByDescending(x => x.CreatedAt)
-            .ToList();
+        }
 
         if (assignments.Count == 0)
         {

@@ -24,7 +24,7 @@ public interface IAlertService
         Guid? farmingAreaId = null,
         CancellationToken ct = default);
     Task<ApiResponse<AlertDto>> GetByIdAsync(Guid id, CancellationToken ct = default);
-    Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(CancellationToken ct = default);
+    Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(CancellationToken ct = default, Guid? farmingAreaId = null);
     Task<ApiResponse<AlertDto>> AcknowledgeAsync(Guid id, AcknowledgeAlertRequest req, CancellationToken ct = default);
     Task<ApiResponse<AlertDto>> StartProcessingAsync(Guid id, StartProcessingRequest? req, CancellationToken ct = default);
     Task<ApiResponse<AlertDto>> ResolveAsync(Guid id, ResolveAlertRequest? req, CancellationToken ct = default);

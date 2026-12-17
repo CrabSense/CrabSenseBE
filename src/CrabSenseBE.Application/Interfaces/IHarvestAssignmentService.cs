@@ -16,7 +16,10 @@ public interface IHarvestAssignmentService
 
     Task<ApiResponse<IEnumerable<HarvestAssignmentListItemDto>>> GetAssignmentsAsync(
     Guid? farmingAreaId = null,
-    CancellationToken ct = default);
+    CancellationToken ct = default,
+    int? page = null,
+    int? pageSize = null,
+    bool? finished = null);
 
     Task<ApiResponse<HarvestAssignmentDetailDto>> GetAssignmentByIdAsync(
         Guid assignmentId,

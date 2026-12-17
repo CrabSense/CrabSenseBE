@@ -299,8 +299,11 @@ public class HarvestController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
     public async Task<IActionResult> GetAssignments(
     [FromQuery] Guid? farmingAreaId,
-    CancellationToken ct)
-    => Ok(await _assignmentService.GetAssignmentsAsync(farmingAreaId, ct));
+    CancellationToken ct,
+    [FromQuery] int? page = null,
+    [FromQuery] int? pageSize = null,
+    [FromQuery] bool? finished = null)
+    => Ok(await _assignmentService.GetAssignmentsAsync(farmingAreaId, ct, page, pageSize, finished));
 
     //Manager xem task trong khu của mình; Staff chỉ xem task được giao cho mình (theo ID)
     [HttpGet("~/api/harvest-assignments/{id:guid}")]
