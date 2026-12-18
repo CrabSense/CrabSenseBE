@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Harvest;
+using CrabSenseBE.Application.DTOs.Mortality;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Common;
@@ -15,6 +16,115 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public sealed class HarvestAssignmentServiceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManagerCanCompleteSelfAssignedOrTakenOverHarvest(bool selfPerform)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var crab = Assert.Single(fixture.Crabs);
+        var assignment = fixture.Assignment;
+        fixture.UseManager();
+        if (selfPerform)
+        {
+            fixture.Lines.Clear();
+            var assignments = new List<HarvestAssignment>();
+            fixture.UnitOfWork.Setup(x => x.HarvestAssignments)
+                .Returns(CreateRepository(assignments).Object);
+            await fixture.Service.CreateAssignmentAsync(new CreateHarvestAssignmentRequest(
+                assignment.FarmingAreaId, Guid.NewGuid(), [crab.Id], SelfPerform: true));
+            assignment = Assert.Single(assignments);
+            fixture.Lines.Add(Assert.Single(assignment.Lines));
+            Assert.Equal(fixture.OriginalManagerId, assignment.AssignedByUserId);
+        }
+        else
+        {
+            await fixture.Service.TakeOverAssignmentAsync(assignment.Id, new("Staff vắng mặt"));
+            Assert.Equal(fixture.OriginalManagerId, assignment.AssignedByUserId);
+            fixture.UseStaff();
+            var forbidden = await Assert.ThrowsAsync<AppException>(() =>
+                fixture.Service.AcceptAssignmentAsync(assignment.Id));
+            Assert.Equal(403, forbidden.StatusCode);
+            fixture.UseManager();
+        }
+
+        Assert.Equal(fixture.OriginalManagerId, assignment.AssignedToUserId);
+        Assert.Equal(HarvestAssignmentStatus.Assigned, assignment.Status);
+        await fixture.Service.AcceptAssignmentAsync(assignment.Id);
+        var line = Assert.Single(fixture.Lines);
+        await fixture.Service.SubmitAssignmentResultsAsync(assignment.Id, new([
+            new(line.Id, HarvestAssignmentOutcome.Harvested, WeightGram: 200,
+                IsSoftshell: true, CarapaceLengthMm: 75, CarapaceWidthMm: 72,
+                HarvestedAt: DateTimeOffset.UtcNow, MoltConfirmed: true)
+        ]));
+        await fixture.Service.CompleteAssignmentAsync(assignment.Id, new());
+
+        Assert.Equal(HarvestAssignmentStatus.Completed, assignment.Status);
+        Assert.Equal(fixture.OriginalManagerId, line.CheckedByUserId);
+        Assert.Equal("softshell", crab.MoltingStage);
+        Assert.True(Assert.Single(Assert.Single(fixture.Vouchers).Lines).IsSoftshell);
+        Assert.Single(fixture.FrozenCrabItems);
+        var detail = (await fixture.Service.GetAssignmentByIdAsync(assignment.Id)).Data!;
+        Assert.Contains(detail.WorkflowAudit!, entry =>
+            entry.Action == (selfPerform ? "self-assigned" : "taken-over"));
+        Assert.Equal(fixture.OriginalManagerId,
+            Assert.Single(detail.WorkflowAudit!, entry => entry.Action == "completed").ActorId);
+    }
+
+    [Fact]
+    public async Task ManagerCannotTakeOverAfterStaffRecordsAnOutcome()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        fixture.Lines[0].Outcome = HarvestAssignmentOutcome.ContinueRaising;
+        fixture.UseManager();
+
+        var error = await Assert.ThrowsAsync<AppException>(() =>
+            fixture.Service.TakeOverAssignmentAsync(fixture.Assignment.Id, new("Staff vắng mặt")));
+
+        Assert.Equal(409, error.StatusCode);
+        Assert.Equal(fixture.StaffAccount.Id, fixture.Assignment.AssignedToUserId);
+    }
+
+    [Fact]
+    public async Task TakenOverAssignment_RecordsMortalityOnlyForTheNewAssignee()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var crab = Assert.Single(fixture.Crabs);
+        fixture.UnitOfWork.Setup(x => x.GetCrabWithDetailsAsync(crab.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(crab);
+        var userId = fixture.OriginalManagerId;
+        var current = new Mock<ICurrentUserService>();
+        current.Setup(x => x.UserId).Returns(() => userId);
+        current.Setup(x => x.IsAuthenticated).Returns(true);
+        var mortality = new MortalityService(fixture.UnitOfWork.Object, current.Object);
+        var request = new RecordMortalityRequest(crab.Id, null, MortalityCause.Unknown, null,
+            HarvestAssignmentId: fixture.Assignment.Id);
+
+        fixture.UseManager();
+        var denied = await Assert.ThrowsAsync<AppException>(() => mortality.RecordMortalityAsync(userId, request));
+        Assert.Equal(403, denied.StatusCode);
+        await fixture.Service.TakeOverAssignmentAsync(fixture.Assignment.Id, new("Staff vắng mặt"));
+        await fixture.Service.AcceptAssignmentAsync(fixture.Assignment.Id);
+
+        userId = fixture.StaffAccount.Id;
+        denied = await Assert.ThrowsAsync<AppException>(() => mortality.RecordMortalityAsync(userId, request));
+        Assert.Equal(403, denied.StatusCode);
+        Assert.Empty(fixture.MortalityRecords);
+
+        userId = fixture.OriginalManagerId;
+        var first = await mortality.RecordMortalityAsync(userId, request);
+        var retry = await mortality.RecordMortalityAsync(userId, request);
+        Assert.Equal(first.Id, retry.Id);
+        Assert.Single(fixture.MortalityRecords);
+
+        var line = Assert.Single(fixture.Lines);
+        await fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id,
+            new([new(line.Id, HarvestAssignmentOutcome.Died)]));
+        await fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, new());
+        Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
+        Assert.Empty(fixture.Vouchers);
+    }
+
     [Fact]
     public async Task AssignmentDetail_ResolvesHistoricalNamesForInactiveStaff()
     {

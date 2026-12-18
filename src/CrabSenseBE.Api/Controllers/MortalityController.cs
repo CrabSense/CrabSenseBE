@@ -27,12 +27,15 @@ public class MortalityController : ControllerBase
     /// Ghi nhận một cá thể cua chết.
     /// </summary>
     [HttpPost]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     [HarvestMutation]
     public async Task<IActionResult> RecordMortality(
         [FromBody] RecordMortalityRequest request,
         CancellationToken cancellationToken)
     {
+        if (User.IsInRole(AppRoles.FarmManager) && !request.HarvestAssignmentId.HasValue)
+            return Forbid();
+
         // Lấy UserId từ JWT.
         var userIdClaim =
             User.FindFirstValue(

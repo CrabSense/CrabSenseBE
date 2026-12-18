@@ -41,7 +41,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
         if (request.FarmingAreaId == Guid.Empty)
             throw AppException.BadRequest("Cần chọn khu nuôi.");
 
-        if (request.AssignedToUserId == Guid.Empty)
+        if (!request.SelfPerform && request.AssignedToUserId == Guid.Empty)
             throw AppException.BadRequest("Cần chọn nhân viên.");
 
         if (request.CrabIds is null || request.CrabIds.Count == 0)
@@ -63,24 +63,20 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             manage: false,
             ct);
 
-        var staff = await _uow.Users.GetByIdAsync(
-            request.AssignedToUserId,
-            ct);
-
-        if (staff is null || !staff.IsActive || staff.Role != UserRole.FarmStaff)
+        // Tự thực hiện luôn lấy ID Manager từ phiên hiện tại.
+        var assigneeId = request.SelfPerform ? manager.Id : request.AssignedToUserId;
+        if (!request.SelfPerform)
         {
-            throw AppException.BadRequest("Nhân viên không tồn tại, không hoạt động hoặc không phải Farm Staff.");
-        }
-
-        // Staff phải thuộc đúng Manager và khu được chọn.
-        var staffAssignment =
-            await _uow.FarmStaffAssignments.FirstOrDefaultAsync(
-                x => x.StaffUserId == staff.Id
+            var staff = await _uow.Users.GetByIdAsync(assigneeId, ct);
+            if (staff is null || !staff.IsActive || staff.Role != UserRole.FarmStaff)
+                throw AppException.BadRequest("Nhân viên không tồn tại, không hoạt động hoặc không phải Farm Staff.");
+            var staffAssignment = await _uow.FarmStaffAssignments.FirstOrDefaultAsync(
+                x => x.StaffUserId == assigneeId
                     && x.ManagerUserId == manager.Id
                     && x.FarmingAreaId == request.FarmingAreaId, ct);
-
-        if (staffAssignment is null)
-            throw AppException.Forbidden("Nhân viên không thuộc Manager và khu được chọn.");
+            if (staffAssignment is null)
+                throw AppException.Forbidden("Nhân viên không thuộc Manager và khu được chọn.");
+        }
 
         var assignment = new HarvestAssignment
         {
@@ -88,7 +84,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             AssignmentCode = $"HA-{Guid.NewGuid():N}".ToUpperInvariant(),
             FarmingAreaId = request.FarmingAreaId,
             AssignedByUserId = manager.Id,
-            AssignedToUserId = staff.Id,
+            AssignedToUserId = assigneeId,
             Status = HarvestAssignmentStatus.Assigned,
             Notes = NormalizeNullable(request.Notes)
         };
@@ -152,10 +148,13 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             });
         }
 
+        if (request.SelfPerform)
+            AppendAudit(assignment, "self-assigned", newStaffId: assigneeId);
         await _uow.HarvestAssignments.AddAsync(assignment, ct);
         await _uow.SaveChangesAsync(ct);
-        // Gửi notification cho Staff được giao task.
-        await _notifications.NotifyAsync(
+        // Chỉ thông báo khi giao nhiệm vụ cho Staff.
+        if (!request.SelfPerform)
+            await _notifications.NotifyAsync(
     NotificationTypeCodes.AssignmentAssigned,
     $"Bạn được giao Assignment {assignment.AssignmentCode}, gồm {assignment.Lines.Count} cua cần kiểm tra và xử lý.",
     areaId: assignment.FarmingAreaId,
@@ -180,7 +179,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
         return ApiResponse<HarvestAssignmentDto>.Ok(response, "Đã tạo nhiệm vụ thu hoạch.");
     }
     //--------------------------------
-    // Staff lưu kết quả xử lý từng cua.
+    // Người được giao lưu kết quả xử lý từng cua.
     // Voucher chỉ được tạo trong CompleteAssignmentAsync.
     //--------------------------------
     public async Task<ApiResponse<HarvestAssignmentResultDto>>
@@ -196,7 +195,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
         if (assignment is null)
             throw AppException.NotFound("HarvestAssignment");
 
-        // Chỉ Staff được giao task mới được ghi kết quả.
+        // Chỉ người đang được giao mới được ghi kết quả.
         if (assignment.AssignedToUserId != _currentUser.UserId)
             throw AppException.Forbidden("Bạn không được giao nhiệm vụ này.");
 
@@ -205,7 +204,7 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             manage: false,
             ct);
 
-        // Staff phải nhận task trước khi ghi kết quả.
+        // Người được giao phải bắt đầu nhiệm vụ trước khi ghi kết quả.
         if (assignment.Status != HarvestAssignmentStatus.InProgress)
             throw AppException.Conflict("Cần nhận Assignment trước khi xử lý.");
 
@@ -714,11 +713,9 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             .Where(id => id != Guid.Empty)
             .Distinct()
             .ToArray();
-        var people = personIds.Length == 0
-            ? new Dictionary<Guid, string>()
-            : (await _uow.Users.FindAsync(user => personIds.Contains(user.Id), ct))
-                .Where(user => !string.IsNullOrWhiteSpace(user.FullName))
-                .ToDictionary(user => user.Id, user => user.FullName.Trim());
+        var users = await _uow.Users.FindAsync(user => personIds.Contains(user.Id), ct);
+        var people = users.Where(user => !string.IsNullOrWhiteSpace(user.FullName))
+            .ToDictionary(user => user.Id, user => user.FullName.Trim());
 
         var lineDtos = lines.Select(line =>
         {
@@ -788,7 +785,9 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                 ActorName = people.GetValueOrDefault(entry.ActorId) ?? entry.ActorName
             }).ToList(),
             AssignedByName: people.GetValueOrDefault(assignment.AssignedByUserId),
-            AssignedToName: people.GetValueOrDefault(assignment.AssignedToUserId));
+            AssignedToName: people.GetValueOrDefault(assignment.AssignedToUserId),
+            AssignedToRole: users.FirstOrDefault(user => user.Id == assignment.AssignedToUserId)
+                ?.Role.ToString());
 
         return ApiResponse<HarvestAssignmentDetailDto>.Ok(response);
     }
@@ -854,7 +853,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
         var assignment = await _uow.HarvestAssignments.GetByIdAsync(assignmentId, ct)
             ?? throw AppException.NotFound("HarvestAssignment");
         var caller = await _areas.CurrentUserAsync(ct) ?? throw AppException.Unauthorized();
-        if (caller.Role != UserRole.FarmStaff || assignment.AssignedToUserId != caller.Id)
+        if (caller.Role is not (UserRole.FarmStaff or UserRole.FarmManager)
+            || assignment.AssignedToUserId != caller.Id)
             throw AppException.Forbidden("Bạn không được giao nhiệm vụ này.");
         await _areas.EnsureAsync(assignment.FarmingAreaId, manage: false, ct);
 
@@ -1248,6 +1248,54 @@ createdCrabItems
             ct: ct,
             recipientUserIds: [staff.Id]);
         return OperationResult(assignment, "Đã giao lại nhiệm vụ.");
+    }
+
+    public async Task<ApiResponse<HarvestAssignmentResultDto>> TakeOverAssignmentAsync(
+        Guid assignmentId, TakeOverHarvestAssignmentRequest request, CancellationToken ct = default)
+    {
+        var assignment = await GetOpenManagerAssignmentAsync(assignmentId, ct);
+        var reason = RequireReason(request.Reason);
+        var previous = assignment.AssignedToUserId;
+        var staff = await _uow.Users.GetByIdAsync(previous, ct);
+        if (staff?.Role != UserRole.FarmStaff)
+            throw AppException.Conflict("Chỉ tiếp nhận nhiệm vụ đang giao cho Staff.");
+
+        // Route dùng cùng khóa giao dịch với thao tác ghi kết quả.
+        var lines = await GetUnworkedLinesAsync(assignment, ct);
+        if (lines.Count == 0)
+            throw AppException.Conflict("Không còn cua cần xử lý.");
+        foreach (var line in lines)
+        {
+            var crab = await _uow.Crabs.GetByIdAsync(line.CrabId, ct)
+                ?? throw AppException.NotFound("Crab");
+            EnsureAssignmentLocation(line, crab);
+        }
+        await _harvestRecorder.ValidateCrabsAsync(lines.Select(line => line.CrabId).ToList(),
+            assignment.FarmingAreaId, checkAlreadyHarvested: true,
+            currentVoucherId: null, ct: ct, currentAssignmentId: assignment.Id);
+
+        foreach (var line in lines)
+        {
+            line.Status = HarvestAssignmentLineStatus.Assigned;
+            _uow.HarvestAssignmentLines.Update(line);
+        }
+        assignment.AssignedToUserId = _currentUser.UserId;
+        assignment.Status = HarvestAssignmentStatus.Assigned;
+        assignment.StartedAt = null;
+        AppendAudit(assignment, "taken-over", reason, previousStaffId: previous,
+            newStaffId: assignment.AssignedToUserId);
+        _uow.HarvestAssignments.Update(assignment);
+        await _uow.SaveChangesAsync(ct);
+        await _notifications.NotifyAsync(NotificationTypeCodes.AssignmentChanged,
+            $"Manager đã tiếp nhận nhiệm vụ {assignment.AssignmentCode}.",
+            areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?>
+            {
+                ["targetType"] = "harvest_assignment",
+                ["targetId"] = assignment.Id.ToString()
+            },
+            ct: ct, recipientUserIds: [previous]);
+        return OperationResult(assignment, "Đã tiếp nhận nhiệm vụ.");
     }
 
     public async Task<ApiResponse<HarvestAssignmentResultDto>> SkipAssignmentLineAsync(

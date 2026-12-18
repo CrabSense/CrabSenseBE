@@ -41,7 +41,8 @@ public record RecordMortalityRequest
     /// <summary>
     /// Bề ngang mai lúc chết (mm). Bỏ trống thì lấy số đo hiện tại của cua.
     /// </summary>
-    decimal? CarapaceLengthMm = null
+    decimal? CarapaceLengthMm = null,
+    Guid? HarvestAssignmentId = null
 );
 
 public record ConfirmMortalityRequest(bool Confirmed);

@@ -264,7 +264,8 @@ public record CreateHarvestAssignmentRequest(
     Guid FarmingAreaId,
     Guid AssignedToUserId,
     IReadOnlyCollection<Guid> CrabIds,
-    string? Notes = null);
+    string? Notes = null,
+    bool SelfPerform = false);
 
 public record HarvestAssignmentResultRequest(
     Guid AssignmentLineId,
@@ -374,7 +375,8 @@ public record HarvestAssignmentDetailDto(
     string? ReviewNotes = null,
     IReadOnlyList<HarvestAssignmentAuditDto>? WorkflowAudit = null,
     string? AssignedByName = null,
-    string? AssignedToName = null);
+    string? AssignedToName = null,
+    string? AssignedToRole = null);
 
 public record HarvestAssignmentStaffDto(
     Guid Id,
@@ -400,6 +402,7 @@ public record HarvestAssignmentAuditDto(
     Guid? NewStaffId = null,
     string? ActorName = null);
 public record ReassignHarvestAssignmentRequest(Guid AssignedToUserId, string? Reason = null);
+public record TakeOverHarvestAssignmentRequest(string? Reason);
 public record SkipHarvestAssignmentLineRequest(string? Reason = null);
 // Hiển thị cua do AI đề xuất thu hoạch
 public sealed record AiHarvestCandidateDto(
