@@ -799,19 +799,23 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Empty(fixture.MoltingRecords);
     }
 
-    [Fact]
-    public async Task CompleteAssignment_CreatesVoucherAndHarvestsCrabAfterConfirmedMolt()
+    [Theory]
+    [InlineData(true, "hard-shell", "softshell")]
+    [InlineData(false, "post-molt", "post-molt")]
+    public async Task CompleteAssignment_SavesVoucherAndPreservesOrUpdatesShellStage(
+        bool isSoftshell, string previousStage, string expectedStage)
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         var crab = fixture.Crabs[0];
         var line = fixture.Lines[0];
+        crab.MoltingStage = previousStage;
 
         line.Outcome = HarvestAssignmentOutcome.Harvested;
         line.CheckedAt = DateTime.UtcNow;
         line.PendingMoltConfirmed = true;
         line.HarvestWeightGram = 350;
         line.HarvestGrade = "M";
-        line.HarvestIsSoftshell = true;
+        line.HarvestIsSoftshell = isSoftshell;
         line.HarvestCarapaceLengthMm = 72;
         line.HarvestCarapaceWidthMm = 85;
         line.PendingHarvestedAt = DateTime.UtcNow;
@@ -821,6 +825,8 @@ public sealed class HarvestAssignmentServiceTests
             new CompleteHarvestAssignmentRequest("Thu hoạch sau khi lột"));
         Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
         Assert.Equal(CrabStatus.Harvested, crab.Status);
+        Assert.Equal(CrabCondition.Harvested, crab.Condition);
+        Assert.Equal(expectedStage, crab.MoltingStage);
 
         var moltRecord = Assert.Single(fixture.MoltingRecords);
         Assert.Equal(crab.Id, moltRecord.CrabId);
@@ -829,7 +835,7 @@ public sealed class HarvestAssignmentServiceTests
         var voucher = Assert.Single(fixture.Vouchers);
         Assert.Equal(1, voucher.TotalQuantity);
         Assert.Equal(HarvestStatus.Completed, voucher.Status);
-        Assert.Single(voucher.Lines);
+        Assert.Equal(isSoftshell, Assert.Single(voucher.Lines).IsSoftshell);
         Assert.Equal(voucher.Id, result.Data!.VoucherId);
 
         var frozenItem = Assert.Single(fixture.FrozenCrabItems);

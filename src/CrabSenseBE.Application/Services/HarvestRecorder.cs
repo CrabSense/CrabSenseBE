@@ -234,6 +234,9 @@ public sealed class HarvestRecorder
 
             crab.Status = CrabStatus.Harvested;
             crab.Condition = CrabCondition.Harvested;
+            // Lưu giai đoạn vỏ mềm cùng kết quả thu hoạch đã được xác nhận.
+            if (line.IsSoftshell)
+                crab.MoltingStage = "softshell";
             crab.MoltingStartedAt = null;
             crab.WeightGram = line.WeightGram;
             if (line.CarapaceWidthMm is decimal width && width > 0)
