@@ -201,6 +201,7 @@ public class HarvestController : ControllerBase
     /// Kiểu nhóm dữ liệu: day, week hoặc month.
     /// </param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="farmingAreaId">ID khu nuôi cần thống kê, nếu có.</param>
     /// <example>
     /// GET /api/harvest-vouchers/statistics
     /// ?from=2026-07-01T00:00:00Z

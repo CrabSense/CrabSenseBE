@@ -1070,7 +1070,7 @@ private async Task EnsureAreaCanBeDeletedAsync(
         {
             BoxId = box.Id,
             OldStatus = oldStatus,
-            NewStatus = box.Status,
+            NewStatus = box.Status ?? throw AppException.Conflict("Trạng thái hộp mới chưa được xác định."),
             OldIsOccupied = oldOccupied,
             NewIsOccupied = box.IsOccupied,
             ChangedAt = DateTime.UtcNow,
