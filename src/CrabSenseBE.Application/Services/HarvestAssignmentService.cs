@@ -704,6 +704,22 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             x => x.HarvestAssignmentId == assignment.Id,
             ct)).ToList();
 
+        // Tra tên người giao, người được giao và người đã thao tác trong cùng lượt.
+        var audit = ReadAudit(assignment);
+        var personIds = lines
+            .Select(line => line.CheckedByUserId.GetValueOrDefault())
+            .Concat(audit.Select(entry => entry.ActorId))
+            .Append(assignment.AssignedByUserId)
+            .Append(assignment.AssignedToUserId)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToArray();
+        var people = personIds.Length == 0
+            ? new Dictionary<Guid, string>()
+            : (await _uow.Users.FindAsync(user => personIds.Contains(user.Id), ct))
+                .Where(user => !string.IsNullOrWhiteSpace(user.FullName))
+                .ToDictionary(user => user.Id, user => user.FullName.Trim());
+
         var lineDtos = lines.Select(line =>
         {
             harvestLinesByAssignmentLine.TryGetValue(
@@ -737,7 +753,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                 JsonStringList.Parse(line.HarvestPhotoUrlsJson),
                 line.PendingMoltConfirmed,
                 line.PendingCondition?.ToString(),
-                line.PendingMoltingStage);
+                line.PendingMoltingStage,
+                people.GetValueOrDefault(line.CheckedByUserId.GetValueOrDefault()));
         }).ToList();
 
         var voucherDtos = vouchers
@@ -765,7 +782,13 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
             lineDtos,
             voucherDtos,
             assignment.SubmittedAt, assignment.SubmissionNotes, assignment.ReviewedAt,
-            assignment.ReviewedByUserId, assignment.ReviewNotes, ReadAudit(assignment));
+            assignment.ReviewedByUserId, assignment.ReviewNotes,
+            audit.Select(entry => entry with
+            {
+                ActorName = people.GetValueOrDefault(entry.ActorId) ?? entry.ActorName
+            }).ToList(),
+            AssignedByName: people.GetValueOrDefault(assignment.AssignedByUserId),
+            AssignedToName: people.GetValueOrDefault(assignment.AssignedToUserId));
 
         return ApiResponse<HarvestAssignmentDetailDto>.Ok(response);
     }

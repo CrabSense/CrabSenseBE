@@ -16,6 +16,27 @@ namespace CrabSenseBE.UnitTests.Application;
 public sealed class HarvestAssignmentServiceTests
 {
     [Fact]
+    public async Task AssignmentDetail_ResolvesHistoricalNamesForInactiveStaff()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.Completed, lineCount: 1);
+        fixture.UseManager();
+        fixture.StaffAccount.IsActive = false;
+        fixture.Lines[0].CheckedByUserId = fixture.StaffAccount.Id;
+        fixture.Assignment.WorkflowAuditJson = System.Text.Json.JsonSerializer.Serialize(new[]
+        {
+            new { At = DateTime.UtcNow, ActorId = fixture.StaffAccount.Id, Action = "completed" }
+        });
+
+        var result = await fixture.Service.GetAssignmentByIdAsync(fixture.Assignment.Id);
+
+        var detail = Assert.IsType<HarvestAssignmentDetailDto>(result.Data);
+        Assert.Equal("Test Manager", detail.AssignedByName);
+        Assert.Equal("Test Staff", detail.AssignedToName);
+        Assert.Equal("Test Staff", Assert.Single(detail.Lines).CheckedByName);
+        Assert.Equal("Test Staff", Assert.Single(detail.WorkflowAudit!).ActorName);
+    }
+
+    [Fact]
     public async Task GetAiCandidates_ReturnsOnlyAliveCrabs()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 2);
