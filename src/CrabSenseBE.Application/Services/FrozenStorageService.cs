@@ -677,12 +677,24 @@ public class FrozenStorageService : IFrozenStorageService
         if (transaction.Type == FrozenStorageTransactionType.Inbound)
             await EnsureInboundAllowedAsync(lot, ct);
         else
+        {
             EnsureNotExpired(lot);
+            if (lot.Status != FrozenLotStatus.Reserved)
+                throw AppException.Conflict("Chỉ thực hiện xuất kho khi lô cấp đông đang được giữ cho phiếu xuất.");
+        }
 
         var approvedQuantity = transaction.ApprovedQuantity
             ?? transaction.RequestedQuantity;
         var approvedWeight = transaction.ApprovedWeightKg
             ?? transaction.RequestedWeightKg;
+        if (transaction.Type == FrozenStorageTransactionType.Outbound
+            && (request.ActualQuantity != approvedQuantity
+                || actualWeight != approvedWeight
+                || request.ActualQuantity != lot.Quantity
+                || actualWeight != lot.WeightKg))
+            throw AppException.Conflict(
+                "Phải xuất toàn bộ lô. Số lượng và trọng lượng thực tế phải khớp với phiếu đã duyệt và tồn lô hiện tại.");
+
         if (request.ActualQuantity > approvedQuantity
             || actualWeight > approvedWeight)
             throw AppException.Conflict(

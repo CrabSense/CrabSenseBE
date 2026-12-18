@@ -325,35 +325,45 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         Assert.Equal((uint)0, voucher.ConcurrencyVersion);
     }
 
-    [Fact]
-    public async Task Tracked_outbound_requires_exact_available_barcodes_and_updates_stock_once()
+    [Theory]
+    [InlineData(1, 200)]
+    [InlineData(2, 500)]
+    public async Task Outbound_rejects_partial_dispatch_even_with_reason(
+        int approvedQuantity, int approvedWeightGrams)
     {
         _lotA.Quantity = 2;
         _lotA.WeightKg = 0.5m;
+        _lotA.Status = FrozenLotStatus.Reserved;
         var a = new FrozenCrabItem { Id = Guid.NewGuid(), FrozenLotId = LotA, WeightGram = 200, StockState = "Available" };
         var b = new FrozenCrabItem { Id = Guid.NewGuid(), FrozenLotId = LotA, WeightGram = 300, StockState = "Available" };
         _items.AddRange(new[] { a, b });
-        var transaction = ApprovedTransaction(FrozenStorageTransactionType.Outbound, 1, 0.2m);
-        _transactions.Add(transaction); // persist approved fixture before API lookup
+        var transaction = ApprovedTransaction(
+            FrozenStorageTransactionType.Outbound, approvedQuantity, approvedWeightGrams / 1000m);
+        _transactions.Add(transaction);
         var route = $"/api/frozen-storage-transactions/{transaction.Id}/execute";
-        using (var missing = await _api.SendAsync(AppRoles.FarmStaff, StaffA, HttpMethod.Post, route,
-            new StringContent("{\"actualQuantity\":1,\"actualWeightKg\":0.2}", Encoding.UTF8, "application/json")))
-            Assert.Equal(400, (int)missing.StatusCode);
+        var json = JsonSerializer.Serialize(new
+        {
+            actualQuantity = 1,
+            actualWeightKg = 0.2m,
+            varianceReason = "Hàng lỗi khi kiểm đếm",
+            frozenCrabItemIds = new[] { a.Id }
+        });
+        using var response = await _api.SendAsync(AppRoles.FarmStaff, StaffA, HttpMethod.Post, route,
+            new StringContent(json, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(409, (int)response.StatusCode);
+        Assert.Equal(FrozenStorageTransactionStatus.Approved, transaction.Status);
+        Assert.Null(transaction.PerformedAt);
+        Assert.Equal(FrozenLotStatus.Reserved, _lotA.Status);
         Assert.Equal(2, _lotA.Quantity);
-        var json = System.Text.Json.JsonSerializer.Serialize(new { actualQuantity = 1, actualWeightKg = 0.2m, frozenCrabItemIds = new[] { a.Id } });
-        using (var executed = await _api.SendAsync(AppRoles.FarmStaff, StaffA, HttpMethod.Post, route,
-            new StringContent(json, Encoding.UTF8, "application/json")))
-            Assert.Equal(200, (int)executed.StatusCode);
-        Assert.Equal("Dispatched", a.StockState);
-        Assert.Equal(transaction.Id, a.OutboundTransactionId);
-        Assert.NotNull(a.DispatchedAt);
-        Assert.Equal("Available", b.StockState);
-        Assert.Equal(1, _lotA.Quantity);
-        Assert.Equal(0.3m, _lotA.WeightKg);
-        using (var replay = await _api.SendAsync(AppRoles.FarmStaff, StaffA, HttpMethod.Post, route,
-            new StringContent(json, Encoding.UTF8, "application/json")))
-            Assert.Equal(409, (int)replay.StatusCode);
-        Assert.Single(_adjustments);
+        Assert.Equal(0.5m, _lotA.WeightKg);
+        Assert.All(_items, item =>
+        {
+            Assert.Equal("Available", item.StockState);
+            Assert.Null(item.OutboundTransactionId);
+            Assert.Null(item.DispatchedAt);
+        });
+        Assert.Empty(_adjustments);
     }
 
     [Fact]
@@ -418,11 +428,19 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             actualWeightKg = 0.5m,
             frozenCrabItemIds = new[] { a.Id, b.Id }
         });
+        var executePath = $"/api/frozen-storage-transactions/{transaction.Id}/execute";
+        using var missingBarcodes = await _api.SendAsync(
+            AppRoles.FarmStaff, StaffA, HttpMethod.Post, executePath,
+            new StringContent("""{"actualQuantity":2,"actualWeightKg":0.5}""", Encoding.UTF8, "application/json"));
+        Assert.Equal(400, (int)missingBarcodes.StatusCode);
+        Assert.Equal(2, _lotA.Quantity);
+        Assert.Empty(_adjustments);
+
         using var executed = await _api.SendAsync(
             AppRoles.FarmStaff,
             StaffA,
             HttpMethod.Post,
-            $"/api/frozen-storage-transactions/{transaction.Id}/execute",
+            executePath,
             new StringContent(executeJson, Encoding.UTF8, "application/json"));
 
         Assert.Equal(200, (int)executed.StatusCode);
@@ -436,6 +454,10 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             Assert.Equal(transaction.Id, item.OutboundTransactionId);
             Assert.NotNull(item.DispatchedAt);
         });
+        using var replay = await _api.SendAsync(
+            AppRoles.FarmStaff, StaffA, HttpMethod.Post, executePath,
+            new StringContent(executeJson, Encoding.UTF8, "application/json"));
+        Assert.Equal(409, (int)replay.StatusCode);
         Assert.Single(_adjustments);
     }
 
