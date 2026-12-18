@@ -931,6 +931,74 @@ public sealed class HarvestAssignmentServiceTests
     }
 
     [Theory]
+    [InlineData(0, 100, "dài")]
+    [InlineData(100, 0, "rộng")]
+    [InlineData(100001, 100, "dài")]
+    [InlineData(100, 100001, "rộng")]
+    [InlineData(1, 100000, null)]
+    [InlineData(100000, 1, null)]
+    [InlineData(100, 100, null)]
+    public async Task HarvestAssignment_ValidatesCarapaceMeasurementBoundaries(
+        int lengthHundredths, int widthHundredths, string? invalidDimension)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var line = fixture.Lines[0];
+        var lengthMm = lengthHundredths / 100m;
+        var widthMm = widthHundredths / 100m;
+        var request = new SubmitHarvestAssignmentResultsRequest(
+        [
+            new HarvestAssignmentResultRequest(
+                AssignmentLineId: line.Id,
+                Outcome: HarvestAssignmentOutcome.Harvested,
+                WeightGram: 200,
+                CarapaceLengthMm: lengthMm,
+                CarapaceWidthMm: widthMm,
+                HarvestedAt: DateTimeOffset.UtcNow)
+        ]);
+
+        if (invalidDimension is not null)
+        {
+            var exception = await Assert.ThrowsAsync<AppException>(() =>
+                fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id, request));
+            Assert.Equal(400, exception.StatusCode);
+            Assert.Contains($"Chiều {invalidDimension} mai", exception.Message);
+            Assert.Null(line.HarvestCarapaceLengthMm);
+            Assert.Null(line.HarvestCarapaceWidthMm);
+            return;
+        }
+
+        await fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id, request);
+        await fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, new CompleteHarvestAssignmentRequest());
+
+        var harvestLine = Assert.Single(Assert.Single(fixture.Vouchers).Lines);
+        Assert.Equal(lengthMm, harvestLine.CarapaceLengthMm);
+        Assert.Equal(widthMm, harvestLine.CarapaceWidthMm);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompleteAssignment_RejectsStoredCarapaceMeasurementsAboveMaximum(bool invalidLength)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var line = fixture.Lines[0];
+        line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestWeightGram = 200;
+        line.HarvestGrade = "M";
+        line.HarvestCarapaceLengthMm = invalidLength ? 1000.01m : 80m;
+        line.HarvestCarapaceWidthMm = invalidLength ? 80m : 1000.01m;
+        line.PendingHarvestedAt = DateTime.UtcNow;
+
+        var exception = await Assert.ThrowsAsync<AppException>(() =>
+            fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, new CompleteHarvestAssignmentRequest()));
+
+        Assert.Equal(409, exception.StatusCode);
+        Assert.Contains("không quá 1.000 mm", exception.Message);
+        Assert.Equal(HarvestAssignmentStatus.InProgress, fixture.Assignment.Status);
+        Assert.Empty(fixture.Vouchers);
+    }
+
+    [Theory]
     [InlineData(true, "hard-shell", "softshell")]
     [InlineData(false, "post-molt", "post-molt")]
     public async Task CompleteAssignment_SavesVoucherAndPreservesOrUpdatesShellStage(

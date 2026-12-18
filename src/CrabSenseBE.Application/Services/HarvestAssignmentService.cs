@@ -273,11 +273,11 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
 
             if (result.Outcome == HarvestAssignmentOutcome.Harvested)
             {
-                if (!result.CarapaceLengthMm.HasValue || result.CarapaceLengthMm.Value <= 0)
-                    throw AppException.BadRequest("Chiều dài mai sau lột phải lớn hơn 0.");
+                if (!HarvestRecorder.IsValidCarapaceMeasurement(result.CarapaceLengthMm))
+                    throw AppException.BadRequest("Chiều dài mai phải lớn hơn 0 và không quá 1.000 mm.");
 
-                if (!result.CarapaceWidthMm.HasValue || result.CarapaceWidthMm.Value <= 0)
-                    throw AppException.BadRequest("Chiều rộng mai sau lột phải lớn hơn 0.");
+                if (!HarvestRecorder.IsValidCarapaceMeasurement(result.CarapaceWidthMm))
+                    throw AppException.BadRequest("Chiều rộng mai phải lớn hơn 0 và không quá 1.000 mm.");
 
                 if (!result.HarvestedAt.HasValue)
                     throw AppException.BadRequest("Cần nhập ngày giờ thu hoạch.");
@@ -1422,14 +1422,17 @@ createdCrabItems
             }
 
             if (harvestedLines.Any(line =>
-                    !line.HarvestCarapaceLengthMm.HasValue
-                    || line.HarvestCarapaceLengthMm.Value <= 0
-                    || !line.HarvestCarapaceWidthMm.HasValue
-                    || line.HarvestCarapaceWidthMm.Value <= 0
-                    || !line.PendingHarvestedAt.HasValue))
+                    !HarvestRecorder.IsValidCarapaceMeasurement(line.HarvestCarapaceLengthMm)
+                    || !HarvestRecorder.IsValidCarapaceMeasurement(line.HarvestCarapaceWidthMm)))
             {
                 throw AppException.Conflict(
-                    "Thiếu chiều dài, chiều rộng hoặc thời điểm thu hoạch của cua.");
+                    "Chiều dài và chiều rộng mai phải lớn hơn 0 và không quá 1.000 mm. Hãy cập nhật số đo trước khi hoàn tất.");
+            }
+
+            if (harvestedLines.Any(line => !line.PendingHarvestedAt.HasValue))
+            {
+                throw AppException.Conflict(
+                    "Thiếu thời điểm thu hoạch của cua.");
             }
 
             var requests = harvestedLines.Select(line =>

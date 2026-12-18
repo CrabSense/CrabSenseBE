@@ -31,6 +31,10 @@ public sealed class HarvestRecorder
     }
 
 
+    // Giới hạn số đo mai áp dụng cho cả nhiệm vụ và phiếu thu hoạch trực tiếp.
+    internal static bool IsValidCarapaceMeasurement(decimal? value) =>
+        value is > 0m and <= 1000m;
+
     public void ValidateHarvestLines(
         IReadOnlyCollection<HarvestLineRequest> lines,
         bool requirePositiveWeight = true)
