@@ -3,11 +3,9 @@ using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Enums;
-using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Api.Controllers;
 
@@ -15,7 +13,7 @@ namespace CrabSenseBE.Api.Controllers;
 [ApiController]
 [Authorize(Roles = AppRoles.SystemAdministrator)]
 [Route("api/training-images")]
-public sealed class TrainingImagesController(TrainingImageService service, AppDbContext db, ICrabMoltingDetectionClient detector) : ControllerBase
+public sealed class TrainingImagesController(TrainingImageService service, ICrabMoltingDetectionClient detector) : ControllerBase
 {
     public sealed class TrainingImageForm
     {
