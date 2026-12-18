@@ -164,6 +164,13 @@ public sealed partial class CrabLotStockingService
                 "reassignment operation when permitted.");
         }
 
+        // A multi-area plan requires separate area-scoped assignments.
+        // Do not let the legacy single-assignment flow consume the entire lot.
+        var plannedLinks = (await _uow.CrabLotAreas.FindAsync(
+            link => link.CrabLotId == crabLotId && link.PlannedQuantity.HasValue, ct)).ToList();
+        if (plannedLinks.Count > 1)
+            throw AppException.Conflict("Lô có kế hoạch nhiều khu. Luồng phân công theo từng khu chưa được hỗ trợ.");
+
         // 4. Validate the selected Staff member and
         // the requested execution area.
         var staffContext =

@@ -39,8 +39,11 @@ public record CrabLotDto(
     string? WorkflowStatus = null,
     int? RegistrationTargetQuantity = null,
     int? RegisteredQuantity = null,
-    int? RemainingQuantity = null);
+    int? RemainingQuantity = null,
+    IReadOnlyList<CrabLotAreaPlanDto>? AreaPlan = null);
 
+
+public record CrabLotAreaPlanDto(Guid FarmingAreaId, int Quantity);
 
 public record NextCrabLotCodeDto(string Code);
 
@@ -65,7 +68,8 @@ public record CreateCrabLotRequest(
     string? Notes = null,
     DateTime? StockedAt = null,
     Guid? FarmingAreaId = null,
-    IReadOnlyList<Guid>? FarmingAreaIds = null);
+    IReadOnlyList<Guid>? FarmingAreaIds = null,
+    IReadOnlyList<CrabLotAreaPlanDto>? AreaPlan = null);
 
 public record UpdateCrabLotRequest(
     string? Name = null,

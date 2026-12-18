@@ -461,6 +461,32 @@ public async Task CreateLot_DuplicateCode_ThrowsConflict()
     }
 
     [Fact]
+    public async Task UpdateLot_ImportDateCannotBeChanged()
+    {
+        var lot = new CrabLot
+        {
+            Id = Guid.NewGuid(), LotCode = "LOT-DATE", Name = "Lô",
+            Quantity = 10, Status = CrabLotStatuses.Pending,
+            ImportDate = new DateTime(2026, 12, 1, 8, 30, 0, DateTimeKind.Utc)
+        };
+        var lots = new Mock<IRepository<CrabLot>>();
+        lots.Setup(repo => repo.GetByIdAsync(lot.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(lot);
+        _uow.Setup(unit => unit.CrabLots).Returns(lots.Object);
+        _uow.Setup(unit => unit.CrabLotAreas).Returns(RepoWithAll<CrabLotArea>().Object);
+        _uow.Setup(unit => unit.CrabLotInspectionAssignments)
+            .Returns(RepoWithAll<CrabLotInspectionAssignment>().Object);
+        _uow.Setup(unit => unit.Crabs).Returns(RepoWithAll<Crab>().Object);
+
+        var act = () => Create().UpdateLotAsync(lot.Id,
+            new UpdateCrabLotRequest(ImportDate: lot.ImportDate.AddHours(1)));
+        var error = await act.Should().ThrowAsync<AppException>();
+        error.Which.StatusCode.Should().Be(409);
+        lot.ImportDate.Should().Be(new DateTime(2026, 12, 1, 8, 30, 0, DateTimeKind.Utc));
+        _uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
 public async Task UpdateLot_WorkflowFieldsCannotBeChangedDirectly()
 {
     var lot = new CrabLot

@@ -293,6 +293,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         var areaIds = await RequireCreateAreasAsync(
             req,
             ct);
+        CrabLotAreaPlanValidator.Validate(req.AreaPlan, areaIds, req.Quantity);
 
         if (areaIds.Count > 0
             && _uow.CrabLotAreas is null)
@@ -366,7 +367,8 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         await AddAreaLinksAsync(
             lot.Id,
             areaIds,
-            ct);
+            ct,
+            req.AreaPlan);
 
         await ConfigAudit.WriteAsync(
             _uow,
@@ -397,6 +399,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
     placed,
     links) with
 {
+    AreaPlan = req.AreaPlan,
     RegistrationTargetQuantity =
         Math.Max(
             0,
@@ -462,6 +465,14 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             await _uow.Crabs.CountAsync(c => c.CrabLotId == lot.Id, ct) > 0)
             throw AppException.Conflict("Chỉ sửa lô đang chờ, chưa phân công kiểm tra và chưa thả cua.");
 
+        var existingPlan = await _uow.CrabLotAreas.FindAsync(
+            link => link.CrabLotId == lot.Id && link.PlannedQuantity.HasValue, ct);
+        if (existingPlan.Any() &&
+            ((req.Quantity.HasValue && req.Quantity != lot.Quantity) ||
+             (req.FarmingAreaIds is not null &&
+              !req.FarmingAreaIds.ToHashSet().SetEquals(existingPlan.Select(link => link.FarmingAreaId)))))
+            throw AppException.Conflict("Lô đã có kế hoạch phân bổ. Không thể thay đổi số lượng hoặc khu qua thao tác sửa thông tin lô.");
+
         IReadOnlyList<Guid>? replacementAreas = null;
 
         if (req.FarmingAreaIds is not null)
@@ -483,7 +494,9 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
                 throw AppException.BadRequest("Tên lô không được vượt quá 128 ký tự.");
             lot.Name = name;
         }
-        if (req.ImportDate is { } d && d != default) lot.ImportDate = NormalizeImportDate(d);
+        if (req.ImportDate is { } d && d != default &&
+            NormalizeImportDate(d) != NormalizeImportDate(lot.ImportDate))
+            throw AppException.Conflict("Ngày giờ nhập đã được cố định khi tạo lô.");
         if (req.Quantity is int q)
         {
             if (q <= 0) throw AppException.BadRequest("Số lượng cua phải lớn hơn 0.");
@@ -929,6 +942,17 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
 
     ct.ThrowIfCancellationRequested();
 
+    var visibleIds = response.FarmingAreaIds?.ToHashSet() ?? new HashSet<Guid>();
+    if (_uow.CrabLotAreas is not null)
+    {
+        var planLinks = await _uow.CrabLotAreas.FindAsync(
+            link => link.CrabLotId == lot.Id && link.PlannedQuantity.HasValue, ct);
+        var plan = planLinks.Where(link => visibleIds.Contains(link.FarmingAreaId))
+            .Select(link => new CrabLotAreaPlanDto(link.FarmingAreaId, link.PlannedQuantity!.Value))
+            .ToList();
+        if (plan.Count > 0) response = response with { AreaPlan = plan };
+    }
+
     // Preserve existing partial-scope information boundaries.
     if (response.IsPartialScope)
     {
@@ -1297,7 +1321,8 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
         return requested;
     }
 
-    private async Task AddAreaLinksAsync(Guid lotId, IEnumerable<Guid> areaIds, CancellationToken ct)
+    private async Task AddAreaLinksAsync(Guid lotId, IEnumerable<Guid> areaIds, CancellationToken ct,
+        IReadOnlyList<CrabLotAreaPlanDto>? plan = null)
     {
         if (_uow.CrabLotAreas is null) return;
         foreach (var areaId in areaIds.Distinct())
@@ -1305,7 +1330,8 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
             await _uow.CrabLotAreas.AddAsync(new CrabLotArea
             {
                 CrabLotId = lotId,
-                FarmingAreaId = areaId
+                FarmingAreaId = areaId,
+                PlannedQuantity = plan?.FirstOrDefault(item => item.FarmingAreaId == areaId)?.Quantity
             }, ct);
         }
     }

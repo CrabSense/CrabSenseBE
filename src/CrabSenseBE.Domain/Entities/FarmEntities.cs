@@ -282,6 +282,8 @@ public class CrabLotArea : BaseEntity
     public Guid CrabLotId { get; set; }
     public CrabLot? CrabLot { get; set; }
     public Guid FarmingAreaId { get; set; }
+    /// <summary>Declared allocation plan; null for historical links without a plan.</summary>
+    public int? PlannedQuantity { get; set; }
     public FarmingArea? FarmingArea { get; set; }
 }
 
