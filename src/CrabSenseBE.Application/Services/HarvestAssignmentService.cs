@@ -888,6 +888,8 @@ public sealed class HarvestAssignmentService : IHarvestAssignmentService
                     "Dữ liệu Frozen Lot không hợp lệ: khu phải có đúng một lot đang mở.");
 
             openLot = openLots[0];
+            await FrozenStorageService.EnsureCapacityForHarvestAsync(
+                _uow, openLot, harvestedLines.Sum(line => line.HarvestWeightGram!.Value), ct);
 
             // Chỉ cho dùng các grade đã thống nhất với Harvest Line.
             var allowedCrabGrades = new HashSet<string>(

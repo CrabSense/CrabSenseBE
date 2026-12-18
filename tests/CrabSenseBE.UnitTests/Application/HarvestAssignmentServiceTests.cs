@@ -999,6 +999,49 @@ public sealed class HarvestAssignmentServiceTests
     }
 
     [Theory]
+    [InlineData(999, false)]
+    [InlineData(1000, true)]
+    public async Task CompleteAssignment_AccountsForPendingCrabsInLotCapacity(int capacityGram, bool fits)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var lot = fixture.FrozenLots[0];
+        lot.WeightKg = 0.3m;
+        lot.CapacityKg = capacityGram / 1000m;
+        fixture.FrozenCrabItems.Add(new FrozenCrabItem
+        {
+            FrozenLotId = lot.Id,
+            HarvestVoucherCode = "HAR-TEST-PENDING",
+            StockState = "PendingInbound",
+            WeightGram = 500m
+        });
+        var line = fixture.Lines[0];
+        line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestWeightGram = 200m;
+        line.HarvestGrade = "XL";
+        line.HarvestCarapaceLengthMm = 72;
+        line.HarvestCarapaceWidthMm = 85;
+        line.PendingHarvestedAt = DateTime.UtcNow;
+
+        var request = new CompleteHarvestAssignmentRequest();
+        if (fits)
+        {
+            await fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, request);
+            Assert.Single(fixture.Vouchers);
+            Assert.Equal(2, fixture.FrozenCrabItems.Count);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<AppException>(() =>
+                fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, request));
+            Assert.Equal(409, error.StatusCode);
+            Assert.Empty(fixture.Vouchers);
+            Assert.Single(fixture.FrozenCrabItems);
+        }
+
+        Assert.Equal(0.3m, lot.WeightKg);
+    }
+
+    [Theory]
     [InlineData(true, "hard-shell", "softshell")]
     [InlineData(false, "post-molt", "post-molt")]
     public async Task CompleteAssignment_SavesVoucherAndPreservesOrUpdatesShellStage(

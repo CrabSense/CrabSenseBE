@@ -18,6 +18,8 @@ public class FrozenLot : BaseEntity
 
     public decimal WeightKg { get; set; }
 
+    public decimal? CapacityKg { get; set; }
+
     /// <summary>Phân loại kích cỡ: S, M, L.</summary>
     public string? Grade { get; set; }
 

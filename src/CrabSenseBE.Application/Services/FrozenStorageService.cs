@@ -78,6 +78,7 @@ public class FrozenStorageService : IFrozenStorageService
         CancellationToken ct = default)
     {
 
+        ValidateCapacity(request.CapacityKg, 0m);
         var frozenAt = DateTime.UtcNow;
         var expiryAt = frozenAt.AddYears(1);
         var generatedLotCode =
@@ -112,7 +113,8 @@ public class FrozenStorageService : IFrozenStorageService
             Grade = null,
             Status = FrozenLotStatus.Available,
             StorageLocation = NormalizeOptionalText(request.StorageLocation),
-            IsOpenForInbound = request.IsOpenForInbound
+            IsOpenForInbound = request.IsOpenForInbound,
+            CapacityKg = request.CapacityKg
         };
         await _uow.FrozenLots.AddAsync(lot, ct);
         await _uow.SaveChangesAsync(ct);
@@ -152,6 +154,12 @@ public class FrozenStorageService : IFrozenStorageService
             || (requestedStatus != lot.Status && requestedStatus != effectiveStatus))
             throw AppException.BadRequest(
                 "Không sửa số tồn hoặc trạng thái qua API thông tin lô. Hãy dùng phiếu nhập/xuất kho.");
+
+        ValidateCapacity(request.CapacityKg, lot.WeightKg);
+        if (request.CapacityKg is decimal capacity && capacity != lot.CapacityKg
+            && lot.WeightKg + await PendingInboundWeightKgAsync(_uow, lot.Id, ct) > capacity)
+            throw AppException.BadRequest(
+                "Sức chứa không được nhỏ hơn tổng trọng lượng đang tồn và chờ nhập của lô.");
 
         if (effectiveStatus == FrozenLotStatus.Expired && request.ExpiryDate.Date > lot.ExpiryDate.Date)
             throw AppException.Conflict("Không thể gia hạn một lô đã quá hạn.");
@@ -207,7 +215,11 @@ public class FrozenStorageService : IFrozenStorageService
 
         lot.FrozenDate = DateTime.SpecifyKind(request.FrozenDate.Date, DateTimeKind.Utc);
         lot.ExpiryDate = DateTime.SpecifyKind(request.ExpiryDate.Date, DateTimeKind.Utc);
-        lot.Grade = NormalizeGrade(request.Grade);
+        if (request.CapacityKg.HasValue)
+            lot.CapacityKg = request.CapacityKg;
+        // Client cũ vẫn có thể cập nhật phân loại qua API hiện có.
+        if (!request.CapacityKg.HasValue || request.Grade is not null)
+            lot.Grade = NormalizeGrade(request.Grade);
         lot.StorageLocation = NormalizeOptionalText(request.StorageLocation);
 
         // Phiếu kho đọc trước khi sửa hạn dùng phải tải lại lô.
@@ -719,6 +731,8 @@ public class FrozenStorageService : IFrozenStorageService
             : -actualWeight;
         var quantityAfter = lot.Quantity + quantityDelta;
         var weightAfter = lot.WeightKg + weightDelta;
+        if (transaction.Type == FrozenStorageTransactionType.Inbound)
+            EnsureCapacity(lot, weightAfter);
         if (quantityAfter < 0 || weightAfter < 0)
             throw AppException.Conflict("Số tồn không đủ để thực hiện phiếu xuất kho.");
         if ((quantityAfter == 0) != (weightAfter == 0))
@@ -1570,6 +1584,8 @@ ConfirmHarvestVoucherInboundAsync(
             3,
             MidpointRounding.AwayFromZero);
 
+        EnsureCapacity(lot, lot.WeightKg + weightKg);
+
         if (weightKg <= 0)
             throw AppException.Conflict("Tổng trọng lượng cua không hợp lệ.");
 
@@ -1711,6 +1727,44 @@ ConfirmHarvestVoucherInboundAsync(
     }
     //helper//
 
+    private static void ValidateCapacity(decimal? capacityKg, decimal currentWeightKg)
+    {
+        if (capacityKg is not decimal capacity) return;
+        if (capacity <= 0m || capacity > 999999999.999m || decimal.Round(capacity, 3) != capacity)
+            throw AppException.BadRequest(
+                "Sức chứa phải lớn hơn 0, tối đa 999999999,999 kg và có tối đa 3 chữ số thập phân.");
+        if (capacity < currentWeightKg)
+            throw AppException.BadRequest("Sức chứa không được nhỏ hơn trọng lượng đang tồn trong lô.");
+    }
+
+    internal static async Task EnsureCapacityForHarvestAsync(
+        IUnitOfWork uow, FrozenLot lot, decimal newWeightGram, CancellationToken ct)
+    {
+        if (!lot.CapacityKg.HasValue) return;
+
+        // Giữ đủ chỗ cho các phiếu thu hoạch đã gắn barcode nhưng còn chờ nhập.
+        var pendingWeight = await PendingInboundWeightKgAsync(uow, lot.Id, ct);
+        var addedWeight = decimal.Round(newWeightGram / 1000m, 3, MidpointRounding.AwayFromZero);
+        EnsureCapacity(lot, lot.WeightKg + pendingWeight + addedWeight);
+    }
+
+    private static async Task<decimal> PendingInboundWeightKgAsync(
+        IUnitOfWork uow, Guid lotId, CancellationToken ct)
+    {
+        var pending = await uow.FrozenCrabItems.FindAsync(
+            item => item.FrozenLotId == lotId && item.StockState == "PendingInbound", ct);
+        return pending.GroupBy(item => item.HarvestVoucherCode)
+            .Sum(group => decimal.Round(group.Sum(item => item.WeightGram) / 1000m, 3,
+                MidpointRounding.AwayFromZero));
+    }
+
+    private static void EnsureCapacity(FrozenLot lot, decimal resultingWeightKg)
+    {
+        if (lot.CapacityKg is decimal capacity && resultingWeightKg > capacity)
+            throw AppException.Conflict(
+                $"Nhập kho sẽ vượt sức chứa của lô ({capacity:0.###} kg). Hãy kiểm tra lại sức chứa trước khi tiếp tục.");
+    }
+
     private static void ValidateUpdateRequest(UpdateFrozenLotRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.Status))
@@ -1813,7 +1867,8 @@ ConfirmHarvestVoucherInboundAsync(
             lot.CreatedAt,
             lot.UpdatedAt,
             lot.FarmingAreaId,
-            lot.IsOpenForInbound && effectiveStatus != FrozenLotStatus.Expired);
+            lot.IsOpenForInbound && effectiveStatus != FrozenLotStatus.Expired,
+            lot.CapacityKg);
     }
 
     private async Task<List<FrozenLot>> ScopedLotsAsync(CancellationToken ct)
@@ -2139,6 +2194,7 @@ ConfirmHarvestVoucherInboundAsync(
         var weightBefore = lot.WeightKg;
         var quantityAfter = quantityBefore + quantity;
         var weightAfter = decimal.Round(weightBefore + weightKg, 3);
+        EnsureCapacity(lot, weightAfter);
         var now = DateTime.UtcNow;
 
         var adjustment = new FrozenInventoryAdjustment

@@ -329,6 +329,8 @@ public class HarvestService : IHarvestService
             throw AppException.Conflict("Khu phải có đúng một Frozen Lot đang mở.");
 
         var openLot = openLots[0];
+        await FrozenStorageService.EnsureCapacityForHarvestAsync(
+            _uow, openLot, voucher.Lines.Sum(line => line.WeightGram), ct);
 
         voucher.TotalQuantity = voucher.Lines.Count;
         voucher.TotalWeightKg = CalculateTotalWeightKg(voucher.Lines);

@@ -15,7 +15,8 @@ public record FrozenLotDto(
     DateTime CreatedAt,
     DateTime? UpdatedAt,
     Guid? FarmingAreaId = null,
-    bool IsOpenForInbound = false // Cho biết lot còn nhận cua từ các phiếu thu hoạch mới hay không
+    bool IsOpenForInbound = false,
+    decimal? CapacityKg = null
 
 );
 
@@ -23,7 +24,8 @@ public record FrozenLotDto(
 public record CreateFrozenLotRequest(
     Guid FarmingAreaId,
     string? StorageLocation,
-    bool IsOpenForInbound = true // mặc định là lot mới tạo sẽ nhận cua từ các phiếu thu hoạch mới
+    bool IsOpenForInbound = true,
+    decimal? CapacityKg = null
 );
 
 /// <summary>Yêu cầu cập nhật lô cua cấp đông.</summary>
@@ -35,7 +37,8 @@ public record UpdateFrozenLotRequest(
     int Quantity,
     string Status,
     string? StorageLocation,
-    bool? IsOpenForInbound = null // Cho biết lot còn nhận cua từ các phiếu thu hoạch mới hay không
+    bool? IsOpenForInbound = null,
+    decimal? CapacityKg = null
 );
 
 /// <summary>Tổng hợp tồn kho cấp đông.</summary>
