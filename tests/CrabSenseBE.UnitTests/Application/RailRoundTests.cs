@@ -48,11 +48,13 @@ public class RailRoundTests
         await Desk(rig, rig.AdminId).RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
         (await rig.Db.CameraRails.SingleAsync()).ScheduleRound.Should().Be("gap:2026-11-28:480");
         (await rig.Db.RailCaptureRuns.CountAsync(x => x.Phase == "gap")).Should().Be(1);
-        (await rig.Db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(1);
+        (await rig.Db.RailCaptureRequests.CountAsync(x => x.Status == "makeup-waiting")).Should().Be(1);
+        (await rig.Db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
 
         await Desk(rig, rig.AdminId).RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 20));
         (await rig.Db.RailCaptureRuns.CountAsync()).Should().Be(1);
-        (await rig.Db.Alerts.CountAsync()).Should().Be(1);
+        (await rig.Db.RailCaptureRequests.CountAsync(x => x.Status == "makeup-waiting")).Should().Be(1);
+        (await rig.Db.Alerts.CountAsync()).Should().Be(0);
     }
 
     [Fact]
@@ -71,7 +73,8 @@ public class RailRoundTests
         (await rig.Db.CameraRails.SingleAsync()).ScheduleRound.Should().Be("2026-11-28:495");
         var gap = await rig.Db.RailCaptureRuns.SingleAsync(x => x.Phase == "gap");
         gap.BoxId.Should().Be(rig.Boxes[1]);
-        (await rig.Db.Alerts.CountAsync(a => a.Message.Contains("hết cửa sổ"))).Should().Be(1);
+        (await rig.Db.RailCaptureRequests.CountAsync(x => x.BoxId == rig.Boxes[1] && x.Status == "makeup-waiting")).Should().Be(1);
+        (await rig.Db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
         (await rig.Db.CameraRails.SingleAsync()).CurrentBoxId.Should().Be(rig.Boxes[0]);
     }
 
@@ -321,15 +324,19 @@ public class RailRoundTests
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 0));
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
 
-        var alert = await rig.Db.Alerts.SingleAsync();
-        alert.OccurrenceCount.Should().Be(2);
+        (await rig.Db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
+        (await rig.Db.RailCaptureRuns.CountAsync(x => x.Phase == "gap")).Should().Be(2);
+        var waiting = await rig.Db.RailCaptureRequests.CountAsync(x => x.Status == "makeup-waiting");
+        waiting.Should().BeGreaterThan(0);
         (await rig.Db.CameraRails.SingleAsync()).ScheduleRound.Should().Be("gap:2026-11-28:480");
 
-        alert.Status = AlertStatus.Resolved;
-        await rig.Db.SaveChangesAsync();
+        await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 20));
+        (await rig.Db.RailCaptureRequests.CountAsync(x => x.Status == "makeup-waiting")).Should().Be(waiting);
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 29, 8, 0));
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 29, 8, 16));
-        (await rig.Db.Alerts.CountAsync()).Should().Be(2);
+        (await rig.Db.RailCaptureRuns.CountAsync(x => x.Phase == "gap")).Should().Be(3);
+        (await rig.Db.RailCaptureRequests.CountAsync(x => x.Status == "makeup-waiting")).Should().BeGreaterThan(0);
+        (await rig.Db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
     }
 
     [Fact]
@@ -363,9 +370,10 @@ public class RailRoundTests
 
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
         var alert = await rig.Db.Alerts.SingleAsync();
-        alert.OccurrenceCount.Should().Be(2);
+        alert.IncidentType.Should().Be("capture_gap");
+        alert.OccurrenceCount.Should().Be(1);
         alert.Message.Contains("sau khi dừng").Should().BeTrue();
-        alert.Message.Contains("hết cửa sổ").Should().BeTrue();
+        alert.Message.Contains("hết cửa sổ").Should().BeFalse();
         (await rig.Db.RailCaptureRuns.CountAsync(x => x.Phase == "gap")).Should().Be(2);
     }
 
@@ -469,9 +477,10 @@ public class RailRoundTests
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
         await desk.LostServerAsync(rig.RailId);
 
-        (await rig.Db.Alerts.CountAsync()).Should().Be(2);
-        var gap = await rig.Db.Alerts.SingleAsync(a => a.IncidentType == "capture_gap");
-        gap.Message.Contains("hết cửa sổ").Should().BeTrue();
+        (await rig.Db.Alerts.CountAsync()).Should().Be(1);
+        (await rig.Db.Alerts.SingleAsync()).IncidentType.Should().Be("rail_lost");
+        (await rig.Db.RailCaptureRuns.CountAsync(x => x.Phase == "gap")).Should().Be(1);
+        (await rig.Db.RailCaptureRequests.CountAsync(x => x.Status == "makeup-waiting")).Should().Be(1);
     }
 
     [Fact]
@@ -486,10 +495,11 @@ public class RailRoundTests
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 8, 16));
 
         // Hộp đang chụp dở là "không rõ", chỉ hộp chưa tới lượt mới ghi hụt.
-        var alert = await rig.Db.Alerts.SingleAsync();
-        alert.IncidentType.Should().Be("capture_gap");
+        // Cảnh báo chỉ gửi sau khi lượt chụp bù cũng thất bại.
+        (await rig.Db.Alerts.CountAsync(a => a.IncidentType == "capture_gap")).Should().Be(0);
         (await rig.Db.RailCaptureRuns.SingleAsync(x => x.Phase == "unknown")).BoxId.Should().Be(rig.Boxes[0]);
         (await rig.Db.RailCaptureRuns.SingleAsync(x => x.Phase == "gap")).BoxId.Should().Be(rig.Boxes[1]);
+        (await rig.Db.RailCaptureRequests.CountAsync(x => x.Status == "makeup-waiting")).Should().BeGreaterThan(0);
     }
 
     // 2026-11-29 20:15 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
