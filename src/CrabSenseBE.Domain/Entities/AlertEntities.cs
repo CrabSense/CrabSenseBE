@@ -22,6 +22,7 @@ public class AlertThreshold : BaseEntity
 /// <summary>Cảnh báo phát sinh — MOD-SYS</summary>
 public class Alert : BaseEntity
 {
+    public Guid? ReviewCrabId { get; set; }
     public Guid? SensorId { get; set; }
     public Guid? AlertThresholdId { get; set; }
     /// <summary>Khu được chụp tại thời điểm phát sinh. Null = legacy chưa đủ bằng chứng.</summary>

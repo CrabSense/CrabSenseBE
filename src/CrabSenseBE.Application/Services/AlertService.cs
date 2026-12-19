@@ -198,6 +198,7 @@ public partial class AlertService : IAlertService
         CancellationToken ct = default)
     {
         ValidateIncidentIdentity(incidentType, sourceType, sourceId);
+        Guid? reviewCrab = tokens != null && tokens.TryGetValue("crabId", out var rawCrab) && Guid.TryParse(rawCrab, out var parsedCrab) ? parsedCrab : null;
         var existing = (await _uow.Alerts.FindAsync(
             a => a.IncidentType == incidentType
                 && a.SourceType == sourceType
@@ -206,9 +207,18 @@ public partial class AlertService : IAlertService
                 && (a.Status == AlertStatus.Active
                     || a.Status == AlertStatus.Acknowledged
                     || a.Status == AlertStatus.InProgress), ct)).FirstOrDefault();
+        var isMolting = incidentType == "crab_molting" && typeCode == NotificationTypeCodes.CrabMolting;
+        // Only one open incident per box. Retire obsolete evidence before inserting the new alert.
+        if (existing != null && isMolting && reviewCrab.HasValue && existing.ReviewCrabId != reviewCrab)
+        {
+            existing.Status = AlertStatus.Resolved;
+            existing.ResolvedAt = DateTime.UtcNow;
+            existing.ResolutionReason = "Superseded by a different confirmed box occupant.";
+            await _uow.SaveChangesAsync(ct);
+            existing = null;
+        }
         if (existing is not null)
         {
-            var isMolting = incidentType == "crab_molting" && typeCode == NotificationTypeCodes.CrabMolting;
             if (isMolting && existing.CreatedAt <= DateTime.UtcNow - AiMoltingCycle.Window)
                 return;
             existing.OccurrenceCount = Math.Max(1, existing.OccurrenceCount) + 1;
@@ -232,6 +242,7 @@ public partial class AlertService : IAlertService
 
         var alert = new Alert
         {
+            ReviewCrabId = isMolting ? reviewCrab : null,
             FarmingAreaId = areaId,
             SensorId = sourceType == "Sensor" && Guid.TryParse(sourceId,out var sensorId) ? sensorId : null,
             IncidentType = incidentType,
@@ -717,7 +728,7 @@ public partial class AlertService : IAlertService
         var user = await _areas.CurrentUserAsync(ct);
         return user?.Role == UserRole.FarmStaff
             ? items.Where(alert => alert.IncidentType != "crab_molting"
-                && !NotificationTypeCodes.EquipmentDisconnectTypes.Contains(alert.IncidentType)).ToList()
+                && !NotificationTypeCodes.FarmAdminOnlyDeviceAlertTypes.Contains(alert.IncidentType)).ToList()
             : items;
     }
 

@@ -32,6 +32,7 @@ public class MediaAsset : BaseEntity
 
     public bool IsShared { get; set; }
 
+    public DateTime? CapturedAtUtc { get; set; }
     public Guid? BoxId { get; set; }
     public Guid? CrabId { get; set; }
     public Guid? DeviceId { get; set; }

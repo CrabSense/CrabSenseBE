@@ -197,8 +197,8 @@ public sealed class RailRig
     public void Suspend()
     {
         MarkAsk(Current?.BoxId, "cancelled");
-        foreach (var ask in Waiting.Where(w => w.Status == "waiting"))
-            ask.Status = "cancelled";
+        foreach (var ask in Waiting.Where(w => w.Status is "waiting" or "makeup-waiting"))
+            ask.Status = ask.Status == "makeup-waiting" ? "makeup-cancelled" : "cancelled";
         Current = null;
         RoundKey = "";
         RoundMinutes = DefaultWindowMinutes;
@@ -410,8 +410,8 @@ public sealed class RailRig
             return new RailDecision(false, "BR-87");
         if (Current?.BoxId == boxId)
             return new RailDecision(false, "BR-78");
-        foreach (var ask in Waiting.Where(w => w.BoxId == boxId && w.Status == "waiting"))
-            ask.Status = "cancelled";
+        foreach (var ask in Waiting.Where(w => w.BoxId == boxId && w.Status is "waiting" or "makeup-waiting"))
+            ask.Status = ask.Status == "makeup-waiting" ? "makeup-cancelled" : "cancelled";
         Slots.Remove(slot);
         return new RailDecision(true, "BR-87");
     }
@@ -488,8 +488,10 @@ public sealed class RailRig
         SchedulePaused = true;
         if (RoundKey.Length > 0 && !RoundKey.StartsWith("gap:") && !RoundKey.StartsWith(StoppedRound))
             RoundKey = StoppedRound + RoundKey;
-        if (Current?.Kind == "scheduled")
+        if (Current?.Kind is "scheduled" or "makeup")
             Current = null;
+        foreach (var ask in Waiting.Where(w => w.Status == "makeup-waiting"))
+            ask.Status = "makeup-cancelled";
         return new RailDecision(true, "BR-79");
     }
 
@@ -577,11 +579,18 @@ public sealed class RailRig
         if (!IsHomed || InError)
             return new RailDecision(false, "BR-74");
 
-        var ask = Waiting.Where(w => w.Status == "waiting").OrderBy(w => w.RequestedAt).FirstOrDefault();
+        var validMakeupBoxes = ScheduledBoxes().Select(s => s.BoxId).ToHashSet();
+        foreach (var stale in Waiting.Where(w => w.Status == "makeup-waiting"
+            && !SchedulePaused && !validMakeupBoxes.Contains(w.BoxId)))
+            stale.Status = "makeup-cancelled";
+        var ask = Waiting.Where(w => w.Status == "waiting"
+                || (!SchedulePaused && w.Status == "makeup-waiting"))
+            .OrderBy(w => w.RequestedAt).FirstOrDefault();
         if (ask != null)
         {
-            ask.Status = "moving";
-            Current = new RailWork { Kind = "immediate", BoxId = ask.BoxId };
+            var makeup = ask.Status == "makeup-waiting";
+            ask.Status = makeup ? "makeup-moving" : "moving";
+            Current = new RailWork { Kind = makeup ? "makeup" : "immediate", BoxId = ask.BoxId };
             return new RailDecision(true, "BR-79");
         }
 
@@ -626,7 +635,7 @@ public sealed class RailRig
             return new RailDecision(false, "BR-77");
         Current.Phase = "stopped";
         // 2026-11-30 00:55 (+07): đã tới hộp thì yêu cầu chụp ngay chuyển sang "đang chụp".
-        if (Current.Kind == "immediate")
+        if (Current.Kind is "immediate" or "makeup")
             MarkAsk(Current.BoxId, "capturing");
         return new RailDecision(true, "BR-77");
     }
@@ -693,9 +702,11 @@ public sealed class RailRig
     {
         if (boxId is not Guid id)
             return;
-        var ask = Waiting.FirstOrDefault(w => w.BoxId == id && w.Status is "moving" or "capturing");
+        var ask = Waiting.FirstOrDefault(w => w.BoxId == id
+            && w.Status is "moving" or "capturing" or "makeup-moving" or "makeup-capturing");
         if (ask != null)
-            ask.Status = status;
+            ask.Status = ask.Status.StartsWith("makeup-", StringComparison.Ordinal)
+                ? "makeup-" + status : status;
     }
 
     // 2026-11-30 00:55 (+07): yêu cầu quá hạn ghi "hết hạn" (trước đây ghi "chưa rõ"). Trả về true nếu có đổi.

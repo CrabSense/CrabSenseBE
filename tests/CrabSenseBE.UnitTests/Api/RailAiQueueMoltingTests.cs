@@ -12,8 +12,10 @@ namespace CrabSenseBE.UnitTests.Api;
 
 public sealed class RailAiQueueMoltingTests
 {
-    [Fact]
-    public async Task Molt_label_raises_alert_for_manager_desktop_and_preserves_crab_condition()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Molt_label_raises_alert_for_manager_desktop_and_preserves_crab_condition(bool failFirst)
     {
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
@@ -29,11 +31,12 @@ public sealed class RailAiQueueMoltingTests
             db.FarmingRows.Add(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "R1", Name = "R1" });
             db.Boxes.Add(new Box { Id = boxId, FarmingRowId = rowId, Code = "A15-01" });
             db.Crabs.Add(new Crab { Id = crabId, BoxId = boxId, Code = "CRAB-1", Status = CrabStatus.Alive, Condition = CrabCondition.Normal, MoltingStage = "hard-shell" });
+            db.CrabBoxAllocations.Add(new CrabBoxAllocation { BoxId = boxId, CrabId = crabId, StartTime = capturedAt.AddMinutes(-1) });
             db.MediaAssets.Add(new MediaAsset
             {
                 Id = mediaId, Category = "image", FileName = "rail.jpg", ContentType = "image/jpeg",
                 StorageKey = "k1", IsShared = true, BoxId = boxId, CrabId = crabId, SizeBytes = 8,
-                CreatedAt = capturedAt
+                CreatedAt = capturedAt, CapturedAtUtc = capturedAt
             });
             await db.SaveChangesAsync();
         }
@@ -50,11 +53,13 @@ public sealed class RailAiQueueMoltingTests
                 $"09_AI/NhanDienCuaLot/A15/R1/A15-01/{capturedAt:yyyy/MM/dd}", It.IsAny<CancellationToken>(), true))
             .ReturnsAsync(new MediaUploadResult("drive-annotation", null, null, null, 4));
         var alerts = new Mock<IAlertService>();
+        var calls = 0;
         alerts.Setup(x => x.RaiseOnceAsync(
             RailAiQueue.MoltingIncident, "Box", boxId.ToString("D"),
             It.Is<string>(m => m.Contains("A15-01")),
-            NotificationTypeCodes.CrabMolting, areaId, It.IsAny<IReadOnlyDictionary<string, string?>>(),
-            It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+            NotificationTypeCodes.CrabMolting, areaId, It.Is<IReadOnlyDictionary<string, string?>>(v => v["crabId"] == crabId.ToString()),
+            It.IsAny<CancellationToken>())).Returns(() =>
+            ++calls == 1 && failFirst ? Task.FromException(new IOException("offline")) : Task.CompletedTask);
 
         await using (var db = new AppDbContext(options))
         {
@@ -62,6 +67,16 @@ public sealed class RailAiQueueMoltingTests
             Assert.False(await queue.TryQueueAsync(mediaId));
         }
 
+        await using (var restarted = new AppDbContext(options))
+        {
+            var saved = await restarted.AiDetections.SingleAsync();
+            Assert.Equal(failFirst, saved.RailAlertPending);
+            var queue = new RailAiQueue(restarted, NullLogger<RailAiQueue>.Instance, detector.Object, files.Object, alerts.Object);
+            await queue.DispatchPendingAsync(saved.Id, default);
+            await queue.DispatchPendingAsync(saved.Id, default);
+            Assert.False(saved.RailAlertPending);
+            Assert.Equal(failFirst ? 2 : 1, calls);
+        }
         alerts.VerifyAll();
         await using var check = new AppDbContext(options);
         var crab = await check.Crabs.SingleAsync();
@@ -150,14 +165,12 @@ public sealed class RailAiQueueMoltingTests
             Assert.False(await queue.TryQueueAsync(mediaId));
         }
 
-        alerts.VerifyAll();
+        alerts.VerifyNoOtherCalls();
         await using var check = new AppDbContext(options);
         var crab = await check.Crabs.SingleAsync();
         Assert.Equal(CrabStatus.Alive, crab.Status);
         Assert.Equal(CrabCondition.Normal, crab.Condition);
-        var detection = await check.AiDetections.SingleAsync();
-        Assert.Null(detection.CrabId);
-        Assert.Equal(boxId, detection.BoxId);
+        Assert.Empty(await check.AiDetections.ToListAsync());
     }
 
     [Theory]
@@ -176,12 +189,18 @@ public sealed class RailAiQueueMoltingTests
             db.FarmingAreas.Add(new FarmingArea { Id = areaId, Code = "A", Name = "A" });
             db.FarmingRows.Add(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "R", Name = "R" });
             db.Boxes.Add(new Box { Id = boxId, FarmingRowId = rowId, Code = "B-1" });
+            Guid? crabId = null;
             if (occupied)
-                db.Crabs.Add(new Crab { BoxId = boxId, Code = "CRAB-1", Status = CrabStatus.Alive });
+            {
+                crabId = Guid.NewGuid();
+                db.Crabs.Add(new Crab { Id = crabId.Value, BoxId = boxId, Code = "CRAB-1", Status = CrabStatus.Alive });
+                db.CrabBoxAllocations.Add(new CrabBoxAllocation { CrabId = crabId.Value, BoxId = boxId, StartTime = DateTime.UtcNow.AddMinutes(-1) });
+            }
             db.MediaAssets.Add(new MediaAsset
             {
                 Id = mediaId, Category = "image", FileName = "a.jpg", ContentType = "image/jpeg",
-                StorageKey = "k", IsShared = true, BoxId = boxId, SizeBytes = 4
+                StorageKey = "k", IsShared = true, BoxId = boxId, CrabId = crabId,
+                CapturedAtUtc = DateTime.UtcNow, SizeBytes = 4
             });
             await db.SaveChangesAsync();
         }

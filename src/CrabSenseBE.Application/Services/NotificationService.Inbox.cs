@@ -21,7 +21,7 @@ public partial class NotificationService
 {
     private async Task<string[]> HiddenInboxTypesAsync(Guid userId, CancellationToken ct) =>
         (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff
-            ? NotificationTypeCodes.EquipmentDisconnectTypes.ToArray()
+            ? NotificationTypeCodes.FarmAdminOnlyDeviceAlertTypes.ToArray()
             : [];
 
     public async Task<ApiResponse<IEnumerable<NotificationDto>>> GetPageAsync(Guid userId, bool unreadOnly,
@@ -209,6 +209,8 @@ public partial class NotificationService
 
         var crab = await _uow.Crabs.GetByIdAsync(crabId, token)
             ?? throw AppException.NotFound("Crab");
+        if (confirmedCondition.HasValue && alert.ReviewCrabId != crabId)
+            throw AppException.Conflict("Không có bằng chứng ảnh cho con cua đã chọn.");
         if (crab.BoxId != boxId)
             throw AppException.Conflict("Cua không thuộc hộp trong cảnh báo.");
 

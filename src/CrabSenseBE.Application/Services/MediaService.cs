@@ -114,6 +114,7 @@ public class MediaService : IMediaService
 
             var asset = new MediaAsset
             {
+                CapturedAtUtc = meta.CapturedAtUtc,
                 Category = category,
                 FileName = safeFileName,
                 ContentType = validatedContentType,

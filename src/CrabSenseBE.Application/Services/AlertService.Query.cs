@@ -40,7 +40,7 @@ public partial class AlertService
         }
         if ((await _areas.CurrentUserAsync(ct))?.Role == UserRole.FarmStaff)
             {
-            var equipmentTypes = NotificationTypeCodes.EquipmentDisconnectTypes.ToArray();
+            var equipmentTypes = NotificationTypeCodes.FarmAdminOnlyDeviceAlertTypes.ToArray();
             query = query.Where(a => a.IncidentType != "crab_molting"
                 && !equipmentTypes.Contains(a.IncidentType));
         }

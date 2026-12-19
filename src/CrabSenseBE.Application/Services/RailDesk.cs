@@ -126,7 +126,15 @@ public sealed record RailRunView(
     DateTime? FinishedAt,
     Guid? MediaAssetId,
     string? BoxCode,
-    string? Reason);
+    string? Reason,
+    string? AiStatus = null,
+    string? AiError = null,
+    DateTime? AiUpdatedAt = null,
+    string? AiLabel = null,
+    string? AiCrabCode = null,
+    bool AiCrabMoved = false,
+    string? AiCurrentBoxCode = null,
+    DateTime? CapturedAtUtc = null);
 
 public sealed record RailScheduleView(
     Guid Id,
@@ -193,13 +201,15 @@ public sealed class RailDesk
 
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
+    private readonly IAlertService? _alerts;
     /// <summary>Chỉ dùng trong kiểm thử, chèn việc giữa lúc nạp và lúc ghi.</summary>
     internal Func<CancellationToken, Task>? BeforePersistAsync { get; set; }
 
-    public RailDesk(IUnitOfWork uow, ICurrentUserService? currentUser = null)
+    public RailDesk(IUnitOfWork uow, ICurrentUserService? currentUser = null, IAlertService? alerts = null)
     {
         _uow = uow;
         _areas = new FarmAreaScope(uow, currentUser);
+        _alerts = alerts;
     }
 
     // 2026-12-01 10:25 (+07): một bộ mạch gồm cả camera và TMC2209. Chỉ cần gõ mã bộ mạch, chưa có thiết bị thì tự tạo.
@@ -1068,13 +1078,49 @@ public sealed class RailDesk
         var boxIds = rows.Where(x => x.BoxId != null).Select(x => x.BoxId!.Value).Distinct().ToList();
         var codes = (await _uow.Boxes.FindAsync(x => boxIds.Contains(x.Id), ct))
             .ToDictionary(x => x.Id, x => x.Code);
+        var mediaIds = rows.Where(x => x.MediaAssetId.HasValue).Select(x => x.MediaAssetId!.Value).ToList();
+        var mediaAssets = (await _uow.MediaAssets.FindAsync(x => mediaIds.Contains(x.Id), ct))
+            .ToDictionary(x => x.Id);
+        var crabIds = mediaAssets.Values.Where(x => x.CrabId.HasValue)
+            .Select(x => x.CrabId!.Value).Distinct().ToList();
+        var imageCrabs = (await _uow.Crabs.FindAsync(x => crabIds.Contains(x.Id), ct))
+            .ToDictionary(x => x.Id);
+        var currentBoxIds = imageCrabs.Values.Where(x => x.BoxId.HasValue)
+            .Select(x => x.BoxId!.Value).Distinct().ToList();
+        var currentBoxCodes = (await _uow.Boxes.FindAsync(x => currentBoxIds.Contains(x.Id), ct))
+            .ToDictionary(x => x.Id, x => x.Code);
+        var detections = (await _uow.AiDetections.FindAsync(x => x.MediaId.HasValue
+            && mediaIds.Contains(x.MediaId.Value) && x.InferenceJobId == null, ct))
+            .GroupBy(x => x.MediaId!.Value)
+            .ToDictionary(x => x.Key, x => x.OrderByDescending(d => d.DetectedAt).First());
         // 2026-12-03 18:05 (+07): quản trị viên trại nay xem được ảnh khung ray (MediaAssetAreaGuard), nên danh sách
         // lượt chụp trả mã ảnh cho mọi người xem được khung. Trước đây ẩn mã ảnh nên giao diện báo "Chưa có ảnh"
         // dù ảnh đã lên Drive. Quyền mở ảnh vẫn kiểm riêng ở /api/media/{id}/content.
         return rows.Select(x => new RailRunView(
                 x.Id, x.BoxId, x.Kind, x.Phase, x.Attempts, x.Gap, x.StartedAt, x.FinishedAt,
                 x.MediaAssetId,
-                x.BoxId is Guid id ? codes.GetValueOrDefault(id) : null, x.Reason))
+                x.BoxId is Guid id ? codes.GetValueOrDefault(id) : null, x.Reason,
+                x.MediaAssetId is Guid mid && detections.TryGetValue(mid, out var detection)
+                    ? detection.Status : x.MediaAssetId is Guid imageId
+                        ? !mediaAssets.TryGetValue(imageId, out var asset) || asset.CrabId == null ? "skipped" : "pending" : null,
+                x.MediaAssetId is Guid failedId && detections.TryGetValue(failedId, out var failedDetection)
+                    && failedDetection.Status == "failed" ? failedDetection.ResultJson : null,
+                x.MediaAssetId is Guid updatedId && detections.TryGetValue(updatedId, out var updatedDetection)
+                    ? updatedDetection.DetectedAt : null,
+                x.MediaAssetId is Guid resultId && detections.TryGetValue(resultId, out var resultDetection)
+                    && resultDetection.Status == "completed" ? resultDetection.DetectionType : null,
+                x.MediaAssetId is Guid crabMediaId && mediaAssets.TryGetValue(crabMediaId, out var crabMedia)
+                    && crabMedia.CrabId is Guid imageCrabId && imageCrabs.TryGetValue(imageCrabId, out var imageCrab)
+                    ? imageCrab.Code : null,
+                x.MediaAssetId is Guid movedMediaId && mediaAssets.TryGetValue(movedMediaId, out var movedMedia)
+                    && movedMedia.CrabId is Guid movedCrabId && imageCrabs.TryGetValue(movedCrabId, out var movedCrab)
+                    && movedCrab.BoxId != x.BoxId,
+                x.MediaAssetId is Guid currentMediaId && mediaAssets.TryGetValue(currentMediaId, out var currentMedia)
+                    && currentMedia.CrabId is Guid currentCrabId && imageCrabs.TryGetValue(currentCrabId, out var currentCrab)
+                    && currentCrab.BoxId is Guid currentBox && currentBoxCodes.TryGetValue(currentBox, out var currentCode)
+                    ? currentCode : null,
+                x.MediaAssetId is Guid capturedMediaId && mediaAssets.TryGetValue(capturedMediaId, out var capturedMedia)
+                    ? capturedMedia.CapturedAtUtc : null))
             .ToList();
     }
 
@@ -1225,6 +1271,7 @@ public sealed class RailDesk
         if (image is Guid media && report.BoxId is Guid imageBox)
             await CheckImageAsync(media, imageBox, ct);
         var rig = await LoadRigAsync(rail, ct);
+        var makeupBox = evt is "fail" or "fault" && rig.Current?.Kind == "makeup" ? rig.Current.BoxId : null;
         var decision = evt switch
         {
             "stopped" => rig.MarkStoppedAtBox(),
@@ -1250,6 +1297,8 @@ public sealed class RailDesk
         await RaiseGapAlertAsync(rail, gaps, ct);
         await RaiseLostAlertAsync(rail, decision.Code, ct);
         await _uow.SaveChangesAsync(ct);
+        if (makeupBox is Guid failedBox && decision.Code is "BR-84" or "BR-85" && rig.Current == null)
+            await RaiseMakeupFailedAsync(rail, failedBox, ct);
     }
 
     private static void StampPosition(CameraRail rail, RailReport report)
@@ -1331,7 +1380,7 @@ public sealed class RailDesk
     // 2026-11-29 20:15 (+07): kiểm trước khi lưu ảnh: ảnh phải thuộc lượt đang dừng đúng hộp (BR-77)
     // hoặc lượt đã đóng đang thiếu ảnh. Gửi lại ảnh đã nhận thì trả mã ảnh cũ.
     public async Task<RailUploadTicket> PrepareImageAsync(
-        string deviceCode, Guid boxId, Guid? runId, CancellationToken ct = default)
+        string deviceCode, Guid boxId, Guid? runId, CancellationToken ct = default, DateTime? capturedAtUtc = null)
     {
         var (_, rail) = await ControllerAsync(deviceCode, ct);
         var run = runId is Guid wanted
@@ -1346,7 +1395,16 @@ public sealed class RailDesk
             if (run.FinishedAt == null && (rail.CurrentPhase != "stopped" || rail.CurrentBoxId != boxId))
                 throw AppException.BadRequest("BR-77");
         }
-        var crabs = (await _uow.Crabs.FindAsync(x => x.BoxId == boxId, ct)).Take(2).ToList();
+        if (capturedAtUtc is DateTime at && (at < run.StartedAt.AddSeconds(-2) || at > DateTime.UtcNow.AddSeconds(2)))
+            throw AppException.BadRequest("Giờ chụp không thuộc lượt chạy. Kiểm tra đồng hồ Kiosk.");
+        Guid? occupant = null;
+        if (capturedAtUtc is DateTime captured)
+        {
+            var allocations = (await _uow.CrabBoxAllocations.FindAsync(x => x.BoxId == boxId
+                && x.StartTime <= captured && (x.EndTime == null || captured < x.EndTime), ct))
+                .Select(x => x.CrabId).Distinct().Take(2).ToArray();
+            if (allocations.Length == 1) occupant = allocations[0];
+        }
         // 2026-11-29 23:04 (+07): lần gửi trước đã lưu ảnh nhưng chưa kịp gắn vào lượt thì dùng lại,
         // không tải lên kho lần nữa.
         Guid? stored = null;
@@ -1368,10 +1426,10 @@ public sealed class RailDesk
             MediaFolderPath.Leaf(boxId, box?.Code),
             MediaFolderPath.Leaf(rail.Id, rail.Code),
             run.Id,
-            DateTime.UtcNow);
+            capturedAtUtc ?? DateTime.UtcNow);
         return new RailUploadTicket(
             rail.Id, run.Id, rail.CameraDeviceId ?? rail.ControllerDeviceId ?? throw AppException.Conflict("Khung ray chưa gắn bộ mạch."),
-            crabs.Count == 1 ? crabs[0].Id : null, run.MediaAssetId, stored, DriveFolder: folder);
+            occupant, run.MediaAssetId, stored, DriveFolder: folder);
     }
 
     /// <summary>Ghi chú trên bản ghi ảnh để biết ảnh thuộc lượt chụp nào.</summary>
@@ -1654,8 +1712,7 @@ public sealed class RailDesk
         // Lượt thành công thì bỏ lý do lỗi của các lần thử trước.
         open.Reason = open.Phase == "done" ? null : note ?? open.Reason;
         _uow.RailCaptureRuns.Update(open);
-        if (open.Phase == "gap")
-            gaps.Add("Khung ray " + rail.Code + " không chụp được sau số lần thử.");
+        // Makeup failures are reported per box, after the retry run has ended.
     }
 
     // 2026-11-29 19:25 (+07): gom ba chỗ ghi cảnh báo chụp hụt vào đây. Mỗi lần ghi dữ liệu chỉ gọi
@@ -1757,6 +1814,7 @@ public sealed class RailDesk
             cluster = null;
         // 2026-11-29 19:25 (+07): chỉ ghi hụt khi cửa sổ đang theo đã hết giờ thật. Trước đây sửa lịch
         // giữa chừng làm khóa đổi và ghi hụt sớm. Khóa rỗng hoặc đã gap: thì không có gì để đóng.
+        var queuedMakeup = false;
         if (TryParseKey(rig.RoundKey, out var openLocal))
         {
             var endLocal = openLocal.AddMinutes(rig.RoundMinutes);
@@ -1775,7 +1833,7 @@ public sealed class RailDesk
             {
                 // Lịch đang tạm dừng thì không ghi hụt.
                 if (!rig.SchedulePaused)
-                    await WriteMissesAsync(rail, runs, openLocal, gaps, ct);
+                    queuedMakeup = await WriteMissesAsync(rail, runs, openLocal, gaps, ct);
                 rig.RememberWindow("gap:" + rig.RoundKey);
                 dirty = true;
             }
@@ -1795,7 +1853,10 @@ public sealed class RailDesk
         var decision = rig.StartNext(now, cluster != null && !rig.SchedulePaused, visited);
         // 2026-12-03 17:50 (+07): hết hộp để chụp và việc gần nhất là một lượt chụp theo lịch đã xong: đưa camera về (0, 0).
         // Việc gần nhất chuyển thành "goto" nên không lặp lại; kéo tay hay chụp theo yêu cầu thì không bị kéo về.
-        if (!decision.Ok && decision.Code == "BR-90" && FinishedScheduledLast(runs))
+        if (!decision.Ok && decision.Code == "BR-90" && FinishedScheduledLast(runs)
+            && !queuedMakeup
+            && !await _uow.RailCaptureRequests.AnyAsync(x => x.CameraRailId == rail.Id
+                && x.Status == "makeup-waiting", ct))
         {
             var home = rig.StartReturnToOrigin();
             if (home.Ok)
@@ -1811,7 +1872,7 @@ public sealed class RailDesk
     private static bool FinishedScheduledLast(List<RailCaptureRun> runs)
     {
         var last = runs.OrderByDescending(x => x.StartedAt).FirstOrDefault();
-        return last is { Kind: "scheduled", FinishedAt: not null, Phase: "done" or "gap" };
+        return last is { Kind: "scheduled" or "makeup", FinishedAt: not null, Phase: "done" or "gap" };
     }
 
     private bool ExpireStale(
@@ -1867,19 +1928,38 @@ public sealed class RailDesk
         _uow.RailCaptureRuns.Update(open);
     }
 
-    private async Task WriteMissesAsync(
+    private async Task<bool> WriteMissesAsync(
         CameraRail rail, List<RailCaptureRun> runs, DateTime openLocal, List<string> gaps, CancellationToken ct)
     {
         var openUtc = ToUtc(openLocal);
-        // 2026-11-29 19:25 (+07): hộp đã có ảnh hoặc đã ghi hụt trong cửa sổ này thì không ghi hụt nữa,
-        // kể cả lượt trước lần về gốc. Lượt dở dang trước lần về gốc vẫn không được tính.
+        // An image may arrive after the run closed; do not photograph that box twice.
+        var completed = runs.Where(x => Counts(x, openUtc, null, null)
+                && x.MediaAssetId != null)
+            .Select(x => x.BoxId!.Value).ToHashSet();
+        // A stopped camera can still upload its buffered image. Wait for that result instead
+        // of treating a network delay as a camera failure.
+        var awaitingImage = runs.Where(x => Counts(x, openUtc, null, null)
+                && (x.Phase == "stopped" || x.Reason == "Không nhận được ảnh sau khi dừng."))
+            .Select(x => x.BoxId!.Value).ToHashSet();
         var seen = runs.Where(x => Counts(x, openUtc, null, x.Phase is "done" or "gap" ? null : rail.LastHomedAt))
             .Select(x => x.BoxId!.Value).ToHashSet();
         var slots = await _uow.RailBoxSlots.FindAsync(x => x.CameraRailId == rail.Id, ct);
         var missed = slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid" && !seen.Contains(s.BoxId))
             .OrderBy(s => s.Tier).ThenBy(s => s.Column).ToList();
-        if (missed.Count == 0)
-            return;
+        var requests = await _uow.RailCaptureRequests.FindAsync(x => x.CameraRailId == rail.Id, ct);
+        var queued = false;
+        foreach (var slot in slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid"
+            && !completed.Contains(s.BoxId) && !awaitingImage.Contains(s.BoxId)))
+        {
+            if (requests.Any(x => x.BoxId == slot.BoxId && x.RequestedAt >= openUtc
+                && x.Status.StartsWith("makeup-"))) continue;
+            await _uow.RailCaptureRequests.AddAsync(new RailCaptureRequest
+            {
+                CameraRailId = rail.Id, BoxId = slot.BoxId, RequestedAt = DateTime.UtcNow,
+                ExpiresAt = DateTime.MaxValue, Status = "makeup-waiting"
+            }, ct);
+            queued = true;
+        }
         foreach (var slot in missed)
         {
             await _uow.RailCaptureRuns.AddAsync(new RailCaptureRun
@@ -1894,7 +1974,8 @@ public sealed class RailDesk
                 Reason = "Hết cửa sổ chụp, hộp chưa được chụp."
             }, ct);
         }
-        gaps.Add("Khung ray " + rail.Code + " còn " + missed.Count + " hộp chưa chụp khi hết cửa sổ.");
+        // The individual box alert is raised only after its makeup attempt also fails.
+        return queued;
     }
 
     private static HashSet<Guid> Visited(IEnumerable<RailCaptureRun> runs, ScheduleCluster cluster, DateTime? homed)
@@ -1947,6 +2028,8 @@ public sealed class RailDesk
         if (!rail.IsEnabled)
             return;
         var rig = await LoadRigAsync(rail, ct);
+        var stoppedMakeupBox = rig.Current is { Kind: "makeup", Phase: "stopped" }
+            ? rig.Current.BoxId : null;
         var gaps = new List<string>();
         var (decision, dirty) = await AdvanceAsync(rail, rig, now, gaps, ct);
         if (!dirty && !decision.Ok)
@@ -1957,6 +2040,20 @@ public sealed class RailDesk
         await SyncRunAsync(rail, rig, decision.Code, null, gaps, ct, now);
         await RaiseGapAlertAsync(rail, gaps, ct);
         await _uow.SaveChangesAsync(ct);
+        if (stoppedMakeupBox is Guid failedBox
+            && (await _uow.RailCaptureRequests.FindAsync(x => x.CameraRailId == rail.Id
+                && x.BoxId == failedBox && x.Status == "makeup-failed", ct)).Any())
+            await RaiseMakeupFailedAsync(rail, failedBox, ct);
+    }
+
+    private async Task RaiseMakeupFailedAsync(CameraRail rail, Guid boxId, CancellationToken ct)
+    {
+        if (_alerts is null) return;
+        var boxCode = (await _uow.Boxes.GetByIdAsync(boxId, ct))?.Code ?? boxId.ToString("D");
+        await _alerts.RaiseOnceAsync("rail_capture_failed", "Box", boxId.ToString("D"),
+            $"Khung ray {rail.Code} không chụp được hộp {boxCode} sau phiên chụp bù. Kiểm tra camera, vị trí và nguồn điện.",
+            NotificationTypeCodes.RailCaptureFailed, rail.FarmingAreaId,
+            new Dictionary<string, string?> { ["box"] = boxCode, ["targetType"] = "box", ["targetId"] = boxId.ToString("D") }, ct);
     }
 
     public async Task RunDueAsync(CancellationToken ct = default)

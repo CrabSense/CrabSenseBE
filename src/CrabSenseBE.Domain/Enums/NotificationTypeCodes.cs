@@ -9,6 +9,7 @@ public static class NotificationTypeCodes
     public const string SensorDisconnect = "sensor_disconnect";
     public const string DeviceDisconnect = "device_disconnect";
     public const string KioskDisconnect = "kiosk_disconnect";
+    public const string RailCaptureFailed = "rail_capture_failed";
     public const string RasRelayOn = "ras_relay_on";
     public const string RasRelayOff = "ras_relay_off";
     public const string TankOverflow = "tank_overflow";
@@ -37,6 +38,9 @@ public static class NotificationTypeCodes
     public static readonly IReadOnlyList<string> EquipmentDisconnectTypes =
         Array.AsReadOnly(new[] { SensorDisconnect, DeviceDisconnect, KioskDisconnect });
 
+    public static readonly IReadOnlyList<string> FarmAdminOnlyDeviceAlertTypes =
+        Array.AsReadOnly(new[] { SensorDisconnect, DeviceDisconnect, KioskDisconnect, RailCaptureFailed });
+
     public static bool IsWarningType(string? typeCode) => typeCode is
-        SensorThreshold or TankOverflow or TankEmpty;
+        SensorThreshold or TankOverflow or TankEmpty or RailCaptureFailed;
 }
