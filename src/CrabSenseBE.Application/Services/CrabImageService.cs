@@ -36,7 +36,8 @@ public class CrabImageService : ICrabImageService
         Guid? harvestVoucherId,
         Guid? uploadedBy,
         CancellationToken ct = default,
-        bool replace = false)
+        bool replace = false,
+        bool forHarvest = false)
     {
         ImageUploadRules.ValidateBatch(files);
         var actor = await _areas.CurrentUserAsync(ct) ?? throw AppException.Unauthorized();
@@ -69,11 +70,10 @@ public class CrabImageService : ICrabImageService
             crab = await _uow.Crabs.GetByIdAsync(id, ct) ?? throw AppException.NotFound("Crab");
             await EnsureCrabAreaAsync(crab, ct);
             var existing = JsonStringList.Parse(crab.ImageUrlsJson);
-            if ((replace ? 0 : existing.Count) + files.Count > ImageUploadRules.MaxUrls)
+            if (voucher is null && !forHarvest && (replace ? 0 : existing.Count) + files.Count > ImageUploadRules.MaxUrls)
                 throw AppException.BadRequest($"A crab can have at most {ImageUploadRules.MaxUrls} images.");
         }
 
-        var lineCrabs = new List<Crab>();
         if (voucher is not null)
         {
             var lineCrabIds = (await _uow.HarvestLines.FindAsync(
@@ -86,7 +86,6 @@ public class CrabImageService : ICrabImageService
                 var lineCrab = await _uow.Crabs.GetByIdAsync(lineCrabId, ct)
                     ?? throw AppException.NotFound("Crab");
                 await EnsureCrabAreaAsync(lineCrab, ct);
-                lineCrabs.Add(lineCrab);
             }
         }
 
@@ -118,7 +117,7 @@ public class CrabImageService : ICrabImageService
                     CrabId = crab?.Id, BoxId = crab?.BoxId,
                     RelatedEntityType = voucher is not null ? "HarvestVoucher" : crab is null ? "crab-pending" : "crab",
                     RelatedEntityId = voucher?.Id ?? crab?.Id,
-                    Notes = voucher is not null ? "harvest-photo" : "crab-image", UploadedBy = uploadedBy
+                    Notes = voucher is not null || forHarvest ? "harvest-photo" : "crab-image", UploadedBy = uploadedBy
                 };
                 var url = MediaReferenceGuard.ContentUrl(asset.Id);
                 await _uow.MediaAssets.AddAsync(asset, ct);
@@ -131,15 +130,9 @@ public class CrabImageService : ICrabImageService
                 voucher.PhotoUrlsJson = JsonStringList.Serialize(replace ? urls :
                     JsonStringList.Merge(voucher.PhotoUrlsJson, urls, ImageUploadRules.MaxUrls), ImageUploadRules.MaxUrls);
                 _uow.HarvestVouchers.Update(voucher);
-                foreach (var lineCrab in lineCrabs.Where(c => c.Id != crab?.Id))
-                {
-                    lineCrab.ImageUrlsJson = JsonStringList.Serialize(
-                        JsonStringList.Merge(lineCrab.ImageUrlsJson, urls, ImageUploadRules.MaxUrls), ImageUploadRules.MaxUrls);
-                    _uow.Crabs.Update(lineCrab);
-                }
             }
 
-            if (crab is not null)
+            if (crab is not null && voucher is null && !forHarvest)
             {
                 crab.ImageUrlsJson = JsonStringList.Serialize(replace ? urls :
                     JsonStringList.Merge(crab.ImageUrlsJson, urls, ImageUploadRules.MaxUrls), ImageUploadRules.MaxUrls);

@@ -1218,6 +1218,34 @@ private async Task EnsureAreaCanBeDeletedAsync(
             if (!media.Contains(url!)) media.Add(url!);
         }
         var assets = (await _uow.MediaAssets.FindAsync(m => m.CrabId == id, ct)).ToList();
+        int? intakePhotoIndex = null;
+        if (dto.ImageUrls.Count > 0)
+        {
+            // Bỏ qua ảnh thu hoạch đã được gộp vào hồ sơ ở các phiên bản cũ.
+            var harvestLines = await _uow.HarvestLines.FindAsync(line => line.CrabId == id, ct);
+            var voucherIds = harvestLines.Select(line => line.HarvestVoucherId).Distinct().ToArray();
+            var harvestPhotos = harvestLines.SelectMany(line => JsonStringList.Parse(line.PhotoUrlsJson))
+                .ToHashSet(StringComparer.Ordinal);
+            if (voucherIds.Length > 0)
+            {
+                var vouchers = await _uow.HarvestVouchers.FindAsync(v => voucherIds.Contains(v.Id), ct);
+                harvestPhotos.UnionWith(vouchers.SelectMany(v => JsonStringList.Parse(v.PhotoUrlsJson)));
+            }
+
+            var harvestAssetIds = assets
+                .Where(asset => asset.RelatedEntityType == "HarvestVoucher" || asset.Notes == "harvest-photo")
+                .Select(asset => asset.Id)
+                .ToHashSet();
+            for (var index = 0; index < dto.ImageUrls.Count; index++)
+            {
+                var url = dto.ImageUrls[index];
+                if (harvestPhotos.Contains(url) ||
+                    (MediaReferenceGuard.TryParseContentId(url, out var assetId) && harvestAssetIds.Contains(assetId)))
+                    continue;
+                intakePhotoIndex = index;
+                break;
+            }
+        }
         foreach (var link in assets.Select(a => a.ShareLink ?? a.WebContentLink ?? a.WebViewLink)
                      .Where(u => !string.IsNullOrWhiteSpace(u)))
         {
@@ -1248,7 +1276,9 @@ private async Task EnsureAreaCanBeDeletedAsync(
                 latestAi?.MediaUrl),
             media,
             timeline,
-            alerts));
+            alerts,
+            intakePhotoIndex,
+            intakePhotoIndex is int photoIndex ? dto.ImageUrls[photoIndex] : null));
     }
 
     public Task<ApiResponse<CrabDto>> CreateCrabAsync(CreateCrabRequest req, CancellationToken ct = default)
@@ -2236,11 +2266,74 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                     : null));
         }
 
+        var harvests = (await _uow.CrabHarvestHistories.FindAsync(h => h.CrabId == crabId, ct)).ToList();
+        var harvestLineIds = harvests.Select(h => h.HarvestLineId).OfType<Guid>().Distinct().ToArray();
+        var harvestLines = harvestLineIds.Length == 0
+            ? new Dictionary<Guid, HarvestLine>()
+            : (await _uow.HarvestLines.FindAsync(
+                line => line.CrabId == crabId && harvestLineIds.Contains(line.Id), ct))
+                .ToDictionary(line => line.Id);
+        var voucherIds = harvestLines.Values.Select(line => line.HarvestVoucherId).Distinct().ToArray();
+        var vouchers = new Dictionary<Guid, HarvestVoucher>();
+        if (voucherIds.Length > 0)
+        {
+            var allowedAreas = await _areas.AreaIdsAsync(ct);
+            vouchers = (await _uow.HarvestVouchers.FindAsync(
+                    voucher => voucherIds.Contains(voucher.Id), ct))
+                .Where(voucher => allowedAreas is null ||
+                    voucher.FarmingAreaId is Guid areaId && allowedAreas.Contains(areaId))
+                .ToDictionary(voucher => voucher.Id);
+        }
+
         var statuses = (await _uow.CrabStatusHistories.FindAsync(h => h.CrabId == crabId, ct)).ToList();
+        var harvestTransitions = statuses
+            .Where(h => h.NewStatus == CrabStatus.Harvested
+                && string.Equals(h.Source?.Trim(), "harvest", StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(h.Reason))
+            .ToLookup(h => h.Reason!.Trim(), StringComparer.OrdinalIgnoreCase);
+        var mergedStatusIds = new HashSet<Guid>();
+        foreach (var harvest in harvests)
+        {
+            var line = harvest.HarvestLineId is Guid lineId ? harvestLines.GetValueOrDefault(lineId) : null;
+            var voucher = line is null ? null : vouchers.GetValueOrDefault(line.HarvestVoucherId);
+            var transitions = voucher is null
+                ? Array.Empty<CrabStatusHistory>()
+                : harvestTransitions[voucher.VoucherCode].OrderByDescending(h => h.ChangedAt).ToArray();
+            foreach (var transition in transitions)
+                mergedStatusIds.Add(transition.Id);
+
+            var status = transitions.FirstOrDefault();
+            var actorId = status?.ChangedByUserId ?? voucher?.PerformedByUserId;
+            var actorName = ActorName(actorId);
+            if (string.IsNullOrWhiteSpace(actorName))
+                actorName = voucher?.PerformedByName ?? "Người dùng";
+            var photos = voucher is null || line is null
+                ? Array.Empty<string>()
+                : JsonStringList.Parse(line.PhotoUrlsJson);
+            if (photos.Count == 0 && voucher is { TotalQuantity: 1 })
+                photos = JsonStringList.Parse(voucher.PhotoUrlsJson);
+
+            events.Add(new CrabLifecycleEventDto(
+                $"HRV-{harvest.Id:N}",
+                crab.Id, crabCode, "HARVESTED", harvest.HarvestedAt,
+                "Thu hoạch",
+                string.Join(" • ", new[] { harvest.Grade, harvest.WeightGram is null
+                    ? null : $"{FmtNum(harvest.WeightGram)} g" }.Where(value => !string.IsNullOrWhiteSpace(value))),
+                line?.BoxId is Guid boxId ? Loc(boxId) ?? LocAt(harvest.HarvestedAt) : LocAt(harvest.HarvestedAt),
+                Actor("USER", actorId, actorName),
+                "MANUAL",
+                null,
+                Changes(("status", status?.OldStatus?.ToString() ?? "Alive", "Harvested")),
+                Meta(("grade", harvest.Grade), ("weightGram", harvest.WeightGram), ("voucherCode", voucher?.VoucherCode)),
+                photos,
+                harvest.Notes ?? voucher?.VoucherCode,
+                null));
+        }
+
         foreach (var h in statuses)
         {
             var src = (h.Source ?? "").Trim().ToLowerInvariant();
-            if (src is "transfer" or "assignment") continue;
+            if (src is "transfer" or "assignment" || mergedStatusIds.Contains(h.Id)) continue;
 
             var actorName = ActorName(h.ChangedByUserId);
             var actor = string.IsNullOrWhiteSpace(actorName)
@@ -2370,25 +2463,6 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                 media,
                 a.AnomalyNote,
                 anomaly || low ? "warning" : null));
-        }
-
-        var harvests = (await _uow.CrabHarvestHistories.FindAsync(h => h.CrabId == crabId, ct)).ToList();
-        foreach (var h in harvests)
-        {
-            events.Add(new CrabLifecycleEventDto(
-                $"HRV-{h.Id:N}",
-                crab.Id, crabCode, "HARVESTED", h.HarvestedAt,
-                "Thu hoạch",
-                string.Join(" • ", new[] { h.Grade, h.WeightGram is null ? null : $"{FmtNum(h.WeightGram)} g" }.Where(x => !string.IsNullOrWhiteSpace(x))),
-                LocAt(h.HarvestedAt),
-                Actor("USER", null, "Người dùng"),
-                "MANUAL",
-                null,
-                Changes(("status", "Alive", "Harvested")),
-                Meta(("grade", h.Grade), ("weightGram", h.WeightGram)),
-                Array.Empty<string>(),
-                h.Notes,
-                null));
         }
 
         var deaths = (await _uow.CrabMortalityRecords.FindAsync(h => h.CrabId == crabId, ct)).ToList();

@@ -3,7 +3,11 @@ using CrabSenseBE.Application.DTOs.Farm;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Interfaces;
+using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Infrastructure.Persistence;
+using CrabSenseBE.Infrastructure.Repositories;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
 using Moq;
 using CrabSenseBE.UnitTests;
 
@@ -16,6 +20,77 @@ public class FarmingServiceFilterTests
     private readonly Mock<CrabSenseBE.Application.Interfaces.IBoxQrService> _qr = new();
     private readonly Mock<IPublicImageStorage> _images = new();
 
+    [Fact]
+    public async Task CrabLifecycle_MergesHarvestStatusAndReturnsOnlyTheCrabsPhotos()
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var harvestedAt = DateTime.UtcNow.AddMinutes(-1);
+        var crab = new Crab { Code = "CRAB-TEST", Status = CrabStatus.Harvested };
+        var staff = new AppUser { Username = "staff-test", FullName = "Staff kiểm thử" };
+        var voucher = new HarvestVoucher
+        {
+            VoucherCode = "HAR-TEST",
+            TotalQuantity = 2,
+            Status = HarvestStatus.Completed,
+            PerformedByUserId = staff.Id
+        };
+        var photo = $"/api/media/{Guid.NewGuid():D}/content";
+        var otherPhoto = $"/api/media/{Guid.NewGuid():D}/content";
+        const string intakePhoto = "https://example.test/intake.jpg";
+        crab.ImageUrlsJson = JsonStringList.Serialize([photo, intakePhoto]);
+        var line = new HarvestLine
+        {
+            CrabId = crab.Id,
+            HarvestVoucherId = voucher.Id,
+            WeightGram = 123,
+            Grade = "L",
+            PhotoUrlsJson = JsonStringList.Serialize([photo])
+        };
+        var otherLine = new HarvestLine
+        {
+            CrabId = Guid.NewGuid(),
+            HarvestVoucherId = voucher.Id,
+            PhotoUrlsJson = JsonStringList.Serialize([otherPhoto])
+        };
+        db.AddRange(crab, staff, voucher, line, otherLine, new CrabHarvestHistory
+        {
+            CrabId = crab.Id,
+            HarvestLineId = line.Id,
+            HarvestedAt = harvestedAt,
+            WeightGram = 123,
+            Grade = "L"
+        }, new CrabStatusHistory
+        {
+            CrabId = crab.Id,
+            OldStatus = CrabStatus.Alive,
+            NewStatus = CrabStatus.Harvested,
+            ChangedAt = harvestedAt.AddMinutes(1),
+            ChangedByUserId = staff.Id,
+            Source = "harvest",
+            Reason = voucher.VoucherCode
+        });
+        await db.SaveChangesAsync();
+
+        var service = new FarmingService(new UnitOfWork(db), _qr.Object, _images.Object);
+        var timeline = (await service.GetCrabLifecycleEventsAsync(crab.Id, eventType: "HARVESTED")).Data!;
+        var harvest = Assert.Single(timeline.Items);
+        Assert.Equal(1, timeline.Summary.Harvest);
+        Assert.Equal("L • 123 g", harvest.Summary);
+        Assert.Equal(staff.Id, harvest.Actor.Id);
+        Assert.Equal("Staff kiểm thử", harvest.Actor.Name);
+        Assert.Equal("HAR-TEST", harvest.Note);
+        Assert.Equal(photo, Assert.Single(harvest.MediaUrls));
+
+        var profile = (await service.GetCrabProfileAsync(crab.Id)).Data!;
+        Assert.Equal(1, profile.IntakePhotoIndex);
+        Assert.Equal(intakePhoto, profile.IntakePhotoUrl);
+        crab.ImageUrlsJson = JsonStringList.Serialize([photo]);
+        await db.SaveChangesAsync();
+        profile = (await service.GetCrabProfileAsync(crab.Id)).Data!;
+        Assert.Null(profile.IntakePhotoIndex);
+        Assert.Null(profile.IntakePhotoUrl);
+    }
 
     private FarmingService Create()
     {

@@ -25,7 +25,8 @@ public interface ICrabImageService
         Guid? harvestVoucherId,
         Guid? uploadedBy,
         CancellationToken ct = default,
-        bool replace = false);
+        bool replace = false,
+        bool forHarvest = false);
 
     /// <summary>Stream one stored photo (S3/local) by index. Bucket may be private.</summary>
     Task<CrabImageContent?> GetPhotoAsync(Guid crabId, int index, CancellationToken ct = default);

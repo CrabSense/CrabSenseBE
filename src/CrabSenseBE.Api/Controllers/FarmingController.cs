@@ -447,8 +447,10 @@ public class CrabsController : ControllerBase
         Guid id,
         [FromForm] List<IFormFile>? files,
         IFormFile? file,
+        [FromQuery] bool forHarvest = false,
         CancellationToken ct = default)
-        => Ok(await _images.UploadAsync(ToImageFiles(files, file), id, harvestVoucherId: null, TryGetUserId(), ct));
+        => Ok(await _images.UploadAsync(ToImageFiles(files, file), id, harvestVoucherId: null, TryGetUserId(), ct,
+            forHarvest: forHarvest));
 
     /// <summary>[CREATE] Staff xác nhận cua thất lạc tại hộp hiện tại, giữ lịch sử và giải phóng hộp.</summary>
     [HttpPost("{id:guid}/missing")]
