@@ -226,10 +226,10 @@ public partial class AlertService : IAlertService
             // This row is tracked. Only persist the counter and timestamp, even if review
             // just closed the alert in another request.
             await _uow.SaveChangesAsync(ct);
-            if (isMolting)
+            if (isMolting || incidentType == NotificationTypeCodes.RailAiFailed)
             {
                 await _notifications.NotifyAsync(
-                    NotificationTypeCodes.CrabMolting,
+                    isMolting ? NotificationTypeCodes.CrabMolting : NotificationTypeCodes.RailAiFailed,
                     existing.Message,
                     existing.Id,
                     areaId,

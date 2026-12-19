@@ -309,7 +309,8 @@ public partial class NotificationService : INotificationService
         if (code == NotificationTypeCodes.CrabMolting) roles = [UserRole.FarmManager];
         var equipmentDisconnect = NotificationTypeCodes.EquipmentDisconnectTypes.Contains(code);
         if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
-        if (code == NotificationTypeCodes.RailCaptureFailed) roles = [UserRole.FarmAdministrator];
+        if (code is NotificationTypeCodes.RailCaptureFailed or NotificationTypeCodes.RailAiFailed)
+            roles = [UserRole.FarmAdministrator];
         if (roles.Length == 0) return;
 
         var recipients = (await _uow.Users.FindAsync(u => u.IsActive && roles.Contains(u.Role), ct)).ToList();

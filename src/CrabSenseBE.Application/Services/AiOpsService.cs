@@ -141,6 +141,13 @@ public class AiOpsService : IAiOpsService
         var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, ct)
             ?? throw AppException.NotFound("Farming row");
         await _areas.EnsureAsync(row.FarmingAreaId, manage: false, ct);
+        if (media.CrabId is not Guid imageCrabId)
+            throw AppException.Conflict("Ảnh chưa gắn mã cua. Chọn đúng cua của hộp trước khi phân tích AI.");
+        var observedAt = media.CapturedAtUtc ?? media.CreatedAt;
+        if (!await _uow.CrabBoxAllocations.AnyAsync(a => a.BoxId == box.Id
+            && a.CrabId == imageCrabId && a.StartTime <= observedAt
+            && (a.EndTime == null || observedAt < a.EndTime), ct))
+            throw AppException.Conflict("Cua trong ảnh không thuộc hộp tại thời điểm ghi nhận ảnh.");
         if (!await _uow.Crabs.AnyAsync(AiMoltingCycle.ImageOccupant(box.Id, media.CrabId), ct))
             throw AppException.Conflict("Hộp đang trống hoặc cua trong ảnh không còn ở hộp. Không gửi ảnh sang AI.");
         if (_mediaStorage is null || _moltingDetector is null)
@@ -194,8 +201,8 @@ public class AiOpsService : IAiOpsService
         await _uow.SaveChangesAsync(ct);
         if (result.Label == "molt"
             && _alerts is not null
-            && media.CreatedAt > DateTime.UtcNow - AiMoltingCycle.Window
-            && await _uow.Crabs.AnyAsync(AiMoltingCycle.ReviewableOccupant(box.Id, media.CrabId, media.CreatedAt), ct))
+            && observedAt > DateTime.UtcNow - AiMoltingCycle.Window
+            && await _uow.Crabs.AnyAsync(AiMoltingCycle.ReviewableOccupant(box.Id, imageCrabId, observedAt), ct))
         {
             await _alerts.RaiseOnceAsync(
                 MoltingIncident,

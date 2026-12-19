@@ -22,10 +22,11 @@ public sealed class RailAiQueue(
     IAlertService? alerts = null)
 {
     public const string MoltingIncident = "crab_molting";
+    public const string AiFailedIncident = NotificationTypeCodes.RailAiFailed;
 
     public async Task<bool> TryQueueAsync(Guid mediaId, CancellationToken ct = default)
     {
-        MediaAsset? media;
+        MediaAsset? media = null;
         try
         {
             media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == mediaId, ct);
@@ -34,6 +35,7 @@ public sealed class RailAiQueue(
             if (!IsUsableImage(media))
             {
                 logger.LogWarning("Ảnh ray {MediaId} không hợp lệ, không kết luận AI", mediaId);
+                await RecordFailureAsync(media, "Ảnh không hợp lệ hoặc không đọc được metadata.", ct);
                 return false;
             }
             if (media.BoxId is not Guid boxId || media.CrabId is not Guid crabId
@@ -41,11 +43,16 @@ public sealed class RailAiQueue(
                 || !await db.CrabBoxAllocations.AnyAsync(x => x.BoxId == boxId
                     && x.CrabId == crabId && x.StartTime <= capturedAt
                     && (x.EndTime == null || capturedAt < x.EndTime), ct))
+            {
+                await RecordFailureAsync(media, "Không xác định được đúng cua và hộp tại giờ chụp.", ct);
                 return false;
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Không kiểm tra được cua trong hộp của ảnh ray {MediaId}", mediaId);
+            if (media is not null)
+                await RecordFailureAsync(media, "Không kiểm tra được lịch sử cua trong hộp.", ct);
             return false;
         }
 
@@ -171,33 +178,60 @@ public sealed class RailAiQueue(
             db.AiDetections.Add(detection);
             await db.SaveChangesAsync(ct);
             if (detection.RailAlertPending) await DispatchPendingAsync(detection.Id, ct);
+            if (alerts is not null)
+                await alerts.ClearAsync(AiFailedIncident, "MediaAsset", mediaId.ToString("D"), ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Không gọi được AI cua lột cho ảnh {MediaId}", mediaId);
-            try
-            {
-                if (!await db.AiDetections.AnyAsync(x => x.MediaId == mediaId
-                    && x.InferenceJobId == null && x.Status == "completed", ct))
-                {
-                    var failed = await db.AiDetections.FirstOrDefaultAsync(x => x.MediaId == mediaId
-                        && x.InferenceJobId == null && x.Status == "failed", ct);
-                    if (failed == null)
-                    {
-                        failed = new AiDetection { MediaId = mediaId, BoxId = media.BoxId,
-                            CrabId = media.CrabId, Status = "failed", DetectionType = "molt" };
-                        db.AiDetections.Add(failed);
-                    }
-                    failed.ResultJson = JsonSerializer.Serialize(new { error = ex.Message });
-                    failed.DetectedAt = DateTime.UtcNow;
-                    await db.SaveChangesAsync(ct);
-                }
-            }
-            catch (Exception saveError) when (saveError is not OperationCanceledException)
-            {
-                logger.LogWarning(saveError, "Không ghi được lỗi AI của ảnh {MediaId}", mediaId);
-            }
+            await RecordFailureAsync(media, ex.Message, ct);
         }
+    }
+
+    private async Task RecordFailureAsync(MediaAsset media, string reason, CancellationToken ct)
+    {
+        try
+        {
+            if (await db.AiDetections.AnyAsync(x => x.MediaId == media.Id
+                && x.InferenceJobId == null && x.Status == "completed", ct)) return;
+            var failed = await db.AiDetections.FirstOrDefaultAsync(x => x.MediaId == media.Id
+                && x.InferenceJobId == null && x.Status == "failed", ct);
+            if (failed is null)
+            {
+                failed = new AiDetection { MediaId = media.Id, BoxId = media.BoxId,
+                    CrabId = media.CrabId, Status = "failed", DetectionType = "molt" };
+                db.AiDetections.Add(failed);
+            }
+            if (media.BoxId is Guid boxId)
+                failed.FarmingAreaId = await (from box in db.Boxes.AsNoTracking()
+                    join row in db.FarmingRows.AsNoTracking() on box.FarmingRowId equals row.Id
+                    where box.Id == boxId
+                    select (Guid?)row.FarmingAreaId).FirstOrDefaultAsync(ct);
+            failed.ResultJson = JsonSerializer.Serialize(new { error = reason });
+            failed.DetectedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Không ghi được lỗi AI của ảnh {MediaId}", media.Id);
+        }
+    }
+
+    public async Task EscalateFailureAsync(Guid mediaId, CancellationToken ct)
+    {
+        if (alerts is null) return;
+        var media = await db.MediaAssets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == mediaId, ct);
+        if (media?.BoxId is not Guid boxId) return;
+        var target = await (from box in db.Boxes.AsNoTracking()
+            join row in db.FarmingRows.AsNoTracking() on box.FarmingRowId equals row.Id
+            where box.Id == boxId
+            select new { box.Code, row.FarmingAreaId }).SingleOrDefaultAsync(ct);
+        if (target is null) return;
+        await alerts.RaiseOnceAsync(AiFailedIncident, "MediaAsset", mediaId.ToString("D"),
+            $"AI chưa phân tích được ảnh khung ray của hộp {target.Code} sau 15 phút. Kiểm tra ảnh và dịch vụ AI.",
+            NotificationTypeCodes.RailAiFailed, target.FarmingAreaId,
+            new Dictionary<string, string?> { ["box"] = target.Code, ["targetType"] = "box",
+                ["targetId"] = boxId.ToString("D") }, ct);
     }
 
     public async Task DispatchPendingAsync(Guid id, CancellationToken ct)

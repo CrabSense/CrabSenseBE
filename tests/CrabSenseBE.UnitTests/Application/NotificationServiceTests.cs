@@ -244,15 +244,13 @@ public class NotificationServiceTests
             return;
         }
 
-        if (confirmedCondition != null)
-        {
-            alert.ReviewCrabId = Guid.NewGuid();
-            var mismatch = await Assert.ThrowsAsync<AppException>(() => service.ConfirmMoltingAsync(
-                notification.Id, new(crab.Id, confirmedCondition), user.Id));
-            mismatch.StatusCode.Should().Be(409);
-            alert.Status.Should().Be(AlertStatus.Active);
-            addedHistories.Should().BeEmpty();
-        }
+        alert.ReviewCrabId = Guid.NewGuid();
+        var mismatch = await Assert.ThrowsAsync<AppException>(() => confirmedCondition is null
+            ? service.RejectMoltingAsync(notification.Id, crab.Id, user.Id)
+            : service.ConfirmMoltingAsync(notification.Id, new(crab.Id, confirmedCondition), user.Id));
+        mismatch.StatusCode.Should().Be(409);
+        alert.Status.Should().Be(AlertStatus.Active);
+        addedHistories.Should().BeEmpty();
         alert.ReviewCrabId = crab.Id;
         var result = confirmedCondition is null
             ? await service.RejectMoltingAsync(notification.Id, crab.Id, user.Id)

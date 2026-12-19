@@ -12,6 +12,33 @@ namespace CrabSenseBE.UnitTests.Api;
 
 public sealed class RailAiQueueMoltingTests
 {
+    [Fact]
+    public async Task Failed_rail_image_escalates_to_its_area_without_changing_crab()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var areaId = Guid.NewGuid();
+        var rowId = Guid.NewGuid();
+        var boxId = Guid.NewGuid();
+        var mediaId = Guid.NewGuid();
+        await using var db = new AppDbContext(options);
+        db.FarmingAreas.Add(new FarmingArea { Id = areaId, Code = "A", Name = "A" });
+        db.FarmingRows.Add(new FarmingRow { Id = rowId, FarmingAreaId = areaId, Code = "R", Name = "R" });
+        db.Boxes.Add(new Box { Id = boxId, FarmingRowId = rowId, Code = "BOX-1" });
+        db.MediaAssets.Add(new MediaAsset { Id = mediaId, BoxId = boxId, Notes = "rail-run:1" });
+        await db.SaveChangesAsync();
+        var alerts = new Mock<IAlertService>();
+        var queue = new RailAiQueue(db, NullLogger<RailAiQueue>.Instance, alerts: alerts.Object);
+
+        await queue.EscalateFailureAsync(mediaId, default);
+
+        alerts.Verify(x => x.RaiseOnceAsync(RailAiQueue.AiFailedIncident,
+            "MediaAsset", mediaId.ToString("D"), It.Is<string>(m => m.Contains("BOX-1")),
+            NotificationTypeCodes.RailAiFailed, areaId,
+            It.Is<IReadOnlyDictionary<string, string?>>(v => v["targetId"] == boxId.ToString("D")),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -170,7 +197,10 @@ public sealed class RailAiQueueMoltingTests
         var crab = await check.Crabs.SingleAsync();
         Assert.Equal(CrabStatus.Alive, crab.Status);
         Assert.Equal(CrabCondition.Normal, crab.Condition);
-        Assert.Empty(await check.AiDetections.ToListAsync());
+        var failed = await check.AiDetections.SingleAsync();
+        Assert.Equal("failed", failed.Status);
+        using var failure = System.Text.Json.JsonDocument.Parse(failed.ResultJson!);
+        Assert.Contains("Không xác định", failure.RootElement.GetProperty("error").GetString());
     }
 
     [Theory]
@@ -220,7 +250,8 @@ public sealed class RailAiQueueMoltingTests
             occupied ? Times.Once() : Times.Never());
         files.Verify(x => x.DownloadAsync("k", It.IsAny<CancellationToken>()),
             occupied ? Times.Once() : Times.Never());
-        Assert.Equal(occupied ? 1 : 0, await live.AiDetections.CountAsync());
+        Assert.Equal(1, await live.AiDetections.CountAsync());
+        Assert.Equal(occupied ? "completed" : "failed", (await live.AiDetections.SingleAsync()).Status);
         Assert.True(await live.MediaAssets.AnyAsync(media => media.Id == mediaId));
         alerts.Verify(x => x.RaiseOnceAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
