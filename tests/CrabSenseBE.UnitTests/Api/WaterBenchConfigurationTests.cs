@@ -9,6 +9,16 @@ namespace CrabSenseBE.UnitTests.Api;
 public sealed class WaterBenchConfigurationTests
 {
     [Fact]
+    public void BothBoardsMustBelongToTheScopedApprovedSet()
+    {
+        const string master = "waterbench-master-012345abcdef";
+        const string slave = "waterbench-slave-123456abcdef";
+        Assert.True(WaterBenchConfiguration.MatchesBoards([master,slave], master,slave));
+        Assert.False(WaterBenchConfiguration.MatchesBoards([master,master], master,slave));
+        Assert.False(WaterBenchConfiguration.MatchesBoards([slave], master,slave));
+    }
+
+    [Fact]
     public void DailyCalendarMatchesKiosk()
     {
         Assert.Equal(new[]{"00:10","23:59"},WaterBenchConfiguration.Times(new[]{"23:59","00:10"},true,5));

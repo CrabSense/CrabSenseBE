@@ -42,12 +42,15 @@ builder.Host.UseSerilog();
 // ─── Application + Infrastructure DI ───────────────────────────────────────
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<WaterBenchTwinFeed>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddApplication(builder.Configuration);
 builder.Services.AddHostedService<WaterBatchScheduleWorker>();
 builder.Services.AddHostedService<RailScheduleWorker>();
+builder.Services.AddHostedService<KioskHdf5BackupWorker>();
 // 2026-11-29 20:15 (+07): đưa ảnh khung ray vào hàng AI.
 builder.Services.AddScoped<RailAiQueue>();
+builder.Services.AddHostedService<RailAlertRetryWorker>();
 builder.Services.AddHttpClient<WaterAiClient>().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<ICrabMoltingDetectionClient, CrabMoltingDetectionClient>(client =>
     client.Timeout = TimeSpan.FromSeconds(90))
@@ -181,6 +184,16 @@ builder.Services.AddHealthChecks()
         tags: ["ready"]);
 
 var app = builder.Build();
+
+// Trust the scheme only from loopback or the explicitly configured reverse proxy.
+var forwarding = new Microsoft.AspNetCore.Builder.ForwardedHeadersOptions
+{
+    ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto,
+    ForwardLimit = 1
+};
+if (System.Net.IPAddress.TryParse(builder.Configuration["WebSession:TrustedProxy"], out var proxy))
+    forwarding.KnownProxies.Add(proxy);
+app.UseForwardedHeaders(forwarding);
 
 // ─── Middleware pipeline ─────────────────────────────────────────────────────
 // Serilog phải nằm NGOÀI ExceptionMiddleware: exception nghiệp vụ (400/404) được

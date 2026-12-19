@@ -30,9 +30,9 @@ public class TraceabilityController : ControllerBase
     [Authorize(Roles = AppRoles.FarmStaff)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> EnsureFrozenLotQr(
+    public IActionResult EnsureFrozenLotQr(
         Guid frozenLotId, CancellationToken ct)
-        => Ok(await _service.EnsureFrozenLotQrAsync(frozenLotId, ct));
+        => StatusCode(StatusCodes.Status410Gone, "Product QR workflow retired. Use the FC barcode.");
 
     /// <summary>[READ] Lấy QR data của lô cấp đông.</summary>
     [HttpGet("api/frozen-lots/{frozenLotId:guid}/qr")]
@@ -67,9 +67,9 @@ public class TraceabilityController : ControllerBase
     [Authorize(Roles = AppRoles.FarmStaff)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> EnsureHarvestVoucherQr(
+    public IActionResult EnsureHarvestVoucherQr(
         Guid voucherId, CancellationToken ct)
-        => Ok(await _service.EnsureHarvestVoucherQrAsync(voucherId, ct));
+        => StatusCode(StatusCodes.Status410Gone, "Product QR workflow retired. Use the FC barcode.");
 
     /// <summary>[READ] Lấy QR data của phiếu thu hoạch.</summary>
     [HttpGet("api/harvest-vouchers/{voucherId:guid}/qr")]
@@ -98,26 +98,26 @@ public class TraceabilityController : ControllerBase
     /// <summary>[DECISION] FM phê duyệt gán QR sản phẩm/lô đông.</summary>
     [HttpPost("api/traceability-qrs/{qrId:guid}/approve")]
     [Authorize(Roles = AppRoles.FarmManager)]
-    public async Task<IActionResult> ApproveQr(
+    public IActionResult ApproveQr(
         Guid qrId,
         [FromBody] ApproveQrAssignmentRequest request,
         CancellationToken ct)
-        => Ok(await _service.ApproveQrAsync(qrId, request, ct));
+        => StatusCode(StatusCodes.Status410Gone, "Product QR workflow retired. Use the FC barcode.");
 
     /// <summary>[DECISION] FM từ chối gán QR sản phẩm/lô đông.</summary>
     [HttpPost("api/traceability-qrs/{qrId:guid}/reject")]
     [Authorize(Roles = AppRoles.FarmManager)]
-    public async Task<IActionResult> RejectQr(
+    public IActionResult RejectQr(
         Guid qrId,
         [FromBody] RejectQrAssignmentRequest request,
         CancellationToken ct)
-        => Ok(await _service.RejectQrAsync(qrId, request, ct));
+        => StatusCode(StatusCodes.Status410Gone, "Product QR workflow retired. Use the FC barcode.");
 
     /// <summary>[READ] FM xem QR sản phẩm cũ/mới đang chờ rà soát trong khu được phân công.</summary>
     [HttpGet("api/traceability-qrs/pending-review")]
     [Authorize(Roles = AppRoles.FarmManager)]
-    public async Task<IActionResult> GetPendingReview(CancellationToken ct)
-        => Ok(await _service.GetPendingReviewAsync(ct));
+    public IActionResult GetPendingReview(CancellationToken ct)
+        => StatusCode(StatusCodes.Status410Gone, "Product QR workflow retired. Use the FC barcode.");
 
     // ─────────────────────────────────────────────────────────────────────────
     // Traceability (public)

@@ -319,6 +319,9 @@ public sealed class CrabLotStockingSummaryReviewDto
     public CrabLotStockingSummaryDto?
         Summary { get; set; }
 
+    /// <summary>Validated, read-only historical approval snapshot.</summary>
+    public CrabLotStockingSummaryDto? ApprovedSummary { get; set; }
+
     public CrabLotStockingSummaryValidityDto
         Validity { get; set; } = new();
 

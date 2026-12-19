@@ -524,7 +524,9 @@ public sealed class RailsController : ControllerBase
             return denied;
         if (form.File is not { Length: > 0 })
             return BadRequest(ApiResponse.Fail("Thiếu tệp ảnh."));
-        var ticket = await _desk.PrepareImageAsync(form.DeviceCode, form.BoxId, form.RunId, ct);
+        if (form.CapturedAtUtc is null)
+            return BadRequest(ApiResponse.Fail("Thiếu thời điểm chụp ảnh từ Kiosk."));
+        var ticket = await _desk.PrepareImageAsync(form.DeviceCode, form.BoxId, form.RunId, ct, form.CapturedAtUtc?.UtcDateTime);
         if (ticket.ExistingMediaId is Guid existing)
             return Ok(ApiResponse<Guid>.Ok(existing));
 
@@ -533,7 +535,6 @@ public sealed class RailsController : ControllerBase
         {
             await _desk.ReportAsync(new RailReport(
                 form.DeviceCode, "image", form.BoxId, stored, ticket.RunId, form.X, form.Z), ct);
-            await ai.TryQueueAsync(stored, ct);
             return Ok(ApiResponse<Guid>.Ok(stored));
         }
 
@@ -559,6 +560,7 @@ public sealed class RailsController : ControllerBase
             {
                 // 2026-12-02 14:20 (+07): ảnh khung ray đi cùng đường với ảnh thu hoạch (thư mục công khai,
                 // file nhỏ qua Apps Script), vì thư mục riêng tư cần Shared Drive còn VPS chưa có.
+                CapturedAtUtc = form.CapturedAtUtc?.UtcDateTime,
                 ServerFolder = ticket.DriveFolder,
                 AllowPublicServerFolder = true
             },
@@ -578,7 +580,6 @@ public sealed class RailsController : ControllerBase
             await media.DeleteAsync(mediaId, CancellationToken.None);
             throw;
         }
-        await ai.TryQueueAsync(mediaId, ct);
         return Ok(ApiResponse<Guid>.Ok(mediaId));
     }
 
@@ -713,6 +714,7 @@ public sealed record RailReportBody(
 
 public sealed class RailImageForm
 {
+    public DateTimeOffset? CapturedAtUtc { get; set; }
     public string DeviceCode { get; set; } = string.Empty;
     public Guid BoxId { get; set; }
     public Guid? RunId { get; set; }

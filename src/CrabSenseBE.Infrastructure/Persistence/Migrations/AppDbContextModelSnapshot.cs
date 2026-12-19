@@ -61,6 +61,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.AiDetection", b =>
                 {
+                    b.Property<bool>("RailAlertPending").HasColumnType("boolean");
+
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
@@ -402,6 +404,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.Alert", b =>
                 {
+                    b.Property<Guid?>("ReviewCrabId").HasColumnType("uuid");
+
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
@@ -1389,6 +1393,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("AiPrediction")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("PlannedStockingBoxId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("BoxId")
                         .HasColumnType("uuid");
 
@@ -1851,6 +1858,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("PlannedQuantity")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 
@@ -4507,6 +4517,83 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.ToTable("Invoices", "be");
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.KioskArchivePolicy", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("AppliedVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("FailedVersion")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IncludeSensors")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IncludeUps")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IncludeWaterBench")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("IntervalMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("KeepLocalDays")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LastApplyError")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("LastApplyErrorAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastReportAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("LastUploadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long?>("LocalFreeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("MaxFileMiB")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("OldestSampleAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("PendingFiles")
+                        .HasColumnType("integer");
+
+                    b.Property<long?>("QueuedSamples")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid?>("RequestedSealId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("KioskArchivePolicies", "be");
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.KioskCredential", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4534,6 +4621,79 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasIndex("KioskId");
 
                     b.ToTable("KioskCredentials", "be");
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.KioskHdf5File", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("BackedUpAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("BackupAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("BackupFailed")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DriveStorageKey")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("FarmingAreaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("FileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("FileSizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("FromUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("KioskCode")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("KioskId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ObjectName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("SampleCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int?>("SourceMask")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("SourceScanAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ToUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FarmingAreaId", "FromUtc");
+
+                    b.HasIndex("KioskId", "FileId")
+                        .IsUnique();
+
+                    b.ToTable("KioskHdf5Files", "be");
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.KioskProvisioningCode", b =>
@@ -4575,6 +4735,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.MediaAsset", b =>
                 {
+                    b.Property<DateTime?>("CapturedAtUtc").HasColumnType("timestamp with time zone");
+
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
@@ -8476,6 +8638,15 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("SalesOrder");
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.KioskArchivePolicy", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.FarmKiosk", null)
+                        .WithOne()
+                        .HasForeignKey("CrabSenseBE.Domain.Entities.KioskArchivePolicy", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.KioskCredential", b =>

@@ -15,8 +15,6 @@ namespace CrabSenseBE.Application.Services;
 /// </summary>
 public class UserAdminService : IUserAdminService
 {
-    private const int MinPasswordLength = 8;
-
     private readonly IUnitOfWork _uow;
 
     public UserAdminService(IUnitOfWork uow) => _uow = uow;
@@ -283,13 +281,7 @@ private async Task<ApiResponse> ResetPasswordCoreAsync(
     Guid callerId,
     CancellationToken ct)
 {
-    if (string.IsNullOrWhiteSpace(newPassword)
-        || newPassword.Length < MinPasswordLength)
-    {
-        throw AppException.BadRequest(
-            $"The new password must contain at least " +
-            $"{MinPasswordLength} characters.");
-    }
+    PasswordPolicy.ValidateReplacement(newPassword);
 
     var user = await _uow.Users.GetByIdAsync(id, ct)
         ?? throw AppException.NotFound("User");
@@ -303,6 +295,11 @@ private async Task<ApiResponse> ResetPasswordCoreAsync(
         throw AppException.Forbidden(
             "You cannot manage this account.");
     }
+
+    // System administrator recovery is handled by platform operations.
+    // The authenticated change-password flow remains available.
+    if (user.Role == UserRole.SystemAdministrator)
+        throw AppException.Forbidden("System administrator recovery requires platform operations.");
 
     // Calculate the new security versions before mutation.
     var nextRefreshTokenVersion =
@@ -406,13 +403,12 @@ private async Task<ApiResponse> ResetPasswordCoreAsync(
                 ct: ct);
         }
 
+        var phone = AccountIdentityGuard.NormalizePhone(request.Phone);
         // Update employee information
         user.FullName = fullName;
         user.Email = email;
 
-        user.Phone = string.IsNullOrWhiteSpace(request.Phone)
-            ? null
-            : request.Phone.Trim();
+        user.Phone = phone;
 
         user.UpdatedAt = DateTime.UtcNow;
 

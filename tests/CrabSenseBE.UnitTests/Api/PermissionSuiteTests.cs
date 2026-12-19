@@ -103,6 +103,9 @@ public sealed class PermissionSuiteTests : IAsyncLifetime
 
         uow.SetupSerializableExecution<ApiResponse<FarmingAreaDto>>();
         uow.SetupSerializableExecution<ApiResponse>();
+        uow.SetupSerializableExecution<ApiResponse<BoxDto>>();
+        uow.SetupSerializableExecution<ApiResponse<FarmingRowDto>>();
+        uow.SetupSerializableExecution<ApiResponse<IReadOnlyList<BoxDto>>>();
 
         uow.SetupAuthorizationGraph(
             users: users.Values,

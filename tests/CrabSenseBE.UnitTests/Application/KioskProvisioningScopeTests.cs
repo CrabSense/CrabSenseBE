@@ -54,18 +54,21 @@ public sealed class KioskProvisioningScopeTests
         uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    [Fact]
-    public async Task Reusing_rail_board_requires_revocation_and_confirmation_and_allows_binding_back()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reusing_rail_board_requires_revocation_and_confirmation_and_allows_binding_back(bool crossesArea)
     {
         var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
         var kiosk = new FarmKiosk { Code = "KIOSK-011", FarmingAreaId = Guid.NewGuid() };
+        var sourceKiosk = crossesArea ? new FarmKiosk { Code = "KIOSK-012", FarmingAreaId = Guid.NewGuid() } : kiosk;
         const string boardCode = "RailCam-8546";
         const string mac = "80:F1:B2:D6:85:46";
         var original = new Device
         {
             DeviceCode = boardCode, Name = "Original", DeviceType = "esp32-rail",
             EdgeState = "Approved", MacAddress = mac, CredentialHash = "old-key",
-            KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
+            KioskId = sourceKiosk.Id, FarmingAreaId = sourceKiosk.FarmingAreaId
         };
         var target = new Device
         {
@@ -73,9 +76,11 @@ public sealed class KioskProvisioningScopeTests
             EdgeState = "Unprovisioned", KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
         };
         var inventory = new[] { original, target };
+        var sourceRail = new CameraRail { ControllerDeviceId = original.Id, KioskId = sourceKiosk.Id, FarmingAreaId = sourceKiosk.FarmingAreaId };
         var history = new EdgeCommand { DeviceCode = boardCode, Status = "acknowledged" };
         var kiosks = new Mock<IRepository<FarmKiosk>>();
         kiosks.Setup(repo => repo.GetByIdAsync(kiosk.Id, It.IsAny<CancellationToken>())).ReturnsAsync(kiosk);
+        kiosks.Setup(repo => repo.GetByIdAsync(sourceKiosk.Id, It.IsAny<CancellationToken>())).ReturnsAsync(sourceKiosk);
         var devices = new Mock<IRepository<Device>>();
         devices.Setup(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) => inventory.Single(item => item.Id == id));
@@ -87,22 +92,36 @@ public sealed class KioskProvisioningScopeTests
         uow.Setup(unit => unit.FarmKiosks).Returns(kiosks.Object);
         uow.Setup(unit => unit.Devices).Returns(devices.Object);
         uow.Setup(unit => unit.EdgeCommands).Returns(commands.Object);
-        uow.Setup(unit => unit.CameraRails).Returns(Mock.Of<IRepository<CameraRail>>());
+        var rails = new Mock<IRepository<CameraRail>>();
+        rails.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CameraRail, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<CameraRail, bool>> predicate, CancellationToken _) => predicate.Compile()(sourceRail));
+        uow.Setup(unit => unit.CameraRails).Returns(rails.Object);
         uow.Setup(unit => unit.ExecuteSerializableAsync(It.IsAny<Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>>>(), It.IsAny<CancellationToken>()))
             .Returns((Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>> operation, CancellationToken token) => operation(token));
 
         var service = new KioskProvisioningService(uow.Object, current.Object);
-        var scope = await service.GetRailBindingScopeAsync(target.Id);
+        var standardScope = await service.GetRailBindingScopeAsync(target.Id);
+        var scope = standardScope with { AllowCrossAreaReuse = crossesArea };
         var blocked = await Assert.ThrowsAsync<RailBoardInUseException>(() => service.BindPreparedRailAsync(scope, mac, reuseOwnerId: original.Id));
         Assert.False(blocked.CanReuse);
         Assert.Contains(original.Name, blocked.Message);
         Assert.Equal(boardCode, original.DeviceCode);
 
         await service.RejectControllerAsync(original.Id);
+        if (crossesArea)
+            await Assert.ThrowsAsync<AppException>(() => service.BindPreparedRailAsync(standardScope, mac, reuseOwnerId: original.Id));
         var pending = await Assert.ThrowsAsync<RailBoardInUseException>(() => service.BindPreparedRailAsync(scope, mac));
         Assert.True(pending.CanReuse);
         Assert.Equal(original.Id, pending.OwnerId);
 
+        if (crossesArea)
+        {
+            sourceRail.CurrentKind = "capture";
+            var active = await Assert.ThrowsAsync<RailBoardInUseException>(() => service.BindPreparedRailAsync(scope, mac, reuseOwnerId: original.Id));
+            Assert.False(active.CanReuse);
+            Assert.Equal(mac, original.MacAddress);
+            sourceRail.CurrentKind = null;
+        }
         await service.BindPreparedRailAsync(scope, mac, reuseOwnerId: original.Id);
         Assert.Equal(scope.ProfileCode, target.DeviceCode);
         Assert.Equal(mac, target.MacAddress);
@@ -111,9 +130,12 @@ public sealed class KioskProvisioningScopeTests
         Assert.Equal(boardCode, original.DeviceCode);
         Assert.Equal(original.DeviceCode, history.DeviceCode);
         Assert.Equal("Revoked", original.EdgeState);
+        Assert.Equal(sourceKiosk.Id, original.KioskId);
+        Assert.Equal(sourceKiosk.FarmingAreaId, original.FarmingAreaId);
+        Assert.Equal(original.Id, sourceRail.ControllerDeviceId);
         await Assert.ThrowsAsync<AppException>(() => service.ApproveControllerAsync(original.Id));
 
-        var restore = await service.GetRailBindingScopeAsync(original.Id);
+        var restore = (await service.GetRailBindingScopeAsync(original.Id)) with { AllowCrossAreaReuse = crossesArea };
         await Assert.ThrowsAsync<RailBoardInUseException>(() => service.BindPreparedRailAsync(restore, mac, reuseOwnerId: target.Id));
         await service.RejectControllerAsync(target.Id);
         await service.BindPreparedRailAsync(restore, mac, reuseOwnerId: target.Id);

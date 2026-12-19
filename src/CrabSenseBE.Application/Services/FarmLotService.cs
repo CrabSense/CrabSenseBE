@@ -14,12 +14,15 @@ public class FarmLotService : IFarmLotService
 {
     private readonly IUnitOfWork _uow;
     private readonly IPublicImageStorage _images;
+    private readonly IInboundMediaStorage? _inbound;
     private readonly FarmAreaScope _areas;
 
-    public FarmLotService(IUnitOfWork uow, IPublicImageStorage images, ICurrentUserService? currentUser)
+    public FarmLotService(IUnitOfWork uow, IPublicImageStorage images, ICurrentUserService? currentUser,
+        IInboundMediaStorage? inbound = null)
     {
         _uow = uow;
         _images = images;
+        _inbound = inbound;
         _areas = new FarmAreaScope(uow, currentUser);
     }
 
@@ -187,20 +190,24 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         if (string.IsNullOrWhiteSpace(name))
         {
             throw AppException.BadRequest(
-                "Name is required.");
+                "Vui lòng nhập tên lô.");
         }
 
         if (name.Length > 128)
         {
             throw AppException.BadRequest(
-                "Crab lot name must not exceed 128 characters.");
+                "Tên lô không được vượt quá 128 ký tự.");
         }
+
+        var supplierName = ValidateSupplierName(req.SupplierName);
 
         if (req.Quantity <= 0)
         {
             throw AppException.BadRequest(
-                "Quantity is required and must be > 0.");
+                "Số lượng cua phải lớn hơn 0.");
         }
+        if (req.Quantity >= 1000)
+            throw AppException.BadRequest("Số lượng cua phải nhỏ hơn 1.000 con.");
 
         if (req.DeadOnArrival < 0
             || req.DeadOnArrival > req.Quantity)
@@ -249,6 +256,10 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             maximum: maximumIndividualWeight,
             zeroAsNull: true);
 
+        ValidateInboundWeightConsistency(
+            req.Quantity, totalWeightKg, weightMinGram, weightMaxGram,
+            requireTotal: true);
+
         if (req.WeightMinGram is > 0m
             && req.WeightMaxGram is > 0m
             && req.WeightMinGram.Value > req.WeightMaxGram.Value)
@@ -282,6 +293,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         var areaIds = await RequireCreateAreasAsync(
             req,
             ct);
+        CrabLotAreaPlanValidator.Validate(req.AreaPlan, areaIds, req.Quantity);
 
         if (areaIds.Count > 0
             && _uow.CrabLotAreas is null)
@@ -319,8 +331,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             ImportDate = importDate,
             Quantity = req.Quantity,
 
-            SupplierName = TrimOrNull(
-                req.SupplierName),
+            SupplierName = supplierName,
 
             TotalWeightKg = totalWeightKg,
             WeightMinGram = weightMinGram,
@@ -356,7 +367,8 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         await AddAreaLinksAsync(
             lot.Id,
             areaIds,
-            ct);
+            ct,
+            req.AreaPlan);
 
         await ConfigAudit.WriteAsync(
             _uow,
@@ -387,6 +399,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
     placed,
     links) with
 {
+    AreaPlan = req.AreaPlan,
     RegistrationTargetQuantity =
         Math.Max(
             0,
@@ -447,21 +460,22 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
 
         EnsureWorkflowFieldsUnchanged(lot, req);
 
-        var hasInspectionAssignment =
-            await HasInspectionAssignmentAsync(lot.Id, ct);
+        if (lot.Status != CrabLotStatuses.Pending || lot.StockedAt.HasValue ||
+            await HasInspectionAssignmentAsync(lot.Id, ct) ||
+            await _uow.Crabs.CountAsync(c => c.CrabLotId == lot.Id, ct) > 0)
+            throw AppException.Conflict("Chỉ sửa lô đang chờ, chưa phân công kiểm tra và chưa thả cua.");
 
-        if (hasInspectionAssignment)
-        {
-            EnsureInspectionProtectedFieldsUnchanged(
-                lot,
-                req,
-                links);
-        }
+        var existingPlan = await _uow.CrabLotAreas.FindAsync(
+            link => link.CrabLotId == lot.Id && link.PlannedQuantity.HasValue, ct);
+        if (existingPlan.Any() &&
+            ((req.Quantity.HasValue && req.Quantity != lot.Quantity) ||
+             (req.FarmingAreaIds is not null &&
+              !req.FarmingAreaIds.ToHashSet().SetEquals(existingPlan.Select(link => link.FarmingAreaId)))))
+            throw AppException.Conflict("Lô đã có kế hoạch phân bổ. Không thể thay đổi số lượng hoặc khu qua thao tác sửa thông tin lô.");
 
         IReadOnlyList<Guid>? replacementAreas = null;
 
-        if (req.FarmingAreaIds is not null &&
-            !hasInspectionAssignment)
+        if (req.FarmingAreaIds is not null)
         {
             replacementAreas =
                 await ValidateAreaLinkReplacementAsync(
@@ -475,22 +489,42 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         {
             var name = req.Name.Trim();
             if (string.IsNullOrWhiteSpace(name))
-                throw AppException.BadRequest("Name cannot be empty.");
+                throw AppException.BadRequest("Vui lòng nhập tên lô.");
+            if (name.Length > 128)
+                throw AppException.BadRequest("Tên lô không được vượt quá 128 ký tự.");
             lot.Name = name;
         }
-        if (req.ImportDate is { } d && d != default) lot.ImportDate = d;
+        if (req.ImportDate is { } d && d != default &&
+            NormalizeImportDate(d) != NormalizeImportDate(lot.ImportDate))
+            throw AppException.Conflict("Ngày giờ nhập đã được cố định khi tạo lô.");
         if (req.Quantity is int q)
         {
-            if (q <= 0) throw AppException.BadRequest("Quantity must be > 0.");
+            if (q <= 0) throw AppException.BadRequest("Số lượng cua phải lớn hơn 0.");
+            if (q >= 1000) throw AppException.BadRequest("Số lượng cua phải nhỏ hơn 1.000 con.");
             lot.Quantity = q;
         }
-        if (req.SupplierName is not null) lot.SupplierName = TrimOrNull(req.SupplierName);
-        if (req.TotalWeightKg is not null) lot.TotalWeightKg = PositiveOrNull(req.TotalWeightKg);
-        if (req.WeightMinGram is not null) lot.WeightMinGram = PositiveOrNull(req.WeightMinGram);
-        if (req.WeightMaxGram is not null) lot.WeightMaxGram = PositiveOrNull(req.WeightMaxGram);
-        if (req.UnitPriceVndPerKg is not null) lot.UnitPriceVndPerKg = NonNegOrNull(req.UnitPriceVndPerKg);
-        if (req.ShippingCostVnd is not null) lot.ShippingCostVnd = NonNegOrNull(req.ShippingCostVnd);
-        if (req.OtherCostVnd is not null) lot.OtherCostVnd = NonNegOrNull(req.OtherCostVnd);
+        if (req.SupplierName is not null) lot.SupplierName = ValidateSupplierName(req.SupplierName);
+        if (req.Quantity is not null || req.TotalWeightKg is not null ||
+            req.WeightMinGram is not null || req.WeightMaxGram is not null)
+        {
+            var total = req.TotalWeightKg is null ? lot.TotalWeightKg :
+                NormalizeInboundDecimal(req.TotalWeightKg, nameof(req.TotalWeightKg),
+                    3, 999_999_999.999m, zeroAsNull: true);
+            var minimum = req.WeightMinGram is null ? lot.WeightMinGram :
+                NormalizeInboundDecimal(req.WeightMinGram, nameof(req.WeightMinGram),
+                    2, 99_999_999.99m, zeroAsNull: true);
+            var maximum = req.WeightMaxGram is null ? lot.WeightMaxGram :
+                NormalizeInboundDecimal(req.WeightMaxGram, nameof(req.WeightMaxGram),
+                    2, 99_999_999.99m, zeroAsNull: true);
+            ValidateInboundWeightConsistency(lot.Quantity, total, minimum, maximum,
+                requireTotal: req.TotalWeightKg is not null);
+            lot.TotalWeightKg = total;
+            lot.WeightMinGram = minimum;
+            lot.WeightMaxGram = maximum;
+        }
+        if (req.UnitPriceVndPerKg is not null) lot.UnitPriceVndPerKg = NormalizeInboundDecimal(req.UnitPriceVndPerKg, nameof(req.UnitPriceVndPerKg), 2, 999_999_999_999.99m);
+        if (req.ShippingCostVnd is not null) lot.ShippingCostVnd = NormalizeInboundDecimal(req.ShippingCostVnd, nameof(req.ShippingCostVnd), 2, 999_999_999_999.99m);
+        if (req.OtherCostVnd is not null) lot.OtherCostVnd = NormalizeInboundDecimal(req.OtherCostVnd, nameof(req.OtherCostVnd), 2, 999_999_999_999.99m);
         if (req.Condition is not null) lot.Condition = ParseCondition(req.Condition);
         if (req.DeadOnArrival is int dead)
         {
@@ -499,32 +533,15 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
             lot.DeadOnArrival = dead;
         }
 
-        // Preserve the legacy quantity validation for lots that
-        // do not yet have an inspection assignment.
-        //
-        // Inspected lots must use their accepted actual quantities
-        // during the dedicated stocking and registration workflow.
-        if (!hasInspectionAssignment)
-        {
-            var registeredCount = await _uow.Crabs.CountAsync(
-                crab => crab.CrabLotId == lot.Id,
-                ct);
-
-            if ((long)lot.Quantity <
-                (long)registeredCount + lot.DeadOnArrival)
-            {
-                throw AppException.Conflict(
-                    $"Quantity cannot be less than RegisteredCount " +
-                    $"({registeredCount}) plus DeadOnArrival " +
-                    $"({lot.DeadOnArrival}).");
-            }
-        }
+        if (lot.DeadOnArrival > lot.Quantity)
+            throw AppException.BadRequest("DeadOnArrival cannot exceed Quantity.");
 
         if (req.Notes is not null)
             lot.Notes = TrimOrNull(req.Notes);
         if (replacementAreas is not null)
             await ReplaceAreaLinksAsync(lot.Id, replacementAreas, ct);
         RecalcDerived(lot);
+        ValidateDerivedAmounts(lot);
         lot.ConcurrencyVersion++;
         _uow.CrabLots.Update(lot);
         await ConfigAudit.WriteAsync(
@@ -595,6 +612,9 @@ public async Task<ApiResponse> DeleteLotAsync(
                 "A closed crab lot must be preserved " +
                 "to protect its lifecycle history and reporting snapshot.");
         }
+
+        if (lot.Status != CrabLotStatuses.Pending || lot.StockedAt.HasValue)
+            throw AppException.Conflict("Chỉ xóa lô đang chờ, chưa thả cua.");
 
         if (await HasInspectionAssignmentAsync(lot.Id, ct))
         {
@@ -763,38 +783,47 @@ return ApiResponse<CrabLotDto>.Ok(
             throw AppException.Conflict("Không thể thêm ảnh cho Crab Lot đã kết thúc.");
 
         var existing = JsonStringList.Parse(lot.ImageUrlsJson);
-        if (existing.Count + files.Count > ImageUploadRules.MaxUrls)
-            throw AppException.BadRequest($"A crab lot can have at most {ImageUploadRules.MaxUrls} images.");
+        if (existing.Count + files.Count > ImageUploadRules.MaxFiles)
+            throw AppException.BadRequest($"Mỗi lô chỉ được có tối đa {ImageUploadRules.MaxFiles} ảnh.");
 
         var folder = MediaFolderPath.Join(MediaFolderPath.InboundRoot, lot.LotCode);
         var results = new List<CrabImageDto>(files.Count);
         var urls = new List<string>(files.Count);
+        var localUploads = new List<string>();
 
+        try
+        {
         foreach (var file in files)
         {
-            var uploaded = await _images.UploadAsync(
-                file.Data, file.FileName, file.ContentType, folder, ct);
-            var url = MediaPhotoResolver.PublicUrl(uploaded);
-
-            await _uow.MediaAssets.AddAsync(new MediaAsset
+            var uploaded = _inbound is null
+                ? await _images.UploadAsync(file.Data, file.FileName, file.ContentType, folder, ct)
+                : await _inbound.UploadAsync(file.Data, file.FileName, file.ContentType,
+                    MediaStorageLayout.Canonicalize(folder), ct, publicRead: false);
+            if (_inbound is not null) localUploads.Add(uploaded.StorageKey);
+            var asset = new MediaAsset
             {
                 Category = "image",
                 FileName = file.FileName,
                 ContentType = string.IsNullOrWhiteSpace(file.ContentType) ? "image/jpeg" : file.ContentType,
                 SizeBytes = uploaded.SizeBytes,
-                Provider = _images.ProviderName,
+                Provider = _inbound?.ProviderName ?? _images.ProviderName,
                 StorageKey = uploaded.StorageKey,
                 WebViewLink = uploaded.WebViewLink,
                 WebContentLink = uploaded.WebContentLink,
-                ShareLink = url,
-                IsShared = true,
+                IsShared = _inbound is null,
                 RelatedEntityType = "CrabLot",
                 RelatedEntityId = lot.Id,
                 Notes = "crab-lot-image",
                 UploadedBy = uploadedBy
-            }, ct);
+            };
+            var url = _inbound is null
+                ? MediaPhotoResolver.PublicUrl(uploaded)
+                : MediaReferenceGuard.ContentUrl(asset.Id);
+            if (_inbound is null) asset.ShareLink = url;
 
-            results.Add(new CrabImageDto(url, uploaded.StorageKey, file.FileName, _images.ProviderName, uploaded.SizeBytes));
+            await _uow.MediaAssets.AddAsync(asset, ct);
+
+            results.Add(new CrabImageDto(url, string.Empty, file.FileName, asset.Provider, uploaded.SizeBytes));
             urls.Add(url);
         }
 
@@ -811,8 +840,8 @@ return ApiResponse<CrabLotDto>.Ok(
             JsonStringList.Merge(
                 lot.ImageUrlsJson,
                 urls,
-                ImageUploadRules.MaxUrls),
-            ImageUploadRules.MaxUrls);
+                ImageUploadRules.MaxFiles),
+            ImageUploadRules.MaxFiles);
 
         lot.UpdatedAt = DateTime.UtcNow;
 
@@ -830,6 +859,17 @@ return ApiResponse<CrabLotDto>.Ok(
             throw AppException.Conflict(
                 "The crab lot was concurrently modified. " +
                 "Reload the current crab lot state before uploading again.");
+        }
+        }
+        catch (Exception original) when (_inbound is not null && localUploads.Count > 0)
+        {
+            var errors = new List<Exception> { original };
+            foreach (var key in localUploads)
+                try { await _inbound.DeleteAsync(key, CancellationToken.None); }
+                catch (Exception cleanup) { errors.Add(cleanup); }
+            if (errors.Count > 1)
+                throw new AggregateException("Image upload failed and cleanup was incomplete.", errors);
+            throw;
         }
 
         return ApiResponse<IReadOnlyList<CrabImageDto>>.Ok(
@@ -870,10 +910,16 @@ return ApiResponse<CrabLotDto>.Ok(
         if (index >= urls.Count) return null;
         var url = urls[index];
         var assetMatch = assets.FirstOrDefault(a =>
+            (MediaReferenceGuard.TryParseContentId(url, out var id) && a.Id == id) ||
             string.Equals(a.ShareLink, url, StringComparison.OrdinalIgnoreCase)
             || string.Equals(a.WebContentLink, url, StringComparison.OrdinalIgnoreCase)
             || string.Equals(a.WebViewLink, url, StringComparison.OrdinalIgnoreCase));
 
+        if (_inbound is not null && assetMatch?.Provider == "Local" && !assetMatch.IsShared)
+        {
+            var stream = await _inbound.DownloadAsync(assetMatch.StorageKey, ct);
+            return new CrabImageContent(stream, assetMatch.ContentType, assetMatch.FileName);
+        }
         return await MediaPhotoResolver.OpenAsync(_images, url, assetMatch, ct);
     }
 
@@ -895,6 +941,17 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
     ArgumentNullException.ThrowIfNull(response);
 
     ct.ThrowIfCancellationRequested();
+
+    var visibleIds = response.FarmingAreaIds?.ToHashSet() ?? new HashSet<Guid>();
+    if (_uow.CrabLotAreas is not null)
+    {
+        var planLinks = await _uow.CrabLotAreas.FindAsync(
+            link => link.CrabLotId == lot.Id && link.PlannedQuantity.HasValue, ct);
+        var plan = planLinks.Where(link => visibleIds.Contains(link.FarmingAreaId))
+            .Select(link => new CrabLotAreaPlanDto(link.FarmingAreaId, link.PlannedQuantity!.Value))
+            .ToList();
+        if (plan.Count > 0) response = response with { AreaPlan = plan };
+    }
 
     // Preserve existing partial-scope information boundaries.
     if (response.IsPartialScope)
@@ -1264,7 +1321,8 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
         return requested;
     }
 
-    private async Task AddAreaLinksAsync(Guid lotId, IEnumerable<Guid> areaIds, CancellationToken ct)
+    private async Task AddAreaLinksAsync(Guid lotId, IEnumerable<Guid> areaIds, CancellationToken ct,
+        IReadOnlyList<CrabLotAreaPlanDto>? plan = null)
     {
         if (_uow.CrabLotAreas is null) return;
         foreach (var areaId in areaIds.Distinct())
@@ -1272,7 +1330,8 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
             await _uow.CrabLotAreas.AddAsync(new CrabLotArea
             {
                 CrabLotId = lotId,
-                FarmingAreaId = areaId
+                FarmingAreaId = areaId,
+                PlannedQuantity = plan?.FirstOrDefault(item => item.FarmingAreaId == areaId)?.Quantity
             }, ct);
         }
     }
@@ -1614,96 +1673,6 @@ return assignment.TargetQuantity;
 }
 
 
-    /// <summary>
-    /// Prevents generic lot updates from modifying inbound information
-    /// protected by an existing inspection assignment.
-    ///
-    /// Unchanged values remain valid for API compatibility.
-    /// </summary>
-    private static void EnsureInspectionProtectedFieldsUnchanged(
-        CrabLot lot,
-        UpdateCrabLotRequest request,
-        IReadOnlyDictionary<Guid, List<Guid>> links)
-    {
-        if (request.Quantity.HasValue &&
-            request.Quantity.Value != lot.Quantity)
-        {
-            throw AppException.Conflict(
-                "Declared quantity cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.DeadOnArrival.HasValue &&
-            request.DeadOnArrival.Value != lot.DeadOnArrival)
-        {
-            throw AppException.Conflict(
-                "Declared dead-on-arrival quantity cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.Condition is not null &&
-            !string.Equals(
-                ParseCondition(request.Condition),
-                lot.Condition,
-                StringComparison.Ordinal))
-        {
-            throw AppException.Conflict(
-                "Declared condition cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.ImportDate.HasValue &&
-            request.ImportDate.Value != default &&
-            request.ImportDate.Value != lot.ImportDate)
-        {
-            throw AppException.Conflict(
-                "Import date cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.SupplierName is not null &&
-            !string.Equals(
-                TrimOrNull(request.SupplierName),
-                lot.SupplierName,
-                StringComparison.Ordinal))
-        {
-            throw AppException.Conflict(
-                "Supplier information cannot be changed " +
-                "after an inspection assignment has been created.");
-        }
-
-        if (request.FarmingAreaIds is not null)
-        {
-            if (request.FarmingAreaIds.Any(
-                    areaId => areaId == Guid.Empty))
-            {
-                throw AppException.BadRequest(
-                    "Farming area identifiers must not be empty.");
-            }
-
-            if (!links.TryGetValue(
-                    lot.Id,
-                    out var currentAreaIds) ||
-                currentAreaIds.Count == 0)
-            {
-                throw AppException.Conflict(
-                    "The inspected crab lot does not have " +
-                    "valid farming area assignments.");
-            }
-
-            var requestedAreaIds =
-                request.FarmingAreaIds.ToHashSet();
-
-            if (!requestedAreaIds.SetEquals(currentAreaIds))
-            {
-                throw AppException.Conflict(
-                    "Farming area assignments cannot be changed " +
-                    "after an inspection assignment has been created.");
-            }
-        }
-    }
-
-
     private static DateTime NormalizeImportDate(DateTime? value)
     {
         if (!value.HasValue || value.Value == default)
@@ -1723,6 +1692,36 @@ return assignment.TargetQuantity;
             _ => throw AppException.BadRequest(
                 "Invalid import date.")
         };
+    }
+
+    private static void ValidateInboundWeightConsistency(
+        int quantity, decimal? totalKg, decimal? minimum, decimal? maximum,
+        bool requireTotal)
+    {
+        const decimal maxGramPerCrab = 5000m;
+        if (requireTotal && totalKg is not > 0m)
+            throw AppException.BadRequest("Tổng trọng lượng phải lớn hơn 0.");
+
+        if (minimum > maxGramPerCrab || maximum > maxGramPerCrab)
+            throw AppException.BadRequest(
+                "Trọng lượng mỗi cua không được vượt 5.000 g.");
+
+        if (minimum is > 0m && maximum is > 0m && minimum > maximum)
+            throw AppException.BadRequest(
+                "Trọng lượng tối thiểu không được lớn hơn tối đa.");
+
+        if (quantity <= 0 || totalKg is not > 0m) return;
+
+        var totalGram = totalKg.Value * 1000m;
+        if (totalGram > quantity * maxGramPerCrab)
+            throw AppException.BadRequest(
+                "Tổng trọng lượng không được vượt 5.000 g × số lượng cua.");
+        if (minimum is > 0m && totalGram < quantity * minimum.Value)
+            throw AppException.BadRequest(
+                "Trọng lượng trung bình thấp hơn mức tối thiểu.");
+        if (maximum is > 0m && totalGram > quantity * maximum.Value)
+            throw AppException.BadRequest(
+                "Trọng lượng trung bình cao hơn mức tối đa.");
     }
 
     private static decimal? NormalizeInboundDecimal(
@@ -1917,12 +1916,20 @@ return assignment.TargetQuantity;
         };
     }
 
+    private static string ValidateSupplierName(string? value)
+    {
+        var name = value?.Trim() ?? "";
+        if (name.Length == 0)
+            throw AppException.BadRequest("Vui lòng nhập nhà cung cấp.");
+        if (name.Length > 128)
+            throw AppException.BadRequest("Tên nhà cung cấp không được vượt quá 128 ký tự.");
+        return name;
+    }
+
     private static string? TrimOrNull(string? v)
         => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
 
     private static decimal? PositiveOrNull(decimal? v)
         => v is > 0 ? v : null;
 
-    private static decimal? NonNegOrNull(decimal? v)
-        => v is >= 0 ? v : null;
 }

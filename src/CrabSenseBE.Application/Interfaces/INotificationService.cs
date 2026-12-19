@@ -6,6 +6,8 @@ namespace CrabSenseBE.Application.Interfaces;
 /// <summary>Thông báo in-app / telegram / zalo (dispatch stub có log delivery).</summary>
 public interface INotificationService
 {
+    Task<ApiResponse<IEnumerable<NotificationDto>>> GetPageAsync(Guid userId, bool unreadOnly,
+        bool includeMolting, bool activeMoltingOnly, int page, int pageSize, bool oldestFirst, CancellationToken ct);
     Task<ApiResponse<IEnumerable<NotificationDto>>> GetByUserAsync(
         Guid userId, bool unreadOnly = false, CancellationToken ct = default, bool includeMolting = false,
         bool activeMoltingOnly = false);
@@ -14,6 +16,8 @@ public interface INotificationService
         Guid id, Guid userId, bool isSystemAdmin = false, CancellationToken ct = default, bool includeMolting = false);
     Task<ApiResponse> RejectMoltingAsync(
         Guid notificationId, Guid crabId, Guid userId, CancellationToken ct = default);
+    Task<ApiResponse> ConfirmMoltingAsync(
+        Guid notificationId, ConfirmMoltingNotificationRequest request, Guid userId, CancellationToken ct = default);
     Task<ApiResponse> MarkAllReadAsync(
         Guid userId, CancellationToken ct = default, bool includeMolting = false);
 
@@ -26,6 +30,7 @@ public interface INotificationService
 
     Task<ApiResponse<PushTokenDto>> RegisterPushTokenAsync(
         Guid userId, RegisterPushTokenRequest req, CancellationToken ct = default);
+    Task<ApiResponse> ReleasePushAsync(ReleasePushRequest request, CancellationToken ct = default);
     Task<ApiResponse> UnregisterPushTokenAsync(
         Guid userId, string token, CancellationToken ct = default);
     Task<ApiResponse<IEnumerable<PushTokenDto>>> GetPushTokensAsync(

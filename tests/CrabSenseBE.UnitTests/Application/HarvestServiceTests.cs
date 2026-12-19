@@ -249,10 +249,16 @@ public class HarvestServiceTests
                     true,
                     MoltConfirmed: moltConfirmed,
                     CarapaceLengthMm: omitMeasurements ? null : 72m,
-                    CarapaceWidthMm: omitMeasurements ? null : 61m)
+                    CarapaceWidthMm: omitMeasurements ? null : 61m, ExpectedBoxId: boxId)
             },
-            FarmingAreaId: areaId);
+            FarmingAreaId: areaId, RequestId: Guid.NewGuid());
 
+        HarvestVoucher? committed = null;
+        voucherRepo.Setup(r => r.GetByIdAsync(request.RequestId.Value, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => committed);
+        voucherRepo.Setup(r => r.AddAsync(It.IsAny<HarvestVoucher>(), It.IsAny<CancellationToken>()))
+            .Callback<HarvestVoucher, CancellationToken>((v, _) => committed = v)
+            .Returns(Task.CompletedTask);
         var notifications = new Mock<INotificationService>();
         HarvestSizeConfiguration? configuration = null;
         FarmHarvestSizeVersion? newVersion = null;
@@ -287,8 +293,27 @@ public class HarvestServiceTests
             return;
         }
 
-        var result = await service.CreateAsync(request);
+        if (asStaff)
+            notifications.Setup(n => n.NotifyAsync(NotificationTypeCodes.DirectHarvestRecorded,
+                It.IsAny<string>(), null, areaId, null, null, It.IsAny<CancellationToken>(), null))
+                .ThrowsAsync(new InvalidOperationException("Notification offline"));
+        var expires = openLot.ExpiryDate;
+        openLot.ExpiryDate = now.Date.AddDays(-2);
+        (await Assert.ThrowsAsync<AppException>(() => service.CreateAsync(request))).StatusCode.Should().Be(409);
+        openLot.ExpiryDate = expires;
+        var moved = request with { Lines = request.Lines!.Select(l => l with { ExpectedBoxId = Guid.NewGuid() }).ToList() };
+        (await Assert.ThrowsAsync<AppException>(() => service.CreateAsync(moved))).StatusCode.Should().Be(409);
 
+        var result = await service.CreateAsync(request);
+        committed.Should().NotBeNull();
+        lineRepo.Setup(r => r.FindAsync(
+            It.IsAny<System.Linq.Expressions.Expression<Func<HarvestLine, bool>>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(committed!.Lines.ToList());
+        var replay = await service.CreateAsync(request);
+        replay.Data!.Id.Should().Be(request.RequestId.Value);
+        (await Assert.ThrowsAsync<AppException>(() => service.CreateAsync(request with { Notes = "changed" })))
+            .StatusCode.Should().Be(409);
+        _uow.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
         result.Success.Should().BeTrue();
         result.Data!.VoucherCode.Should().StartWith("HAR-");
         result.Data.Lines.Should().ContainSingle().Which.Grade.Should().Be(sizeChanged ? "M" : "XXL");

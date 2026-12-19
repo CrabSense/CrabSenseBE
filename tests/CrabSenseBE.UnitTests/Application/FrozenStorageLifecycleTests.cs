@@ -157,7 +157,18 @@ public sealed class FrozenStorageLifecycleTests
         var currentUser = new Mock<ICurrentUserService>();
         var service = new FrozenStorageService(uow.Object, currentUser.Object, new Mock<INotificationService>().Object);
 
+        foreach (var state in new[] { "PendingInbound", "Legacy" })
+        {
+            item.StockState = state;
+            var denied = await Assert.ThrowsAsync<AppException>(
+                () => service.GetPublicCrabTraceabilityByBarcodeAsync("fc-abc123"));
+            Assert.Equal(404, denied.StatusCode);
+        }
+        item.StockState = "Available";
         var result = await service.GetPublicCrabTraceabilityByBarcodeAsync("fc-abc123");
+        Assert.Equal(item.ExpiryDate, result.Data!.ExpiryDate);
+        item.StockState = "Dispatched";
+        Assert.True((await service.GetPublicCrabTraceabilityByBarcodeAsync("fc-abc123")).Success);
 
         result.Success.Should().BeTrue();
         result.Data!.CrabCode.Should().Be("CRAB-0001");

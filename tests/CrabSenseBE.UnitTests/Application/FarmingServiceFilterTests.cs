@@ -23,6 +23,9 @@ public class FarmingServiceFilterTests
             ApiResponse<FarmingAreaDto>>();
 
         _uow.SetupSerializableExecution<ApiResponse>();
+        _uow.SetupSerializableExecution<ApiResponse<BoxDto>>();
+        _uow.SetupSerializableExecution<ApiResponse<FarmingRowDto>>();
+        _uow.SetupSerializableExecution<ApiResponse<IReadOnlyList<BoxDto>>>();
 
         return new FarmingService(
             _uow.Object,
@@ -30,6 +33,37 @@ public class FarmingServiceFilterTests
             _images.Object);
     }
 
+
+    [Fact]
+    public async Task AvailabilitySeparatesMaintenanceClosedAndOccupiedBoxes()
+    {
+        var area = new FarmingArea { Id = Guid.NewGuid(), Name = "A", IsActive = true };
+        var row = new FarmingRow { Id = Guid.NewGuid(), FarmingAreaId = area.Id, Name = "R", IsActive = true };
+        var closed = new FarmingRow { Id = Guid.NewGuid(), FarmingAreaId = area.Id, Name = "S", IsActive = false };
+        var boxes = new[] {
+            new Box { Id = Guid.NewGuid(), Code = "B1", FarmingRowId = row.Id, Status = "empty" },
+            new Box { Id = Guid.NewGuid(), Code = "B2", FarmingRowId = row.Id, Status = "maintenance" },
+            new Box { Id = Guid.NewGuid(), Code = "B3", FarmingRowId = row.Id, Status = "active", IsOccupied = true },
+            new Box { Id = Guid.NewGuid(), Code = "B4", FarmingRowId = closed.Id, Status = "empty" }
+        };
+        _uow.Setup(u => u.FarmingAreas).Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() => new[] { area }).Object);
+        _uow.Setup(u => u.FarmingRows).Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() => new[] { row, closed }).Object);
+        _uow.Setup(u => u.Boxes).Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() => boxes).Object);
+        _uow.Setup(u => u.Crabs).Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() => Array.Empty<Crab>()).Object);
+        _uow.Setup(u => u.CrabBoxAllocations).Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() =>
+            new[] { new CrabBoxAllocation { BoxId = boxes[2].Id } }).Object);
+        var snapshot = (await Create().GetAvailabilityAsync(null, null)).Data!;
+        snapshot.EmptyBoxCount.Should().Be(1);
+        snapshot.OccupiedBoxCount.Should().Be(1);
+        snapshot.UnavailableBoxCount.Should().Be(2);
+        snapshot.SuggestedNextEmptyBox!.Code.Should().Be("B1");
+        var closeArea = () => Create().UpdateAreaAsync(area.Id, new UpdateFarmingAreaRequest("A", Status: "Closed"));
+        var closeRow = () => Create().UpdateRowAsync(row.Id, new UpdateFarmingRowRequest("R", Status: "Closed"));
+        (await closeArea.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
+        (await closeRow.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
+        area.IsActive.Should().BeTrue();
+        row.IsActive.Should().BeTrue();
+    }
 
     [Fact]
     public async Task GetAreas_FiltersBySearchAndActive()
@@ -64,14 +98,11 @@ public class FarmingServiceFilterTests
             new Box { Id = Guid.NewGuid(), FarmingRowId = rowId, Code = "A02", Status = "empty", IsOccupied = false },
             new Box { Id = Guid.NewGuid(), FarmingRowId = rowId, Code = "B01", Status = "active", IsOccupied = true }
         };
-        var boxRepo = new Mock<IRepository<Box>>();
-        boxRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(boxes);
-        var rowRepo = new Mock<IRepository<FarmingRow>>();
-        rowRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { new FarmingRow { Id = rowId, FarmingAreaId = areaId, Name = "R1" } });
-        var areaRepo = new Mock<IRepository<FarmingArea>>();
-        areaRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { new FarmingArea { Id = areaId, Name = "A1" } });
+        var boxRepo = AuthorizationFixtureExtensions.AuthorizationRepository(() => boxes);
+        var rowRepo = AuthorizationFixtureExtensions.AuthorizationRepository(() =>
+            new[] { new FarmingRow { Id = rowId, FarmingAreaId = areaId, Name = "R1" } });
+        var areaRepo = AuthorizationFixtureExtensions.AuthorizationRepository(() =>
+            new[] { new FarmingArea { Id = areaId, Name = "A1" } });
 
         _uow.Setup(u => u.Boxes).Returns(boxRepo.Object);
         _uow.Setup(u => u.FarmingRows).Returns(rowRepo.Object);

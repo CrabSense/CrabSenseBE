@@ -22,6 +22,7 @@ public class AlertThreshold : BaseEntity
 /// <summary>Cảnh báo phát sinh — MOD-SYS</summary>
 public class Alert : BaseEntity
 {
+    public Guid? ReviewCrabId { get; set; }
     public Guid? SensorId { get; set; }
     public Guid? AlertThresholdId { get; set; }
     /// <summary>Khu được chụp tại thời điểm phát sinh. Null = legacy chưa đủ bằng chứng.</summary>
@@ -34,6 +35,7 @@ public class Alert : BaseEntity
     public string? SourceId { get; set; }
     public string Message { get; set; } = string.Empty;
     public AlertSeverity Severity { get; set; } = AlertSeverity.Warning;
+    [System.ComponentModel.DataAnnotations.ConcurrencyCheck]
     public AlertStatus Status { get; set; } = AlertStatus.Active;
     public decimal? TriggerValue { get; set; }
     public DateTime? AcknowledgedAt { get; set; }

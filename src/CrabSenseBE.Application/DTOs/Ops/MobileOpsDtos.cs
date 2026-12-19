@@ -54,7 +54,8 @@ public record CreateFarmOperationRequest(
     int? ActivityBefore = null,
     int? ActivityAfter = null,
     int? FeedingDurationMinutes = null,
-    string? CameraId = null);
+    string? CameraId = null,
+    Guid? Id = null);
 
 public record UpdateFarmOperationRequest(
     string? Type = null,

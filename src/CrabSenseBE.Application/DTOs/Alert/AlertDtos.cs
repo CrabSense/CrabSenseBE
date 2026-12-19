@@ -51,7 +51,7 @@ public record AlertDto(
     int OccurrenceCount = 1,
     DateTime? LastOccurredAt = null,
     string? IncidentId = null,
-    string? EvidenceImageUrl = null);
+    string? EvidenceImageUrl = null, string? IncidentType = null);
 
 public record AcknowledgeAlertRequest(Guid? UserId);
 
@@ -64,16 +64,30 @@ public record ResolveAlertRequest(
 
 public record StartProcessingRequest(Guid? UserId = null);
 
-public record AlertUnreadCountDto(int Count, int UnreadCount);
+public record AlertUnreadCountDto(int Count, int UnreadCount)
+{
+    public int OpenCount { get; init; } = Count;
+}
+
+public sealed class AlertWindow
+{
+    public int? Page { get; set; }
+    public int? PageSize { get; set; }
+    public DateTimeOffset? From { get; set; }
+    public DateTimeOffset? To { get; set; }
+    public bool OldestFirst { get; set; }
+    public bool Requested => Page.HasValue || PageSize.HasValue || From.HasValue || To.HasValue || OldestFirst;
+}
 
 // --- Thông báo ---
 public record NotificationDto(
     Guid Id, Guid UserId, Guid? AlertId, string Title, string Body,
     string Channel, bool IsRead, DateTime CreatedAt, string? TypeCode = null,
     string? EvidenceImageUrl = null, string? TargetType = null,
-    Guid? TargetId = null, Guid? TargetAreaId = null);
+    Guid? TargetId = null, Guid? TargetAreaId = null, DateTime? MoltingReviewExpiresAt = null);
 
 public record RejectMoltingNotificationRequest(Guid CrabId);
+public record ConfirmMoltingNotificationRequest(Guid CrabId, string Condition);
 
 // --- Quy tắc thông báo (admin) ---
 public record NotificationRuleDto(
@@ -124,7 +138,8 @@ public record UpdateNotificationChannelRequest(
 public record TestNotificationChannelRequest(string? Title = null, string? Body = null);
 
 public record RegisterPushTokenRequest(
-    string Token, string Platform = "android", string? DeviceId = null);
+    string Token, string Platform = "android", string? DeviceId = null, string? RemovalKey = null);
+public record ReleasePushRequest(string RemovalKey);
 
 public record PushTokenDto(
     Guid Id, Guid UserId, string Token, string Platform, string? DeviceId, bool IsActive, DateTime LastSeenAt);

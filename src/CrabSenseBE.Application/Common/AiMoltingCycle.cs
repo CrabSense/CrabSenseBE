@@ -8,6 +8,18 @@ public static class AiMoltingCycle
 {
     public static readonly TimeSpan Window = TimeSpan.FromHours(3);
 
+    // Use the first open alert for a box, even if the notification feed is unavailable.
+    public static DateTime? FirstOpenAlert(IEnumerable<Alert> alerts, DateTime now, DateTime since = default) =>
+        alerts.Where(a => (a.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress)
+                && a.CreatedAt >= since && a.CreatedAt <= now)
+            .Select(a => (DateTime?)a.CreatedAt).Min();
+
+    public static DateTime? ActiveDeadline(IEnumerable<Alert> alerts, DateTime now, DateTime since = default)
+    {
+        var deadline = FirstOpenAlert(alerts, now, since) + Window;
+        return deadline > now ? deadline : null;
+    }
+
     public static Expression<Func<Crab, bool>> ImageOccupant(Guid boxId, Guid? taggedCrabId) =>
         crab => crab.BoxId == boxId
             && (taggedCrabId == null || crab.Id == taggedCrabId)
@@ -16,31 +28,12 @@ public static class AiMoltingCycle
                 || crab.Status == CrabStatus.Quarantined
                 || crab.Status == CrabStatus.PendingDeath);
 
-    public static (bool Changed, bool Started) ApplyDetection(
-        Crab crab, string label, DateTime observedAt, DateTime now)
-    {
-        if (crab.Status != CrabStatus.Alive || observedAt <= crab.MoltedAt)
-            return default;
-
-        if (crab.MoltingStartedAt is DateTime previousStart)
-        {
-            // Require a fresh normal result before starting another cycle after a timeout.
-            if (label != "normal" || observedAt <= previousStart + Window)
-                return default;
-
-            crab.MoltingStartedAt = null;
-            crab.UpdatedAt = now;
-            return (true, false);
-        }
-
-        if (label != "molt")
-            return default;
-
-        crab.Status = CrabStatus.Molting;
-        crab.Condition = CrabCondition.Molting;
-        crab.MoltingStage = "molting";
-        crab.MoltingStartedAt = now;
-        crab.UpdatedAt = now;
-        return (true, true);
-    }
+    public static Expression<Func<Crab, bool>> ReviewableOccupant(
+        Guid boxId, Guid? taggedCrabId, DateTime observedAt) =>
+        crab => crab.BoxId == boxId
+            && (taggedCrabId == null || crab.Id == taggedCrabId)
+            && crab.Status == CrabStatus.Alive
+            && crab.Condition != CrabCondition.Softshell
+            && crab.StockedAt <= observedAt
+            && (crab.MoltedAt == null || crab.MoltedAt < observedAt);
 }

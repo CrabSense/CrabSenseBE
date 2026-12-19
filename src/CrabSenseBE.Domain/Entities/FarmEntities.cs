@@ -95,6 +95,8 @@ public class Crab : BaseEntity
     // PostgreSQL increments on every update; never supplied by API clients.
     public long ConcurrencyVersion { get; set; }
     public Guid? BoxId { get; set; }
+    /// <summary>Box selected during registration, before stocking approval.</summary>
+    public Guid? PlannedStockingBoxId { get; set; }
     public Guid CrabLotId { get; set; }
 
     /// <summary>Mã cua hệ thống: CRAB-0001… Không sửa từ client.</summary>
@@ -162,7 +164,7 @@ public int? InitialRegistrationDataVersion { get; set; }
     public DateTime StockedAt { get; set; }
     public string MoltingStage { get; set; } = string.Empty;
     public DateTime? MoltedAt { get; set; }
-    /// <summary>Mốc chu kỳ AI gần nhất. Sau khi hết hạn, giữ mốc tới khi có ảnh bình thường mới hoặc xác nhận lột.</summary>
+    /// <summary>Mốc chu kỳ từ luồng AI cũ. Hạn xác nhận hiện lấy theo thời điểm tạo cảnh báo.</summary>
     public DateTime? MoltingStartedAt { get; set; }
     public CrabStatus Status { get; set; } = CrabStatus.Alive;
     /// <summary>Trạng thái Owner: Normal / Premolt / Molting / Softshell / Problem / Dead / Harvested.</summary>
@@ -280,6 +282,8 @@ public class CrabLotArea : BaseEntity
     public Guid CrabLotId { get; set; }
     public CrabLot? CrabLot { get; set; }
     public Guid FarmingAreaId { get; set; }
+    /// <summary>Declared allocation plan; null for historical links without a plan.</summary>
+    public int? PlannedQuantity { get; set; }
     public FarmingArea? FarmingArea { get; set; }
 }
 

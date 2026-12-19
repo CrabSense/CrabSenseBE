@@ -26,6 +26,7 @@ public class MediaService : IMediaService
 
     private readonly IUnitOfWork _uow;
     private readonly IMediaStorageService _storage;
+    private readonly IInboundMediaStorage? _inbound;
     private readonly MediaAssetAreaGuard _areaGuard;
     private readonly FarmAreaScope _areas;
     // 2026-12-02 14:45 (+07): true chỉ cho kiosk gửi ảnh khung ray bằng khóa trại (không có người đăng nhập).
@@ -36,11 +37,13 @@ public class MediaService : IMediaService
         IUnitOfWork uow,
         IMediaStorageService storage,
         ICurrentUserService? currentUser = null,
-        bool trustedEdge = false)
+        bool trustedEdge = false,
+        IInboundMediaStorage? inbound = null)
     {
         _trustedEdge = trustedEdge;
         _uow = uow;
         _storage = storage;
+        _inbound = inbound;
         _areaGuard = new MediaAssetAreaGuard(uow, currentUser);
         _areas = new FarmAreaScope(uow, currentUser);
     }
@@ -111,6 +114,7 @@ public class MediaService : IMediaService
 
             var asset = new MediaAsset
             {
+                CapturedAtUtc = meta.CapturedAtUtc,
                 Category = category,
                 FileName = safeFileName,
                 ContentType = validatedContentType,
@@ -220,6 +224,9 @@ public class MediaService : IMediaService
                 "Water batch evidence must remain private.");
         }
 
+        if (asset.Provider == "Local" && !asset.IsShared && _inbound is not null)
+            throw AppException.Forbidden("Ảnh lưu riêng trên máy chủ không hỗ trợ chia sẻ công khai.");
+
         var link = await _storage.EnsureShareLinkAsync(
             asset.StorageKey,
             ct);
@@ -252,9 +259,10 @@ public class MediaService : IMediaService
             ?? throw AppException.NotFound("MediaAsset");
         await _areaGuard.EnsureAsync(asset, ct);
         var expected = await WaterBenchReadGuard.ExpectedDigestAsync(_uow, asset, ct);
+        var storage = StorageFor(asset);
         if (!asset.IsShared)
-            await _storage.EnsurePrivateAccessAsync(asset.StorageKey, ct);
-        var content = await _storage.DownloadAsync(asset.StorageKey, ct);
+            await storage.EnsurePrivateAccessAsync(asset.StorageKey, ct);
+        var content = await storage.DownloadAsync(asset.StorageKey, ct);
         if (expected is not null)
         {
             await using var source = content;
@@ -299,7 +307,7 @@ public class MediaService : IMediaService
                 "deletion requires a reviewed retention workflow.");
         }
 
-        await _storage.DeleteAsync(
+        await StorageFor(asset).DeleteAsync(
             asset.StorageKey,
             ct);
 
@@ -309,6 +317,9 @@ public class MediaService : IMediaService
 
         return ApiResponse.Ok("Deleted.");
     }
+
+    private IMediaStorageService StorageFor(MediaAsset asset)
+        => asset.Provider == "Local" && _inbound is not null ? _inbound : _storage;
 
 
     private static MediaAssetDto Map(MediaAsset a) => new(

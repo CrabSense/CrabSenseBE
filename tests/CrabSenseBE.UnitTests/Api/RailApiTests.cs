@@ -243,6 +243,7 @@ public sealed class RailApiTests
                 { new StringContent(seed.DeviceCode), "deviceCode" },
                 { new StringContent(seed.BoxId.ToString()), "boxId" },
                 { new StringContent(runId.ToString()), "runId" },
+                { new StringContent(DateTime.UtcNow.ToString("O")), "capturedAtUtc" },
                 { file, "file", "shot.jpg" }
             };
         }
@@ -279,17 +280,7 @@ public sealed class RailApiTests
         var stored = Assert.Single(storage.Files.Keys);
         Assert.Contains("02_NuoiCua/AREA-H/DAY-H/H-01/", stored, StringComparison.Ordinal);
         Assert.Contains($"/KhungRay/RAY-H/{runId:N}/", stored, StringComparison.Ordinal);
-        var jobs = await check.AiInferenceJobs.ToListAsync();
-        if (occupied)
-        {
-            var job = Assert.Single(jobs);
-            Assert.Equal(mediaId, job.MediaId);
-            Assert.Equal(media.DeviceId, job.DeviceId);
-        }
-        else
-        {
-            Assert.Empty(jobs);
-        }
+        Assert.Empty(await check.AiInferenceJobs.ToListAsync());
     }
 
     // 2026-11-29 23:06 (+07): kho ảnh trục trặc không được làm kiosk bỏ ảnh; gửi lại không tải trùng.
@@ -550,6 +541,7 @@ public sealed class RailApiTests
             { new StringContent(seed.DeviceCode), "deviceCode" },
             { new StringContent(seed.BoxId.ToString()), "boxId" },
             { new StringContent(runId.ToString()), "runId" },
+            { new StringContent(DateTime.UtcNow.ToString("O")), "capturedAtUtc" },
             { file, "file", "shot.jpg" }
         };
     }

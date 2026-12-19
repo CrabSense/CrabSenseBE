@@ -188,6 +188,17 @@ public class AuthServiceRegisterTests
                 ? _managerId
                 : null);
 
+    [Theory]
+    [InlineData(" 1234567 ")]
+    [InlineData("界界界界界界界界界界界界界界界界界界界界界界界界界")]
+    public async Task RegistrationEnforcesPasswordPolicyBeforeCreatingAccount(string password)
+    {
+        var request = Request("FarmAdministrator") with { Password = password };
+        await Assert.ThrowsAsync<AppException>(() => Create().RegisterAsync(
+            request, UserRole.SystemAdministrator, _systemAdministratorId));
+        Assert.Null(_createdUser);
+    }
+
     [Fact]
     public async Task SystemAdministrator_CanCreateFarmAdministratorWithoutAreas()
     {

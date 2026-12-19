@@ -593,6 +593,7 @@ public sealed class CreateFarmingRowPermissionTests : IAsyncLifetime
             .ReturnsAsync((Guid id, CancellationToken _) => users.GetValueOrDefault(id));
 
         var uow = new Mock<IUnitOfWork>();
+        uow.SetupSerializableExecution<ApiResponse<FarmingRowDto>>();
         uow.Setup(u => u.FarmingAreas).Returns(areas.Object);
         uow.Setup(u => u.FarmingRows).Returns(rows.Object);
         uow.Setup(u => u.Users).Returns(userRepo.Object);
@@ -735,6 +736,9 @@ public sealed class FarmStructurePermissionTests : IAsyncLifetime
         alerts.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<Alert>());
 
         var uow = new Mock<IUnitOfWork>();
+        uow.SetupSerializableExecution<ApiResponse<BoxDto>>();
+        uow.SetupSerializableExecution<ApiResponse<FarmingRowDto>>();
+        uow.SetupSerializableExecution<ApiResponse<IReadOnlyList<BoxDto>>>();
         uow.Setup(u => u.FarmingAreas).Returns(areas.Object);
         uow.Setup(u => u.FarmingRows).Returns(rows.Object);
         uow.Setup(u => u.Boxes).Returns(boxes.Object);
@@ -983,6 +987,9 @@ public sealed class FarmAreaScopePermissionTests : IAsyncLifetime
 
         uow.SetupSerializableExecution<ApiResponse<FarmingAreaDto>>();
         uow.SetupSerializableExecution<ApiResponse>();
+        uow.SetupSerializableExecution<ApiResponse<BoxDto>>();
+        uow.SetupSerializableExecution<ApiResponse<FarmingRowDto>>();
+        uow.SetupSerializableExecution<ApiResponse<IReadOnlyList<BoxDto>>>();
 
         uow.Setup(u => u.FarmingAreas).Returns(areaRepo.Object);
         uow.Setup(u => u.FarmingRows).Returns(rowRepo.Object);

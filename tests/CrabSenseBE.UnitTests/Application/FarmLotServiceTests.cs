@@ -48,6 +48,20 @@ public FarmLotServiceTests()
 
 
 
+    [Theory]
+    [InlineData(-1, 400)]
+    [InlineData(999999999999, 400)]
+    public async Task UpdateRejectsNegativeCostOrCalculatedOverflow(long cost, int expected)
+    {
+        var lot = new CrabLot { Id = Guid.NewGuid(), Name = "A", LotCode = "L1", TotalWeightKg = 2, Quantity = 5 };
+        _uow.Setup(x => x.CrabLots).Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() => new[] { lot }).Object);
+        _uow.Setup(x => x.CrabLotAreas).Returns(RepoWithAll<CrabLotArea>().Object);
+        _uow.Setup(x => x.Crabs).Returns(RepoWithAll<Crab>().Object);
+        var update = () => Create().UpdateLotAsync(lot.Id, new UpdateCrabLotRequest(UnitPriceVndPerKg: cost));
+        (await update.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(expected);
+        _uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task CreateLot_StoresDeclaredQuantity_AndComputesAvgAndCost()
     {
@@ -130,6 +144,8 @@ public FarmLotServiceTests()
             new CreateCrabLotRequest(
                 Name: "Invalid stocking timestamp",
                 Quantity: 10,
+                SupplierName: "Supplier A",
+                TotalWeightKg: 2m,
                 LotCode: "LOT-INVALID-STOCKED-AT",
                 StockedAt: DateTime.UtcNow));
 
@@ -273,6 +289,8 @@ public async Task CreateLot_DuplicateCode_ThrowsConflict()
             new CreateCrabLotRequest(
                 Name: "Duplicate crab lot",
                 Quantity: 10,
+                SupplierName: "Supplier A",
+                TotalWeightKg: 2m,
                 LotCode: "LOT-001")));
 
     exception.StatusCode.Should().Be(409);
@@ -443,6 +461,32 @@ public async Task CreateLot_DuplicateCode_ThrowsConflict()
     }
 
     [Fact]
+    public async Task UpdateLot_ImportDateCannotBeChanged()
+    {
+        var lot = new CrabLot
+        {
+            Id = Guid.NewGuid(), LotCode = "LOT-DATE", Name = "Lô",
+            Quantity = 10, Status = CrabLotStatuses.Pending,
+            ImportDate = new DateTime(2026, 12, 1, 8, 30, 0, DateTimeKind.Utc)
+        };
+        var lots = new Mock<IRepository<CrabLot>>();
+        lots.Setup(repo => repo.GetByIdAsync(lot.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(lot);
+        _uow.Setup(unit => unit.CrabLots).Returns(lots.Object);
+        _uow.Setup(unit => unit.CrabLotAreas).Returns(RepoWithAll<CrabLotArea>().Object);
+        _uow.Setup(unit => unit.CrabLotInspectionAssignments)
+            .Returns(RepoWithAll<CrabLotInspectionAssignment>().Object);
+        _uow.Setup(unit => unit.Crabs).Returns(RepoWithAll<Crab>().Object);
+
+        var act = () => Create().UpdateLotAsync(lot.Id,
+            new UpdateCrabLotRequest(ImportDate: lot.ImportDate.AddHours(1)));
+        var error = await act.Should().ThrowAsync<AppException>();
+        error.Which.StatusCode.Should().Be(409);
+        lot.ImportDate.Should().Be(new DateTime(2026, 12, 1, 8, 30, 0, DateTimeKind.Utc));
+        _uow.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
 public async Task UpdateLot_WorkflowFieldsCannotBeChangedDirectly()
 {
     var lot = new CrabLot
@@ -564,6 +608,8 @@ public async Task CreateLot_InvalidInboundData_IsRejectedWithoutPersistence()
     var validRequest = new CreateCrabLotRequest(
         Name: "Inbound validation lot",
         Quantity: 100,
+        SupplierName: "Supplier A",
+        TotalWeightKg: 20m,
         LotCode: "LOT-VALIDATION");
 
     var invalidRequests = new[]
@@ -658,7 +704,8 @@ public async Task CreateLot_DerivedCostExceedsPrecision_IsRejectedWithoutPersist
 
     var request = new CreateCrabLotRequest(
         Name: "Derived cost overflow",
-        Quantity: 1000,
+        Quantity: 999,
+        SupplierName: "Supplier A",
         LotCode: "LOT-COST-OVERFLOW",
         TotalWeightKg: 2000m,
         UnitPriceVndPerKg: 1_000_000_000m);

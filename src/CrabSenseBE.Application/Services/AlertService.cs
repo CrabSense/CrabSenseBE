@@ -14,7 +14,7 @@ namespace CrabSenseBE.Application.Services;
 /// 3) CheckDisconnects: sensor/device không thấy quá N phút → Alert.
 /// 4) Enriched AlertDto cho Mobile Alerts Command Center.
 /// </summary>
-public class AlertService : IAlertService
+public partial class AlertService : IAlertService
 {
     private readonly IUnitOfWork _uow;
     private readonly INotificationService _notifications;
@@ -94,154 +94,6 @@ public class AlertService : IAlertService
             "DeleteAlertThreshold", "AlertThreshold", entity.Id, entity.SensorType, ct);
         await _uow.SaveChangesAsync(ct);
         return ApiResponse.Ok("Alert threshold deleted.");
-    }
-
-    // ─── Alerts ─────────────────────────────────────────────────────────────
-
-    public async Task<ApiResponse<IEnumerable<AlertDto>>> GetAlertsAsync(
-        bool? activeOnly = true,
-        Guid? farmingAreaId = null,
-        Guid? boxId = null,
-        CancellationToken ct = default)
-    {
-        farmingAreaId = await ResolveFarmingAreaFromBoxAsync(boxId, farmingAreaId, ct);
-        if (farmingAreaId is Guid requestedArea)
-            await _areas.EnsureAsync(requestedArea, manage: false, ct);
-
-        IEnumerable<Alert> items;
-        if (activeOnly == true)
-            items = await _uow.Alerts.FindAsync(
-                a => a.Status == AlertStatus.Active
-                     || a.Status == AlertStatus.Acknowledged
-                     || a.Status == AlertStatus.InProgress, ct);
-        else
-            items = await _uow.Alerts.GetAllAsync(ct);
-
-        items = await FilterByFarmingAreaAsync(items, farmingAreaId, ct);
-        items = await FilterToAssignedAreasAsync(items, ct);
-        items = await HideMoltingAlertsFromStaffAsync(items, ct);
-        var dtos = await MapAlertsAsync(
-            items.OrderByDescending(a => a.CreatedAt), ct);
-        return ApiResponse<IEnumerable<AlertDto>>.Ok(dtos);
-    }
-
-    public async Task<ApiResponse<IEnumerable<AlertDto>>> GetHistoryAsync(
-        int days = 30,
-        Guid? farmingAreaId = null,
-        CancellationToken ct = default)
-    {
-        days = Math.Clamp(days, 1, 90);
-        if (farmingAreaId is Guid historyArea)
-            await _areas.EnsureAsync(historyArea, manage: false, ct);
-        var cutoff = DateTime.UtcNow.AddDays(-days);
-        var items = await _uow.Alerts.FindAsync(
-            a => (a.Status == AlertStatus.Resolved
-                    || a.Status == AlertStatus.Recovered)
-                 && a.CreatedAt >= cutoff,
-            ct);
-        items = await FilterByFarmingAreaAsync(items, farmingAreaId, ct);
-        items = await FilterToAssignedAreasAsync(items, ct);
-        items = await HideMoltingAlertsFromStaffAsync(items, ct);
-        var dtos = await MapAlertsAsync(
-            items.OrderByDescending(a => a.CreatedAt), ct);
-        return ApiResponse<IEnumerable<AlertDto>>.Ok(dtos);
-    }
-
-    public async Task<ApiResponse<AlertDto>> GetByIdAsync(Guid id, CancellationToken ct = default)
-    {
-        var alert = await _uow.Alerts.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("Alert");
-        await EnsureAlertAreaAsync(alert, ct);
-        if (!(await HideMoltingAlertsFromStaffAsync(new[] { alert }, ct)).Any())
-            throw AppException.NotFound("Alert");
-        var dto = (await MapAlertsAsync(new[] { alert }, ct)).First();
-        return ApiResponse<AlertDto>.Ok(dto);
-    }
-
-    public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(CancellationToken ct = default)
-    {
-        var active = await _uow.Alerts.FindAsync(a => a.Status == AlertStatus.Active, ct);
-        active = await FilterToAssignedAreasAsync(active, ct);
-        active = await HideMoltingAlertsFromStaffAsync(active, ct);
-        var count = active.Count();
-        return ApiResponse<AlertUnreadCountDto>.Ok(new AlertUnreadCountDto(count, count));
-    }
-
-    public async Task<ApiResponse<AlertDto>> AcknowledgeAsync(
-        Guid id, AcknowledgeAlertRequest req, CancellationToken ct = default)
-    {
-        var alert = await _uow.Alerts.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("Alert");
-        await EnsureAlertAreaAsync(alert, ct);
-        if (alert.Status is AlertStatus.Resolved or AlertStatus.Recovered)
-            throw AppException.Conflict("Không thể acknowledge sự cố đã đóng.");
-        if (alert.Status is AlertStatus.Acknowledged or AlertStatus.InProgress)
-            return ApiResponse<AlertDto>.Ok(
-                (await MapAlertsAsync(new[] { alert }, ct)).First());
-        var actorId = (await _areas.CurrentUserAsync(ct))?.Id;
-        alert.Status = AlertStatus.Acknowledged;
-        alert.AcknowledgedAt = DateTime.UtcNow;
-        alert.AcknowledgedBy = actorId;
-        _uow.Alerts.Update(alert);
-        await ConfigAudit.WriteAsync(
-            _uow, actorId, "AcknowledgeAlert", "Alert", alert.Id, alert.Message, ct);
-        await _uow.SaveChangesAsync(ct);
-        var dto = (await MapAlertsAsync(new[] { alert }, ct)).First();
-        return ApiResponse<AlertDto>.Ok(dto);
-    }
-
-    public async Task<ApiResponse<AlertDto>> StartProcessingAsync(
-        Guid id, StartProcessingRequest? req, CancellationToken ct = default)
-    {
-        var alert = await _uow.Alerts.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("Alert");
-        await EnsureAlertAreaAsync(alert, ct);
-        if (alert.Status is AlertStatus.Resolved or AlertStatus.Recovered)
-            throw AppException.Conflict("Không thể xử lý lại sự cố đã đóng.");
-        if (alert.Status == AlertStatus.InProgress)
-            return ApiResponse<AlertDto>.Ok((await MapAlertsAsync(new[] { alert }, ct)).First());
-        var actorId = (await _areas.CurrentUserAsync(ct))?.Id;
-        alert.Status = AlertStatus.InProgress;
-        alert.ProcessingStartedAt = DateTime.UtcNow;
-        alert.ProcessingBy = actorId;
-        if (alert.AcknowledgedAt is null)
-        {
-            alert.AcknowledgedAt = DateTime.UtcNow;
-            alert.AcknowledgedBy = actorId;
-        }
-        _uow.Alerts.Update(alert);
-        await ConfigAudit.WriteAsync(
-            _uow, actorId, "StartProcessingAlert", "Alert", alert.Id, alert.Message, ct);
-        await _uow.SaveChangesAsync(ct);
-        var dto = (await MapAlertsAsync(new[] { alert }, ct)).First();
-        return ApiResponse<AlertDto>.Ok(dto);
-    }
-
-    public async Task<ApiResponse<AlertDto>> ResolveAsync(
-        Guid id, ResolveAlertRequest? req, CancellationToken ct = default)
-    {
-        var alert = await _uow.Alerts.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("Alert");
-        await EnsureAlertAreaAsync(alert, ct);
-        if (!IsOpen(alert.Status))
-            throw AppException.Conflict("Sự cố đã được đóng.");
-        if (req?.DeviceRecovered == true
-            && !await HasRecoveryEvidenceAsync(alert, ct))
-            throw AppException.Conflict(
-                "Không có bằng chứng telemetry phù hợp để xác nhận thiết bị đã phục hồi.");
-        var actorId = (await _areas.CurrentUserAsync(ct))?.Id;
-        alert.Status = req?.DeviceRecovered == true ? AlertStatus.Recovered : AlertStatus.Resolved;
-        alert.ResolvedAt = DateTime.UtcNow;
-        alert.ResolvedBy = actorId;
-        alert.ResolutionReason = string.IsNullOrWhiteSpace(req?.Reason) ? null : req!.Reason!.Trim();
-        alert.ResolutionAction = string.IsNullOrWhiteSpace(req?.Action) ? null : req!.Action!.Trim();
-        alert.ResolutionNote = string.IsNullOrWhiteSpace(req?.Note) ? null : req!.Note!.Trim();
-        _uow.Alerts.Update(alert);
-        await ConfigAudit.WriteAsync(
-            _uow, actorId, "ResolveAlert", "Alert", alert.Id, alert.Message, ct);
-        await _uow.SaveChangesAsync(ct);
-        var dto = (await MapAlertsAsync(new[] { alert }, ct)).First();
-        return ApiResponse<AlertDto>.Ok(dto);
     }
 
     // ─── Engine ─────────────────────────────────────────────────────────────
@@ -346,6 +198,7 @@ public class AlertService : IAlertService
         CancellationToken ct = default)
     {
         ValidateIncidentIdentity(incidentType, sourceType, sourceId);
+        Guid? reviewCrab = tokens != null && tokens.TryGetValue("crabId", out var rawCrab) && Guid.TryParse(rawCrab, out var parsedCrab) ? parsedCrab : null;
         var existing = (await _uow.Alerts.FindAsync(
             a => a.IncidentType == incidentType
                 && a.SourceType == sourceType
@@ -354,16 +207,29 @@ public class AlertService : IAlertService
                 && (a.Status == AlertStatus.Active
                     || a.Status == AlertStatus.Acknowledged
                     || a.Status == AlertStatus.InProgress), ct)).FirstOrDefault();
+        var isMolting = incidentType == "crab_molting" && typeCode == NotificationTypeCodes.CrabMolting;
+        // Only one open incident per box. Retire obsolete evidence before inserting the new alert.
+        if (existing != null && isMolting && reviewCrab.HasValue && existing.ReviewCrabId != reviewCrab)
+        {
+            existing.Status = AlertStatus.Resolved;
+            existing.ResolvedAt = DateTime.UtcNow;
+            existing.ResolutionReason = "Superseded by a different confirmed box occupant.";
+            await _uow.SaveChangesAsync(ct);
+            existing = null;
+        }
         if (existing is not null)
         {
+            if (isMolting && existing.CreatedAt <= DateTime.UtcNow - AiMoltingCycle.Window)
+                return;
             existing.OccurrenceCount = Math.Max(1, existing.OccurrenceCount) + 1;
             existing.LastOccurredAt = DateTime.UtcNow;
-            _uow.Alerts.Update(existing);
+            // This row is tracked. Only persist the counter and timestamp, even if review
+            // just closed the alert in another request.
             await _uow.SaveChangesAsync(ct);
-            if (incidentType == "crab_molting" && typeCode == NotificationTypeCodes.CrabMolting)
+            if (isMolting || incidentType == NotificationTypeCodes.RailAiFailed)
             {
                 await _notifications.NotifyAsync(
-                    typeCode,
+                    isMolting ? NotificationTypeCodes.CrabMolting : NotificationTypeCodes.RailAiFailed,
                     existing.Message,
                     existing.Id,
                     areaId,
@@ -376,6 +242,7 @@ public class AlertService : IAlertService
 
         var alert = new Alert
         {
+            ReviewCrabId = isMolting ? reviewCrab : null,
             FarmingAreaId = areaId,
             SensorId = sourceType == "Sensor" && Guid.TryParse(sourceId,out var sensorId) ? sensorId : null,
             IncidentType = incidentType,
@@ -616,200 +483,6 @@ public class AlertService : IAlertService
         return ApiResponse<int>.Ok(created, $"Created {created} disconnect alert(s).");
     }
 
-    // ─── Mapping / enrichment ───────────────────────────────────────────────
-
-    private async Task<Guid?> ResolveFarmingAreaFromBoxAsync(
-        Guid? boxId, Guid? farmingAreaId, CancellationToken ct)
-    {
-        if (boxId is Guid bid && bid != Guid.Empty)
-        {
-            var box = await _uow.Boxes.GetByIdAsync(bid, ct)
-                ?? throw AppException.NotFound("Box");
-            var row = await _uow.FarmingRows.GetByIdAsync(box.FarmingRowId, ct);
-            if (row is not null)
-                return row.FarmingAreaId;
-        }
-        return farmingAreaId;
-    }
-
-    private async Task<IEnumerable<Alert>> FilterByFarmingAreaAsync(
-        IEnumerable<Alert> items, Guid? farmingAreaId, CancellationToken ct)
-    {
-        if (farmingAreaId is not Guid areaId || areaId == Guid.Empty)
-            return items;
-
-        var wsIds = (await _uow.WaterSystems.FindAsync(w => w.FarmingAreaId == areaId, ct))
-            .Select(w => w.Id)
-            .ToHashSet();
-        var sensorIds = (await _uow.Sensors.FindAsync(
-                s => s.WaterSystemId != null && wsIds.Contains(s.WaterSystemId.Value), ct))
-            .Select(s => s.Id)
-            .ToHashSet();
-
-        return items.Where(a =>
-            a.FarmingAreaId == areaId
-            || (a.FarmingAreaId is null
-                && a.SensorId is Guid sid
-                && sensorIds.Contains(sid)));
-    }
-
-    private async Task<List<AlertDto>> MapAlertsAsync(IEnumerable<Alert> alerts, CancellationToken ct)
-    {
-        var list = alerts.ToList();
-        if (list.Count == 0) return new List<AlertDto>();
-
-        var moltingBoxIds = list
-            .Where(alert => alert.IncidentType == "crab_molting"
-                && string.Equals(alert.SourceType, "Box", StringComparison.OrdinalIgnoreCase)
-                && Guid.TryParse(alert.SourceId, out _))
-            .Select(alert => Guid.TryParse(alert.SourceId, out var boxId) ? boxId : Guid.Empty)
-            .Where(boxId => boxId != Guid.Empty)
-            .Distinct()
-            .ToList();
-        var evidenceByBox = new Dictionary<Guid, string>();
-        if (moltingBoxIds.Count > 0)
-        {
-            var detections = (await _uow.AiDetections.FindAsync(
-                    detection => detection.BoxId.HasValue
-                        && moltingBoxIds.Contains(detection.BoxId.Value)
-                        && detection.Status == "completed"
-                        && detection.DetectionType == "molt",
-                    ct))
-                .Where(detection => !string.IsNullOrWhiteSpace(detection.ImagePath)
-                    && detection.ResultJson?.Contains("annotatedImageUrl", StringComparison.Ordinal) == true)
-                .GroupBy(detection => detection.BoxId!.Value)
-                .ToDictionary(
-                    group => group.Key,
-                    group => $"/ai/detections/{group.OrderByDescending(detection => detection.DetectedAt).First().Id}/image");
-            evidenceByBox = detections;
-        }
-
-        var sensorIds = list.Where(a => a.SensorId.HasValue).Select(a => a.SensorId!.Value).Distinct().ToList();
-        var thresholdIds = list.Where(a => a.AlertThresholdId.HasValue)
-            .Select(a => a.AlertThresholdId!.Value).Distinct().ToList();
-
-        var sensors = sensorIds.Count == 0
-            ? new List<Sensor>()
-            : (await _uow.Sensors.FindAsync(s => sensorIds.Contains(s.Id), ct)).ToList();
-        var sensorMap = sensors.ToDictionary(s => s.Id);
-
-        var wsIds = sensors.Where(s => s.WaterSystemId.HasValue)
-            .Select(s => s.WaterSystemId!.Value).Distinct().ToList();
-        var waterSystems = wsIds.Count == 0
-            ? new List<WaterSystem>()
-            : (await _uow.WaterSystems.FindAsync(w => wsIds.Contains(w.Id), ct)).ToList();
-        var wsMap = waterSystems.ToDictionary(w => w.Id);
-
-        var areaIds = waterSystems.Where(w => w.FarmingAreaId.HasValue)
-            .Select(w => w.FarmingAreaId!.Value).Distinct().ToList();
-        areaIds.AddRange(list
-            .Where(alert => alert.FarmingAreaId.HasValue)
-            .Select(alert => alert.FarmingAreaId!.Value)
-            .Distinct()
-            .Where(id => !areaIds.Contains(id)));
-        var areas = areaIds.Count == 0
-            ? new List<FarmingArea>()
-            : (await _uow.FarmingAreas.FindAsync(a => areaIds.Contains(a.Id), ct)).ToList();
-        var areaMap = areas.ToDictionary(a => a.Id);
-
-        var thresholds = thresholdIds.Count == 0
-            ? new List<AlertThreshold>()
-            : (await _uow.AlertThresholds.FindAsync(t => thresholdIds.Contains(t.Id), ct)).ToList();
-        var thrMap = thresholds.ToDictionary(t => t.Id);
-
-        var typeThresholds = (await _uow.AlertThresholds.FindAsync(
-                t => t.IsActive, ct))
-            .ToList();
-
-        var result = new List<AlertDto>(list.Count);
-        foreach (var a in list)
-        {
-            Sensor? sensor = null;
-            if (a.SensorId is Guid sid)
-                sensorMap.TryGetValue(sid, out sensor);
-
-            WaterSystem? ws = null;
-            if (sensor?.WaterSystemId is Guid wid)
-                wsMap.TryGetValue(wid, out ws);
-
-            FarmingArea? area = null;
-            var snapshotAreaId = a.FarmingAreaId ?? ws?.FarmingAreaId;
-            if (snapshotAreaId is Guid aid)
-                areaMap.TryGetValue(aid, out area);
-
-            AlertThreshold? thr = null;
-            if (a.AlertThresholdId is Guid tid)
-                thrMap.TryGetValue(tid, out thr);
-            if (thr is null && sensor is not null)
-                thr = PickThreshold(
-                    typeThresholds.Where(candidate =>
-                        string.Equals(
-                            candidate.SensorType,
-                            sensor.SensorType,
-                            StringComparison.OrdinalIgnoreCase)),
-                    snapshotAreaId,
-                    sensor.WaterSystemId);
-
-            var min = sensor?.MinThreshold ?? thr?.MinValue;
-            var max = sensor?.MaxThreshold ?? thr?.MaxValue;
-            var sensorType = sensor?.SensorType ?? InferSensorType(a.Message);
-            var category = InferCategory(a.Message, sensorType);
-            var title = BuildTitle(a.Message, sensorType);
-            var (score, explanation, sla) = ComputePriority(a, min, max);
-            var (aiTip, confidence) = BuildAiTip(category, sensorType, a, min, max);
-            var location = area?.Name
-                ?? (sensor is null ? "Hệ thống" : sensor.SensorCode);
-            var kind = InferKind(a.Message, category, sensorType);
-            var deviceCode = sensor?.SensorCode ?? ExtractDeviceCode(a.Message);
-            string? evidenceImageUrl = null;
-            if (a.IncidentType == "crab_molting"
-                && Guid.TryParse(a.SourceId, out var boxId))
-                evidenceByBox.TryGetValue(boxId, out evidenceImageUrl);
-
-            result.Add(new AlertDto(
-                a.Id,
-                a.SensorId,
-                a.Message,
-                a.Severity.ToString(),
-                a.Status.ToString(),
-                a.TriggerValue,
-                a.CreatedAt,
-                a.AcknowledgedAt,
-                title,
-                category,
-                sensor?.SensorCode,
-                sensorType,
-                sensor?.Unit,
-                snapshotAreaId,
-                area?.Name,
-                location,
-                min,
-                max,
-                score,
-                explanation,
-                sla,
-                aiTip,
-                confidence,
-                a.AcknowledgedBy,
-                FriendlyMessage(a.Message),
-                SourceLabelOf(kind),
-                kind,
-                deviceCode,
-                area?.Code,
-                a.ProcessingStartedAt,
-                a.ResolvedAt,
-                a.ResolutionReason,
-                a.ResolutionAction,
-                a.ResolutionNote,
-                a.OccurrenceCount < 1 ? 1 : a.OccurrenceCount,
-                a.LastOccurredAt ?? a.CreatedAt,
-                a.IncidentId,
-                evidenceImageUrl));
-        }
-
-        return result;
-    }
-
     private static string InferSensorType(string message)
     {
         var m = message.ToLowerInvariant();
@@ -1048,25 +721,14 @@ public class AlertService : IAlertService
             throw AppException.Forbidden("Cảnh báo không thuộc khu được phân công.");
     }
 
-    private async Task<IEnumerable<Alert>> FilterToAssignedAreasAsync(IEnumerable<Alert> items, CancellationToken ct)
-    {
-        var scope = await _areas.AreaIdsAsync(ct);
-        if (scope is null) return items;
-        var list = items.ToList();
-        var areas = await AreaByAlertAsync(list, ct);
-        return list.Where(alert =>
-            areas.TryGetValue(alert.Id, out var areaId)
-            && areaId is Guid id
-            && scope.Contains(id));
-    }
-
-    private async Task<IEnumerable<Alert>> HideMoltingAlertsFromStaffAsync(
+    private async Task<IEnumerable<Alert>> HideRestrictedAlertsFromStaffAsync(
         IEnumerable<Alert> items,
         CancellationToken ct)
     {
         var user = await _areas.CurrentUserAsync(ct);
         return user?.Role == UserRole.FarmStaff
-            ? items.Where(alert => alert.IncidentType != "crab_molting").ToList()
+            ? items.Where(alert => alert.IncidentType != "crab_molting"
+                && !NotificationTypeCodes.FarmAdminOnlyDeviceAlertTypes.Contains(alert.IncidentType)).ToList()
             : items;
     }
 

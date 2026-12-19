@@ -20,9 +20,14 @@ public class FrozenStorageController : ControllerBase
 
     /// <summary>Lấy toàn bộ lô cua cấp đông.</summary>
     [HttpGet]
-    public async Task<IActionResult> GetAll(CancellationToken ct)
+    public async Task<IActionResult> GetAll(CancellationToken ct,
+        [FromQuery] Guid? farmingAreaId = null, [FromQuery] bool? openForInbound = null,
+        [FromQuery] int? page = null, [FromQuery] int? pageSize = null)
     {
-        return Ok(await _service.GetAllAsync(ct));
+        var filter = page.HasValue || pageSize.HasValue || farmingAreaId.HasValue || openForInbound.HasValue
+            ? new FrozenLotListFilter(farmingAreaId, openForInbound, page ?? 1, pageSize ?? 20)
+            : null;
+        return Ok(await _service.GetAllAsync(ct, filter));
     }
 
     /// <summary>Lấy chi tiết một lô cua cấp đông.</summary>
@@ -105,7 +110,7 @@ public class FrozenStorageController : ControllerBase
     /// Ghi nhận từng cua trong lô và tạo một barcode riêng cho mỗi cua.
     /// </summary>
     [HttpPost("{lotId:guid}/crab-items")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> RegisterCrabItems(
         Guid lotId,
         [FromBody] RegisterFrozenCrabItemsRequest request,
@@ -151,8 +156,16 @@ public class FrozenStorageController : ControllerBase
 
     /// <summary>Danh sách phiếu nhập/xuất kho trong khu được phân công.</summary>
     [HttpGet("~/api/frozen-storage-transactions")]
-    public async Task<IActionResult> GetTransactions(CancellationToken ct)
-        => Ok(await _service.GetTransactionsAsync(ct));
+    public async Task<IActionResult> GetTransactions(CancellationToken ct,
+        [FromQuery] Guid? farmingAreaId = null, [FromQuery] Guid? frozenLotId = null,
+        [FromQuery] FrozenStorageTransactionType? type = null, [FromQuery] bool? openOnly = null,
+        [FromQuery] int? page = null, [FromQuery] int? pageSize = null)
+    {
+        var filter = page.HasValue || pageSize.HasValue || farmingAreaId.HasValue || frozenLotId.HasValue || type.HasValue || openOnly.HasValue
+            ? new FrozenTransactionListFilter(farmingAreaId, frozenLotId, type, openOnly, page ?? 1, pageSize ?? 20)
+            : null;
+        return Ok(await _service.GetTransactionsAsync(ct, filter));
+    }
 
     [HttpGet("~/api/frozen-storage-transactions/{id:guid}")]
     public async Task<IActionResult> GetTransactionDetail(Guid id, CancellationToken ct)

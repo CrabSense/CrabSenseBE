@@ -195,6 +195,7 @@ public sealed partial class CrabLotStockingService
                 "AllocationMode must be Manual or Automatic.")
         };
 
+        var usedImages = new HashSet<Guid>();
         foreach (var item in request.Items)
         {
             if (item is null)
@@ -203,10 +204,22 @@ public sealed partial class CrabLotStockingService
                     "Registration items cannot be null.");
             }
 
+            if (item.ImageUrls is null || item.ImageUrls.Count is < 1 or > 5)
+                throw AppException.BadRequest("Mỗi cua cần từ 1 đến 5 ảnh.");
+            foreach (var url in item.ImageUrls)
+            {
+                if (!MediaReferenceGuard.TryParseContentId(url, out var imageId) ||
+                    url != MediaReferenceGuard.ContentUrl(imageId) || !usedImages.Add(imageId))
+                    throw AppException.BadRequest("Ảnh cua không hợp lệ hoặc bị trùng.");
+            }
+
             CrabRegistrationRules.ValidateMeasurements(
                 item.WeightGram,
                 item.CarapaceWidthMm,
                 item.CarapaceLengthMm);
+
+            if (item.WeightGram > 5000m || item.CarapaceWidthMm > 500m || item.CarapaceLengthMm > 500m)
+                throw AppException.BadRequest("Khối lượng tối đa 5.000 g; kích thước mai tối đa 500 mm.");
 
             // Keep canonical registration and correction
             // measurement precision consistent.
@@ -261,7 +274,8 @@ var initialWeightHistoryId = Guid.NewGuid();
             Id = Guid.NewGuid(),
 
             CrabLotId = crabLotId,
-            BoxId = box.Id,
+            BoxId = null,
+            PlannedStockingBoxId = box.Id,
 
             Code = code,
             QrCode = CrabRegistrationIdentity.CreateQrCode(code),
@@ -289,7 +303,7 @@ InitialRegistrationNotes =
 InitialBoxAllocationId = initialAllocationId,
 InitialWeightHistoryId = initialWeightHistoryId,
 
-InitialRegistrationDataVersion = 1,
+InitialRegistrationDataVersion = 2,
 
             Status = CrabStatus.Alive,
             Condition = CrabCondition.Normal,
@@ -300,63 +314,18 @@ InitialRegistrationDataVersion = 1,
         };
 
         await _uow.Crabs.AddAsync(crab, ct);
+        crab.ImageUrlsJson = JsonStringList.Serialize(item.ImageUrls);
+        await MediaReferenceGuard.BindCrabAsync(_uow, _areas, crab, item.ImageUrls, ct);
 
         // Create the canonical traceability QR record.
         var qr = CrabRegistrationIdentity
             .CreateTraceabilityRecord(
                 crab,
-                box.Id);
+                null);
 
         qr.CreatedAt = now;
 
         await _uow.QrCodes.AddAsync(qr, ct);
-
-        // Create the initial open box allocation.
-        await _uow.CrabBoxAllocations.AddAsync(
-            new CrabBoxAllocation
-            {
-
-                Id = initialAllocationId,
-                CrabId = crab.Id,
-                BoxId = box.Id,
-
-                StartTime = now,
-                CreatedAt = now,
-
-                Notes = mode ==
-                    CrabLotBoxAllocationMode.Automatic
-                        ? "Auto-assigned empty box"
-                        : "Initial placement"
-            },
-            ct);
-
-        // Update the physical box and record its status history.
-        var oldStatus = box.Status;
-        var oldOccupied = box.IsOccupied;
-
-        box.Status = "active";
-        box.IsOccupied = true;
-        box.UpdatedAt = now;
-
-        _uow.Boxes.Update(box);
-
-        await _uow.BoxStatusHistories.AddAsync(
-            new BoxStatusHistory
-            {
-                BoxId = box.Id,
-
-                OldStatus = oldStatus,
-                NewStatus = box.Status,
-
-                OldIsOccupied = oldOccupied,
-                NewIsOccupied = true,
-
-                ChangedAt = now,
-                ChangedByUserId = staff.Id,
-
-                Reason = "STOCKING_REGISTRATION"
-            },
-            ct);
 
         // Create the initial crab lifecycle history.
         await _uow.CrabStatusHistories.AddAsync(

@@ -16,7 +16,10 @@ public interface IHarvestAssignmentService
 
     Task<ApiResponse<IEnumerable<HarvestAssignmentListItemDto>>> GetAssignmentsAsync(
     Guid? farmingAreaId = null,
-    CancellationToken ct = default);
+    CancellationToken ct = default,
+    int? page = null,
+    int? pageSize = null,
+    bool? finished = null);
 
     Task<ApiResponse<HarvestAssignmentDetailDto>> GetAssignmentByIdAsync(
         Guid assignmentId,
@@ -44,4 +47,12 @@ public interface IHarvestAssignmentService
     Guid? boxId = null,
     int take = 100,
     CancellationToken ct = default);
+
+    Task<ApiResponse<IEnumerable<MoltingAiHistoryDto>>> GetMoltingHistoryAsync(
+        Guid farmingAreaId,
+        DateOnly? from,
+        DateOnly? to,
+        string? outcome,
+        string? search,
+        CancellationToken ct = default);
 }

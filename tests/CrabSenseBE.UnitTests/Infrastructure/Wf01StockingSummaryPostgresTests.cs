@@ -2288,6 +2288,14 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
 
         var ct = timeout.Token;
         var scenario = await PrepareCompleteAsync(ct);
+        await using (var db = CreateContext())
+        {
+            var crabs = await db.Set<Crab>().Where(c => c.CrabLotId == scenario.LotId).ToListAsync(ct);
+            Assert.NotEmpty(crabs);
+            Assert.All(crabs, c => { Assert.Null(c.BoxId); Assert.NotNull(c.PlannedStockingBoxId); });
+            var ids = crabs.Select(c => c.Id).ToArray();
+            Assert.False(await db.Set<CrabBoxAllocation>().AnyAsync(a => ids.Contains(a.CrabId), ct));
+        }
         var foreign = await SeedScenarioAsync(ct);
 
         var draft = await GenerateAsync(
@@ -2477,6 +2485,16 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
         // Read committed state independently from the
         // mutation context.
         var historical = await ReadStoredSummaryAsync();
+        await using (var db = CreateContext())
+        {
+            var crabs = await db.Set<Crab>().Where(c => c.CrabLotId == scenario.LotId).ToListAsync(ct);
+            Assert.NotEmpty(crabs);
+            Assert.All(crabs, c => Assert.Equal(c.PlannedStockingBoxId, c.BoxId));
+            var boxIds = crabs.Select(c => c.BoxId!.Value).ToArray();
+            Assert.Equal(boxIds.Length, await db.Set<Box>().CountAsync(b => boxIds.Contains(b.Id) && b.IsOccupied, ct));
+            var ids = crabs.Select(c => c.Id).ToArray();
+            Assert.Equal(ids.Length, await db.Set<CrabBoxAllocation>().CountAsync(a => ids.Contains(a.CrabId), ct));
+        }
 
         Assert.Equal("Approved", historical.Status);
         Assert.Equal(scenario.ManagerId, historical.ReviewedByUserId);
@@ -2606,6 +2624,13 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
 
             Assert.True(review.HasSummary);
             Assert.Null(review.Summary);
+            var approvedSnapshot = Assert.IsType<CrabLotStockingSummaryDto>(
+                review.ApprovedSummary);
+            Assert.Equal(draft.Id, approvedSnapshot.Id);
+            Assert.Equal("Approved", approvedSnapshot.Status);
+            Assert.Equal(historical.RegisteredCount, approvedSnapshot.RegisteredCount);
+            Assert.Equal(historical.TotalInitialWeightGram, approvedSnapshot.TotalInitialWeightGram);
+            Assert.Equal(System.Text.Json.JsonValueKind.Object, approvedSnapshot.Snapshot.ValueKind);
             Assert.Equal("Ineligible", review.Validity.Status);
             Assert.False(review.Validity.RequiresRegeneration);
 
@@ -4154,6 +4179,10 @@ private static async Task<RegisterCrabLotCrabsRequest>
         CancellationToken ct = default)
 {
     await using var db = CreateContext();
+    var images = boxIds.Select(_ => new MediaAsset { Id = Guid.NewGuid(),
+        Category = "image", RelatedEntityType = "crab-pending", UploadedBy = scenario.StaffAId }).ToArray();
+    db.Set<MediaAsset>().AddRange(images);
+    await db.SaveChangesAsync(ct);
 
     var lotVersion = await db.Set<CrabLot>()
         .AsNoTracking()
@@ -4178,9 +4207,10 @@ private static async Task<RegisterCrabLotCrabsRequest>
 
         AllocationMode = "Manual",
 
-        Items = boxIds.Select(boxId =>
+        Items = boxIds.Select((boxId, index) =>
             new CrabLotRegistrationItem
             {
+                ImageUrls = new List<string> { $"/api/media/{images[index].Id:D}/content" },
                 BoxId = boxId,
                 WeightGram = 120m,
                 CarapaceWidthMm = 85m,

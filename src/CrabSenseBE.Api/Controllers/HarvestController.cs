@@ -59,9 +59,12 @@ public class HarvestController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetAll(
         [FromQuery] Guid? farmingAreaId,
-        CancellationToken ct)
+        CancellationToken ct, [FromQuery] Guid? boxId = null,
+        [FromQuery] DateTime? startDate = null, [FromQuery] DateTime? endDate = null,
+        [FromQuery] string? qualityGrade = null, [FromQuery] int page = 1, [FromQuery] int? limit = null)
     {
-        var result = await _harvestService.GetAllAsync(farmingAreaId, ct);
+        var result = await _harvestService.GetAllAsync(farmingAreaId, ct,
+            new HarvestQuery(boxId, startDate, endDate, qualityGrade, page, limit));
 
         return Ok(result);
     }
@@ -198,6 +201,7 @@ public class HarvestController : ControllerBase
     /// Kiểu nhóm dữ liệu: day, week hoặc month.
     /// </param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="farmingAreaId">ID khu nuôi cần thống kê, nếu có.</param>
     /// <example>
     /// GET /api/harvest-vouchers/statistics
     /// ?from=2026-07-01T00:00:00Z
@@ -212,13 +216,13 @@ public class HarvestController : ControllerBase
         [FromQuery] DateTime from,
         [FromQuery] DateTime to,
         [FromQuery] string period = "day",
-        CancellationToken ct = default)
+        CancellationToken ct = default, [FromQuery] Guid? farmingAreaId = null)
     {
         var result = await _harvestService.GetStatisticsAsync(
             from,
             to,
             period,
-            ct);
+            ct, farmingAreaId);
 
         return Ok(result);
     }
@@ -296,8 +300,11 @@ public class HarvestController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
     public async Task<IActionResult> GetAssignments(
     [FromQuery] Guid? farmingAreaId,
-    CancellationToken ct)
-    => Ok(await _assignmentService.GetAssignmentsAsync(farmingAreaId, ct));
+    CancellationToken ct,
+    [FromQuery] int? page = null,
+    [FromQuery] int? pageSize = null,
+    [FromQuery] bool? finished = null)
+    => Ok(await _assignmentService.GetAssignmentsAsync(farmingAreaId, ct, page, pageSize, finished));
 
     //Manager xem task trong khu của mình; Staff chỉ xem task được giao cho mình (theo ID)
     [HttpGet("~/api/harvest-assignments/{id:guid}")]

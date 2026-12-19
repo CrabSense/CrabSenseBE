@@ -7,6 +7,24 @@ namespace CrabSenseBE.Application.Common;
 
 internal static partial class CrabLotStockingSummaryValidator
 {
+    // Approved snapshots are historical. Validate their stored identity and
+    // aggregates without comparing them to today's operational crab data.
+    internal static CrabLotStockingSummaryValidityResult? ValidateApprovedSnapshot(
+        CrabLot lot, CrabLotStockingAssignment assignment,
+        CrabLotStockingSummary summary, DateTime evaluatedAt)
+    {
+        if (summary.Status != CrabLotStockingSummaryStatuses.Approved ||
+            !HasValidSummaryIdentity(lot, assignment, summary) ||
+            !HasValidFingerprintFormat(summary.SourceFingerprint))
+        {
+            return CrabLotStockingSummaryValidityResult.Invalid(
+                CrabLotStockingSummaryValidityIssue.SummaryIdentityMismatch,
+                "The approved summary identity is inconsistent.", evaluatedAt);
+        }
+
+        return ValidateStoredSnapshot(lot, assignment, summary, evaluatedAt);
+    }
+
     /// <summary>
     /// Validates the persisted snapshot independently
     /// from the current operational registration source.
@@ -285,7 +303,7 @@ internal static partial class CrabLotStockingSummaryValidator
 
                 !qrCodes.Add(crab.QrCode) ||
 
-                crab.RegistrationDataVersion != 1 ||
+                crab.RegistrationDataVersion is not (1 or 2) ||
 
                 crab.InitialAllocationId == Guid.Empty ||
 

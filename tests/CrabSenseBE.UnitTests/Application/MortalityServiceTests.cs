@@ -16,6 +16,18 @@ namespace CrabSenseBE.UnitTests.Application;
 /// </summary>
 public class MortalityServiceTests
 {
+    [Fact]
+    public void RecordedMortalityDoesNotExposeACorrectionAction()
+    {
+        var routes = typeof(CrabSenseBE.Api.Controllers.MortalityController)
+            .GetMethods().SelectMany(m => m.GetCustomAttributes(false))
+            .OfType<Microsoft.AspNetCore.Mvc.Routing.HttpMethodAttribute>();
+        Assert.DoesNotContain(routes, route =>
+            route.Template?.Contains("correct", StringComparison.OrdinalIgnoreCase) == true
+            || route.HttpMethods.Any(method => method is "PUT" or "PATCH" or "DELETE"));
+        Assert.Null(typeof(IMortalityService).GetMethod("CorrectMortalityAsync"));
+    }
+
     private readonly Mock<IUnitOfWork> _uow = new();
     private readonly Mock<IRepository<Crab>> _crabs = new();
     private readonly Mock<IRepository<CrabMortalityRecord>> _records = new();

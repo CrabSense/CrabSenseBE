@@ -12,6 +12,8 @@ public interface IAlertService
     Task<ApiResponse<AlertThresholdDto>> UpdateThresholdAsync(Guid id, UpdateAlertThresholdRequest req, CancellationToken ct = default);
     Task<ApiResponse> DeleteThresholdAsync(Guid id, CancellationToken ct = default);
 
+    Task<ApiResponse<IEnumerable<AlertDto>>> QueryAsync(bool activeOnly, Guid? area, Guid? box,
+        int? historyDays, AlertWindow window, CancellationToken ct);
     Task<ApiResponse<IEnumerable<AlertDto>>> GetAlertsAsync(
         bool? activeOnly = true,
         Guid? farmingAreaId = null,
@@ -22,7 +24,7 @@ public interface IAlertService
         Guid? farmingAreaId = null,
         CancellationToken ct = default);
     Task<ApiResponse<AlertDto>> GetByIdAsync(Guid id, CancellationToken ct = default);
-    Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(CancellationToken ct = default);
+    Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(CancellationToken ct = default, Guid? farmingAreaId = null);
     Task<ApiResponse<AlertDto>> AcknowledgeAsync(Guid id, AcknowledgeAlertRequest req, CancellationToken ct = default);
     Task<ApiResponse<AlertDto>> StartProcessingAsync(Guid id, StartProcessingRequest? req, CancellationToken ct = default);
     Task<ApiResponse<AlertDto>> ResolveAsync(Guid id, ResolveAlertRequest? req, CancellationToken ct = default);

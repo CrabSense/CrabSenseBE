@@ -119,22 +119,4 @@ public class MortalityController : ControllerBase
         });
     }
 
-    /// <summary>FM sửa sai bản ghi tử vong; thay đổi được lưu vào lịch sử correction.</summary>
-    [HttpPost("{id:guid}/correct")]
-    [Authorize(Roles = AppRoles.FarmManager)]
-    public async Task<IActionResult> CorrectMortality(
-        Guid id,
-        [FromBody] CorrectMortalityRequest request,
-        CancellationToken cancellationToken)
-    {
-        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (!Guid.TryParse(userIdClaim, out var userId))
-            return Unauthorized();
-        return Ok(new
-        {
-            success = true,
-            data = await _service.CorrectMortalityAsync(
-                id, userId, request, cancellationToken)
-        });
-    }
 }

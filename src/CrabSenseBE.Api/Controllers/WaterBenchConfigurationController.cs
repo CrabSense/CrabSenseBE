@@ -61,6 +61,23 @@ public sealed class WaterBenchConfigurationController(AppDbContext db,IUnitOfWor
         if(!await db.FarmKiosks.AnyAsync(x=>x.Id==request.KioskId&&x.FarmingAreaId==areaId&&x.Status!="Revoked",ct)||
             !await db.KioskCredentials.AnyAsync(x=>x.KioskId==request.KioskId&&x.RevokedAt==null,ct))
             throw AppException.BadRequest("Kiosk chưa được cấp phát hoặc không thuộc khu.");
+        // USB-only stations have no Wi-Fi inventory. Never bind known boards from another Kiosk.
+        var master = "waterbench-master-" + request.MasterHardwareId;
+        var slave = "waterbench-slave-" + request.SlaveHardwareId;
+        var reversedMaster = "waterbench-master-" + request.SlaveHardwareId;
+        var reversedSlave = "waterbench-slave-" + request.MasterHardwareId;
+        var devices = await db.Devices.AsNoTracking()
+            .Where(x => x.DeviceCode == master || x.DeviceCode == slave ||
+                x.DeviceCode == reversedMaster || x.DeviceCode == reversedSlave ||
+                x.KioskId == request.KioskId && (x.DeviceCode.StartsWith("waterbench-master-") ||
+                    x.DeviceCode.StartsWith("waterbench-slave-")))
+            .Select(x => new { x.DeviceCode, x.KioskId, x.FarmingAreaId, x.Status, x.EdgeState })
+            .ToListAsync(ct);
+        var approved = devices.Where(x => x.KioskId == request.KioskId && x.FarmingAreaId == areaId &&
+            x.Status != DeviceStatus.Maintenance && x.EdgeState is "Approved" or "Online")
+            .Select(x => x.DeviceCode).ToList();
+        if (devices.Count != 0 && !WaterBenchConfiguration.MatchesBoards(approved, master, slave))
+            throw AppException.Conflict("Cặp bo chưa được duyệt cho Kiosk và khu nuôi này.");
         if(await WaterBenchConfiguration.Active(db,areaId).AnyAsync(ct))throw AppException.Conflict("Khu đã có trạm phân tích.");
         if(await db.WaterAnalysisSchedules.AnyAsync(x=>x.FarmingAreaId==areaId&&x.Enabled,ct)||
             await db.WaterAnalysisBatches.AnyAsync(x=>x.FarmingAreaId==areaId&&x.Status=="waiting_samples",ct)||

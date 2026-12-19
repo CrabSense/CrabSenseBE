@@ -316,3 +316,5 @@ public sealed record CrabLotInspectionTaskDto(
     long AssignmentConcurrencyVersion,
     long? LatestReportConcurrencyVersion,
     long CrabLotConcurrencyVersion);
+
+public sealed record RejectedCrabLotInspectionDto(string LotCode, CrabLotInspectionReportDto Report);

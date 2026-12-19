@@ -6,7 +6,7 @@ namespace CrabSenseBE.Application.Interfaces;
 public interface IFrozenStorageService
 {
     Task<ApiResponse<IEnumerable<FrozenLotDto>>> GetAllAsync(
-        CancellationToken ct = default);
+        CancellationToken ct = default, FrozenLotListFilter? filter = null);
 
     Task<ApiResponse<FrozenLotDto>> GetByIdAsync(
         Guid id,
@@ -57,7 +57,7 @@ public interface IFrozenStorageService
     Task<ApiResponse<FrozenStorageTransactionDto>> GetTransactionDetailAsync(Guid id, CancellationToken ct = default);
 
     Task<ApiResponse<IEnumerable<FrozenStorageTransactionDto>>> GetTransactionsAsync(
-        CancellationToken ct = default);
+        CancellationToken ct = default, FrozenTransactionListFilter? filter = null);
 
     Task<ApiResponse<FrozenStorageTransactionDto>> CreateTransactionAsync(
         CreateFrozenStorageTransactionRequest request,

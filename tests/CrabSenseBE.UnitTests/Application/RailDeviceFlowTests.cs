@@ -7,12 +7,86 @@ using CrabSenseBE.Infrastructure.Persistence;
 using CrabSenseBE.Infrastructure.Repositories;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Moq;
 
 namespace CrabSenseBE.UnitTests.Application;
 
 // 2026-11-29 20:15 (+07): luồng giữa máy chủ và thiết bị tại trại, và các luật cấu hình còn thiếu.
 public class RailDeviceFlowTests
 {
+    [Fact]
+    public async Task A_finished_round_queues_only_missing_boxes_once_and_alerts_after_makeup_fails()
+    {
+        var farm = await Farm.CreateAsync("makeup", homed: true, boxes: 2);
+        var opened = DateTime.UtcNow.AddMinutes(-17);
+        await farm.FarmAdmin.RunScheduleNowAsync(farm.RailId, opened);
+        var rail = await farm.Rail();
+        var successfulImage = await farm.AddMedia(farm.Boxes[0]);
+        farm.Db.RailCaptureRuns.Add(new RailCaptureRun
+        {
+            CameraRailId = farm.RailId, BoxId = farm.Boxes[0], Kind = "scheduled",
+            Phase = "done", MediaAssetId = successfulImage,
+            StartedAt = opened.AddMinutes(1), FinishedAt = opened.AddMinutes(2)
+        });
+        await farm.Db.SaveChangesAsync();
+
+        await farm.Device.RunRailAsync(farm.RailId);
+        (await farm.Db.RailCaptureRequests.ToListAsync()).Should().ContainSingle(x =>
+            x.BoxId == farm.Boxes[1] && x.Status == "makeup-waiting");
+        await farm.Device.RunRailAsync(farm.RailId);
+        var job = await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+        job.Should().NotBeNull();
+        job!.Kind.Should().Be("makeup");
+        job.BoxId.Should().Be(farm.Boxes[1]);
+
+        var alerts = new Mock<IAlertService>();
+        alerts.Setup(x => x.RaiseOnceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Guid?>(),
+            It.IsAny<IReadOnlyDictionary<string, string?>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var device = new RailDesk(new UnitOfWork(farm.Db), alerts: alerts.Object);
+        for (var attempt = 0; attempt < 2; attempt++)
+            await device.ReportAsync(new RailReport(farm.DeviceCode, "fail", farm.Boxes[1], RunId: job.RunId));
+        alerts.Verify(x => x.RaiseOnceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Guid?>(),
+            It.IsAny<IReadOnlyDictionary<string, string?>>(), It.IsAny<CancellationToken>()), Times.Never);
+        await device.ReportAsync(new RailReport(farm.DeviceCode, "fail", farm.Boxes[1], RunId: job.RunId));
+        (await farm.Db.RailCaptureRequests.SingleAsync()).Status.Should().Be("makeup-failed");
+        alerts.Verify(x => x.RaiseOnceAsync("rail_capture_failed", "Box", farm.Boxes[1].ToString("D"),
+            It.Is<string>(s => s.Contains("makeup-1")), NotificationTypeCodes.RailCaptureFailed,
+            farm.AreaId, It.IsAny<IReadOnlyDictionary<string, string?>>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task A_makeup_stop_without_an_image_alerts_the_farm_admin_for_that_box()
+    {
+        var farm = await Farm.CreateAsync("makeup-timeout", homed: true);
+        await farm.FarmAdmin.RunScheduleNowAsync(farm.RailId, DateTime.UtcNow.AddMinutes(-17));
+        await farm.Device.RunRailAsync(farm.RailId);
+        await farm.Device.RunRailAsync(farm.RailId);
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.Kind.Should().Be("makeup");
+
+        var alerts = new Mock<IAlertService>();
+        alerts.Setup(x => x.RaiseOnceAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<Guid?>(),
+            It.IsAny<IReadOnlyDictionary<string, string?>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var device = new RailDesk(new UnitOfWork(farm.Db), alerts: alerts.Object);
+        await device.ReportAsync(new RailReport(farm.DeviceCode, "stopped", farm.Boxes[0], RunId: job.RunId));
+        var rail = await farm.Rail();
+        rail.CurrentStoppedAt = DateTime.UtcNow.AddMinutes(-6);
+        await farm.Db.SaveChangesAsync();
+
+        await device.RunRailAsync(farm.RailId);
+
+        (await farm.Db.RailCaptureRequests.SingleAsync()).Status.Should().Be("makeup-failed");
+        alerts.Verify(x => x.RaiseOnceAsync("rail_capture_failed", "Box", farm.Boxes[0].ToString("D"),
+            It.IsAny<string>(), NotificationTypeCodes.RailCaptureFailed, farm.AreaId,
+            It.IsAny<IReadOnlyDictionary<string, string?>>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+
     [Fact]
     public async Task Home_is_a_job_and_the_rail_is_homed_only_when_the_board_says_so()
     {
@@ -368,6 +442,29 @@ public class RailDeviceFlowTests
     }
 
     [Fact]
+    public async Task Delayed_picture_uses_capture_time_and_not_the_replacement_crab()
+    {
+        var farm = await Farm.CreateAsync("shot", homed: true);
+        var box = farm.Boxes[0];
+        await farm.Manager.RequestCaptureAsync(farm.RailId, box);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
+        var run = await farm.Db.RailCaptureRuns.SingleAsync();
+        await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "stopped", box);
+        var captured = DateTime.UtcNow.AddSeconds(-1);
+        var first = Guid.NewGuid();
+        farm.Db.CrabBoxAllocations.AddRange(
+            new CrabBoxAllocation { CrabId = first, BoxId = box, StartTime = captured.AddHours(-1), EndTime = captured.AddMilliseconds(500) },
+            new CrabBoxAllocation { CrabId = Guid.NewGuid(), BoxId = box, StartTime = captured.AddMilliseconds(500) });
+        await farm.Db.SaveChangesAsync();
+        var ticket = await farm.Device.PrepareImageAsync(farm.DeviceCode, box, run.Id, capturedAtUtc: captured);
+        ticket.CrabId.Should().Be(first);
+        await farm.Device.Awaiting(d => d.PrepareImageAsync(farm.DeviceCode, box, run.Id, default, run.StartedAt.AddMinutes(-1)))
+            .Should().ThrowAsync<AppException>();
+        await farm.Device.Awaiting(d => d.PrepareImageAsync(farm.DeviceCode, box, run.Id, default, DateTime.UtcNow.AddMinutes(1)))
+            .Should().ThrowAsync<AppException>();
+    }
+
+    [Fact]
     public async Task Picture_is_taken_only_for_a_stopped_run_and_a_resend_returns_the_same_picture()
     {
         var farm = await Farm.CreateAsync("shot", homed: true);
@@ -403,6 +500,32 @@ public class RailDeviceFlowTests
 
         (await farm.FarmAdmin.RunsAsync(farm.RailId)).Should().ContainSingle().Which.MediaAssetId.Should().Be(media);
         (await farm.Manager.RunsAsync(farm.RailId)).Should().ContainSingle().Which.MediaAssetId.Should().Be(media);
+    }
+
+    [Fact]
+    public async Task Run_history_identifies_the_crab_in_the_picture_after_it_moves()
+    {
+        var farm = await Farm.CreateAsync("moved-picture", homed: true, boxes: 2);
+        var originalBox = farm.Boxes[0];
+        var nextBox = farm.Boxes[1];
+        await farm.Manager.RequestCaptureAsync(farm.RailId, originalBox);
+        await farm.FarmAdmin.StartNextAsync(farm.RailId);
+        var runId = (await farm.Db.RailCaptureRuns.SingleAsync()).Id;
+        await farm.Device.ReportFromDeviceAsync(farm.DeviceCode, "stopped", originalBox);
+        var mediaId = await farm.AddMedia(originalBox);
+        var crab = new Crab { Code = "CRAB-IN-PICTURE", BoxId = nextBox, Status = CrabStatus.Alive };
+        farm.Db.Crabs.Add(crab);
+        var media = await farm.Db.MediaAssets.SingleAsync(x => x.Id == mediaId);
+        media.CrabId = crab.Id;
+        media.CapturedAtUtc = DateTime.UtcNow.AddSeconds(-1);
+        await farm.Db.SaveChangesAsync();
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "image", originalBox, mediaId, runId));
+
+        var view = (await farm.Manager.RunsAsync(farm.RailId)).Single();
+        view.AiCrabCode.Should().Be("CRAB-IN-PICTURE");
+        view.AiCrabMoved.Should().BeTrue();
+        view.AiCurrentBoxCode.Should().NotBeNullOrWhiteSpace();
+        view.CapturedAtUtc.Should().Be(media.CapturedAtUtc);
     }
 
     // 2026-12-03 19:00 (+07): quản trị hệ thống xem camera khung để chụp ảnh huấn luyện; vai trò khác thì không.

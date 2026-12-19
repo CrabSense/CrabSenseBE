@@ -719,6 +719,8 @@ private async Task NotifyStaffInspectionReportRejectedAsync(
                 ["lotId"] = details.CrabLotId.ToString(),
                 ["assignmentId"] = assignment.Id.ToString(),
                 ["reportId"] = report.Id.ToString(),
+                ["targetType"] = "crab_lot_inspection_rejected",
+                ["targetId"] = details.CrabLotId.ToString(),
                 ["revisionNumber"] = report.RevisionNumber.ToString()
             },
             ct: CancellationToken.None,

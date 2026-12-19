@@ -2,6 +2,8 @@
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Interfaces;
 
+using CrabSenseBE.Domain.Enums;
+
 namespace CrabSenseBE.Application.Common;
 
 /// <summary>
@@ -133,17 +135,23 @@ internal sealed class CrabLotStockingSummarySourceResolver
                     crab.InitialWeightHistoryId,
                     "initial measurement");
 
-            var allocation =
-                RequireSingleSource(
-                    allocations[allocationId],
-                    "initial box allocation");
+            var planned = crab.InitialRegistrationDataVersion == 2;
+            var allocation = planned && !allocations[allocationId].Any()
+                ? null
+                : RequireSingleSource(allocations[allocationId], "initial box allocation");
 
             var measurement =
                 RequireSingleSource(
                     measurements[measurementId],
                     "initial measurement");
 
-            ValidateAllocation(crab, allocation);
+            if (allocation is not null) ValidateAllocation(crab, allocation);
+            if (planned && (crab.PlannedStockingBoxId is null || crab.PlannedStockingBoxId == Guid.Empty ||
+                (allocation is null && crab.BoxId is not null) ||
+                (lot.Status == CrabLotStatuses.Completed && allocation is null) ||
+                (lot.Status is CrabLotStatuses.Allocating or CrabLotStatuses.PendingApproval && allocation is not null) ||
+                (allocation is not null && allocation.BoxId != crab.PlannedStockingBoxId)))
+                throw AppException.Conflict("The planned stocking box is inconsistent.");
 
             ValidateMeasurement(crab, measurement);
 
@@ -157,8 +165,8 @@ internal sealed class CrabLotStockingSummarySourceResolver
                     RegistrationDataVersion:
                         crab.InitialRegistrationDataVersion!.Value,
 
-                    InitialAllocationId: allocation.Id,
-                    InitialBoxId: allocation.BoxId,
+                    InitialAllocationId: allocationId,
+                    InitialBoxId: planned ? crab.PlannedStockingBoxId!.Value : allocation!.BoxId,
 
                     InitialMeasurementId: measurement.Id,
 
@@ -278,8 +286,8 @@ internal sealed class CrabLotStockingSummarySourceResolver
                 "canonical QR identity.");
         }
 
-        if (crab.InitialRegistrationDataVersion !=
-            SupportedRegistrationDataVersion)
+        if (crab.InitialRegistrationDataVersion != SupportedRegistrationDataVersion &&
+            crab.InitialRegistrationDataVersion != 2)
         {
             throw AppException.Conflict(
                 "Canonical initial registration data " +
@@ -357,7 +365,9 @@ internal sealed class CrabLotStockingSummarySourceResolver
         }
 
         if (allocation.StartTime.Kind != DateTimeKind.Utc ||
-            allocation.StartTime != crab.StockedAt)
+            (crab.InitialRegistrationDataVersion == 2
+                ? allocation.StartTime < crab.StockedAt
+                : allocation.StartTime != crab.StockedAt))
         {
             throw AppException.Conflict(
                 "The initial box allocation contains " +

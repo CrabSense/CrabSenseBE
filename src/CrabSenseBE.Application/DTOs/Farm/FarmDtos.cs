@@ -91,7 +91,8 @@ public record UpdateFarmingAreaRequest(
     DateTime? EstablishedAt = null,
     string? AvatarUrl = null,
     double? Latitude = null,
-    double? Longitude = null);
+    double? Longitude = null,
+    bool StatusOnly = false);
 
 public record NextFarmCodeDto(string Code);
 
@@ -166,7 +167,8 @@ public record UpdateFarmingRowRequest(
     string? Description = null,
     string? Status = null,
     bool? IsActive = null,
-    int? SortOrder = null);
+    int? SortOrder = null,
+    bool StatusOnly = false);
 
 public record NextRowCodeDto(string Code);
 
@@ -221,7 +223,7 @@ public record CreateBoxRequest(Guid FarmingRowId, Guid? FarmingAreaId = null, st
 /// <summary>Tạo nhiều hộp trong dãy. Backend tự sinh mã BOX-0001… Quantity >= 1, không vượt sức chứa.</summary>
 public record CreateBoxesBulkRequest(int Quantity = 1);
 
-public record UpdateBoxRequest(string Code, string? Status, bool IsOccupied);
+public record UpdateBoxRequest(string Code, string? Status, bool IsOccupied, string? ExpectedCode = null, string? ExpectedStatus = null);
 public record UpdateBoxStatusRequest(string Status, bool IsOccupied);
 
 /// <summary>Empty box ready for stocking.</summary>
@@ -243,7 +245,9 @@ public record RowAvailabilityDto(
     int Capacity,
     int BoxCount,
     int EmptyBoxCount,
-    int FreeCapacitySlots);
+    int FreeCapacitySlots,
+    int OccupiedBoxCount = 0,
+    int UnavailableBoxCount = 0);
 
 /// <summary>Current empty boxes + suggested next + rows with space.</summary>
 public record FarmAvailabilityDto(
@@ -251,7 +255,8 @@ public record FarmAvailabilityDto(
     int OccupiedBoxCount,
     AvailableBoxDto? SuggestedNextEmptyBox,
     IReadOnlyList<AvailableBoxDto> EmptyBoxes,
-    IReadOnlyList<RowAvailabilityDto> Rows);
+    IReadOnlyList<RowAvailabilityDto> Rows,
+    int UnavailableBoxCount = 0);
 
 /// <summary>Box list filter. PageSize null = GET ALL.</summary>
 public record BoxFilter(

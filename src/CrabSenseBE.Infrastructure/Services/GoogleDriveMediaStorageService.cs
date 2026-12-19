@@ -25,7 +25,8 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
 
     private readonly IConfiguration _config;
-    private readonly DriveService _drive;
+    private readonly Lazy<DriveService> _driveService;
+    private DriveService _drive => _driveService.Value;
     private readonly string _shareMode;
     private readonly ILogger<GoogleDriveMediaStorageService> _logger;
     private readonly ConcurrentDictionary<string, string> _folderCache = new(StringComparer.Ordinal);
@@ -49,6 +50,13 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
     private string? PrivateFolderId
         => First(_config, "GoogleDrive:PrivateFolderId", "GOOGLE_DRIVE_PRIVATE_FOLDER_ID");
 
+    // A single restricted Drive folder is supported for deployments that do not
+    // split public and private media roots. The explicit private root still wins
+    // when configured; the shared root is accepted only after its permissions
+    // are verified by EnsurePrivateFolderAsync.
+    private string? EffectivePrivateFolderId
+        => PrivateFolderId ?? ConfiguredFolderId;
+
     public GoogleDriveMediaStorageService(
         IConfiguration config,
         ILogger<GoogleDriveMediaStorageService> logger)
@@ -58,12 +66,11 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
         _shareMode = (First(config, "GoogleDrive:ShareMode", "GOOGLE_DRIVE_SHARE_MODE") ?? "anyone")
             .ToLowerInvariant();
 
-        var credential = LoadCredential(config);
-        _drive = new DriveService(new BaseClientService.Initializer
+        _driveService = new Lazy<DriveService>(() => new DriveService(new BaseClientService.Initializer
         {
-            HttpClientInitializer = credential,
+            HttpClientInitializer = LoadCredential(config),
             ApplicationName = "CrabSenseBE"
-        });
+        }));
     }
 
     public async Task<MediaUploadResult> UploadAsync(
@@ -83,26 +90,25 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
 
         try
         {
-            if (publicRead)
+            // Gmail My Drive gives service accounts zero storage quota. When a
+            // webhook is configured, let Apps Script (executed as the owner's
+            // Gmail account) write both public and restricted media. Keep the
+            // streaming Drive API as a fallback for deployments without a
+            // webhook and for files too large for the base64 contract.
+            if (data.CanSeek && data.Length - data.Position <= 10L * 1024 * 1024)
             {
-                // Apps Script uses a base64 JSON contract and therefore buffers.
-                // Keep that compatibility path only for small files; large media
-                // uses the streaming Drive API below.
-                if (data.CanSeek && data.Length - data.Position <= 10L * 1024 * 1024)
-                {
-                    var viaScript = await TryWebhookUploadAsync(
-                        data, fileName, contentType, underProject, ct);
-                    if (viaScript is not null)
-                        return viaScript;
-                }
+                var viaScript = await TryWebhookUploadAsync(
+                    data, fileName, contentType, underProject, ct);
+                if (viaScript is not null)
+                    return viaScript;
             }
 
             var rootId = publicRead
                 ? await ResolveRootIdAsync(ct)
-                : PrivateFolderId;
+                : EffectivePrivateFolderId;
             if (string.IsNullOrWhiteSpace(rootId))
                 throw AppException.BadRequest(
-                    "Private media requires GoogleDrive:PrivateFolderId; refusing to store it in a shared folder.");
+                    "Private media requires a configured Google Drive root folder.");
             if (!publicRead)
                 await EnsurePrivateFolderAsync(rootId, ct);
             _logger.LogInformation("Drive upload path={Path} root={Root}", underProject, rootId);
@@ -211,10 +217,10 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
         string storageKey,
         CancellationToken ct = default)
     {
-        var privateRoot = PrivateFolderId;
+        var privateRoot = EffectivePrivateFolderId;
         if (string.IsNullOrWhiteSpace(privateRoot))
             throw AppException.BadRequest(
-                "Private media requires GoogleDrive:PrivateFolderId.");
+                "Private media requires a configured Google Drive root folder.");
         if (string.IsNullOrWhiteSpace(storageKey)
             || string.Equals(storageKey, privateRoot, StringComparison.Ordinal))
             throw AppException.Forbidden(
@@ -256,7 +262,7 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
         }
 
         throw AppException.Forbidden(
-            "Media file is outside GoogleDrive:PrivateFolderId.");
+            "Media file is outside the configured private Google Drive root.");
     }
 
     public async Task<string> EnsureShareLinkAsync(string storageKey, CancellationToken ct = default)
@@ -293,9 +299,9 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
     public async Task<IReadOnlyList<StoredMediaFile>> ListFilesAsync(
         Func<string, bool> fileNameMatches, CancellationToken ct = default)
     {
-        var root = PrivateFolderId;
+        var root = EffectivePrivateFolderId;
         if (string.IsNullOrWhiteSpace(root))
-            throw AppException.BadRequest("Private media requires GoogleDrive:PrivateFolderId.");
+            throw AppException.BadRequest("Private media requires a configured Google Drive root folder.");
         var inside = new Dictionary<string, bool>(StringComparer.Ordinal) { [root] = true };
         var found = new List<StoredMediaFile>();
         string? token = null;
@@ -480,19 +486,22 @@ public class GoogleDriveMediaStorageService : IMediaStorageService, IMediaStorag
     public async Task<object> ReadinessAsync(CancellationToken ct = default)
     {
         var publicId = ConfiguredFolderId;
-        var privateId = PrivateFolderId;
+        var singleRootMode = !string.IsNullOrWhiteSpace(publicId)
+            && string.IsNullOrWhiteSpace(PrivateFolderId);
+        var privateId = EffectivePrivateFolderId;
         var distinct = !string.IsNullOrWhiteSpace(publicId) && !string.IsNullOrWhiteSpace(privateId)
             && !string.Equals(publicId, privateId, StringComparison.Ordinal);
         var publicRoot = await CheckRootAsync(publicId, false, ct);
-        var privateRoot = distinct
+        var privateRoot = distinct || singleRootMode
             ? await CheckRootAsync(privateId, true, ct)
             : new RootReadiness("missing_or_overlapping_root", null, null);
         return new
         {
             provider = ProviderName, checkedAtUtc = DateTime.UtcNow,
-            distinctRoots = distinct, publicRoot, privateRoot,
+            distinctRoots = distinct, singleRootMode, publicRoot, privateRoot,
             writeVerified = false, quotaVerified = false,
-            status = distinct && privateRoot.Status == "metadata_ready" && publicRoot.Status == "metadata_ready"
+            status = (distinct || singleRootMode)
+                && privateRoot.Status == "metadata_ready" && publicRoot.Status == "metadata_ready"
                 ? "metadata_ready" : "attention_required"
         };
     }

@@ -20,7 +20,7 @@ namespace CrabSenseBE.Application.Services;
 /// Notification Center: in-app + Telegram / Zalo OA / push / email delivery.
 /// Telegram & Zalo gọi HTTP thật khi ConfigJson đủ; thiếu config → status=skipped.
 /// </summary>
-public class NotificationService : INotificationService
+public partial class NotificationService : INotificationService
 {
     private readonly IUnitOfWork _uow;
     private readonly IHttpClientFactory _httpClientFactory;
@@ -45,197 +45,6 @@ public class NotificationService : INotificationService
         _fallback = fallback.Value;
         _currentUser = currentUser;
         _areas = new FarmAreaScope(uow, currentUser);
-    }
-
-    public async Task<ApiResponse<IEnumerable<NotificationDto>>> GetByUserAsync(
-        Guid userId,
-        bool unreadOnly = false,
-        CancellationToken ct = default,
-        bool includeMolting = false,
-        bool activeMoltingOnly = false)
-    {
-        var list = await _uow.Notifications.FindAsync(
-            n => n.UserId == userId && n.Channel != "delivery" && !n.IsDismissed
-                && (!unreadOnly || !n.IsRead), ct);
-        if (!includeMolting || (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff)
-            list = list.Where(notification => !IsMoltingNotification(notification)).ToList();
-        if (activeMoltingOnly)
-        {
-            var alertIds = list.Where(n => IsMoltingNotification(n) && n.AlertId.HasValue)
-                .Select(n => n.AlertId!.Value).Distinct().ToList();
-            if (alertIds.Count == 0)
-                return ApiResponse<IEnumerable<NotificationDto>>.Ok(Array.Empty<NotificationDto>());
-
-            var activeAlertIds = (await _uow.Alerts.FindAsync(
-                    alert => alertIds.Contains(alert.Id)
-                        && alert.IncidentType == "crab_molting"
-                        && alert.SourceType == "Box"
-                        && (alert.Status == AlertStatus.Active
-                            || alert.Status == AlertStatus.Acknowledged
-                            || alert.Status == AlertStatus.InProgress), ct))
-                .Select(alert => alert.Id).ToHashSet();
-            list = list.Where(n => IsMoltingNotification(n) && n.AlertId is Guid id && activeAlertIds.Contains(id))
-                .ToList();
-        }
-        var ordered = list.OrderByDescending(n => n.CreatedAt).ToList();
-        var evidenceByAlert = includeMolting
-            ? await EvidenceImageUrlsByAlertAsync(ordered, ct)
-            : new Dictionary<Guid, string>();
-        return ApiResponse<IEnumerable<NotificationDto>>.Ok(
-            ordered.Select(notification =>
-            {
-                evidenceByAlert.TryGetValue(notification.AlertId ?? Guid.Empty, out var imageUrl);
-                return Map(notification, imageUrl);
-            }));
-    }
-
-    public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(
-        Guid userId, CancellationToken ct = default)
-    {
-        var count = await _uow.Notifications.CountAsync(
-            n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead
-                && !n.IsDismissed
-                && n.TypeCode != NotificationTypeCodes.CrabMolting
-                && !(n.TypeCode == NotificationTypeCodes.System
-                    && n.Body.Contains("AI nhận diện cua lột")),
-            ct);
-        return ApiResponse<AlertUnreadCountDto>.Ok(new AlertUnreadCountDto(count, count));
-    }
-
-    public async Task<ApiResponse> MarkReadAsync(
-        Guid id,
-        Guid userId,
-        bool isSystemAdmin = false,
-        CancellationToken ct = default,
-        bool includeMolting = false)
-    {
-        var n = await _uow.Notifications.GetByIdAsync(id, ct)
-            ?? throw AppException.NotFound("Notification");
-
-        // Notification là dữ liệu riêng của từng user: chỉ chủ sở hữu (hoặc SystemAdmin) được ghi.
-        if (n.UserId != userId && !isSystemAdmin)
-            throw AppException.NotFound("Notification");
-        if (!includeMolting && IsMoltingNotification(n))
-            throw AppException.NotFound("Notification");
-
-        n.IsRead = true;
-        n.ReadAt = DateTime.UtcNow;
-        _uow.Notifications.Update(n);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok("Marked as read.");
-    }
-
-    public async Task<ApiResponse> RejectMoltingAsync(
-        Guid notificationId,
-        Guid crabId,
-        Guid userId,
-        CancellationToken ct = default)
-    {
-        if (userId == Guid.Empty || crabId == Guid.Empty)
-            throw AppException.BadRequest("Notification and crab IDs are required.");
-
-        var notification = await _uow.Notifications.GetByIdAsync(notificationId, ct)
-            ?? throw AppException.NotFound("Notification");
-        if (notification.UserId != userId)
-            throw AppException.NotFound("Notification");
-        if (notification.IsDismissed)
-            return ApiResponse.Ok("Molting notification was already dismissed.");
-        if (!IsMoltingNotification(notification) || notification.AlertId is not Guid alertId)
-            throw AppException.Conflict("Thông báo này không phải cảnh báo cua lột.");
-
-        var alert = await _uow.Alerts.GetByIdAsync(alertId, ct)
-            ?? throw AppException.NotFound("Molting alert");
-        if (alert.IncidentType != "crab_molting"
-            || alert.SourceType != "Box"
-            || !Guid.TryParse(alert.SourceId, out var boxId)
-            || alert.FarmingAreaId is not Guid areaId)
-        {
-            throw AppException.Conflict("Không xác định được hộp của cảnh báo cua lột.");
-        }
-
-        await _areas.EnsureAsync(areaId, manage: false, ct);
-        var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
-            ?? throw AppException.NotFound("Crab");
-        if (crab.BoxId != boxId)
-            throw AppException.Conflict("Cua không thuộc hộp trong cảnh báo.");
-
-        var now = DateTime.UtcNow;
-        var crabReturnedToAlive = false;
-        var alertIsOpen = alert.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress;
-        if (alertIsOpen && crab.Status == CrabStatus.Molting)
-        {
-            var oldStatus = crab.Status;
-            var oldCondition = crab.Condition;
-            crab.Status = CrabStatus.Alive;
-            crab.Condition = CrabCondition.Normal;
-            crab.MoltingStage = "hard-shell";
-            crab.MoltingStartedAt = null;
-            crab.UpdatedAt = now;
-            crabReturnedToAlive = true;
-            _uow.Crabs.Update(crab);
-            await _uow.CrabStatusHistories.AddAsync(new CrabStatusHistory
-            {
-                CrabId = crab.Id,
-                OldStatus = oldStatus,
-                NewStatus = CrabStatus.Alive,
-                OldCondition = oldCondition,
-                NewCondition = CrabCondition.Normal,
-                ChangedAt = now,
-                Source = "manual",
-                Reason = "Manager xác nhận AI nhận diện cua lột sai.",
-                ChangedByUserId = userId
-            }, ct);
-        }
-
-        if (alertIsOpen)
-        {
-            alert.Status = AlertStatus.Resolved;
-            alert.ResolvedAt = now;
-            alert.ResolvedBy = userId;
-            alert.ResolutionReason = "AI false positive";
-            alert.ResolutionAction = "Crab returned to Alive";
-            alert.ResolutionNote = "Manager xác nhận cua không lột.";
-            _uow.Alerts.Update(alert);
-        }
-
-        var relatedNotifications = await _uow.Notifications.FindAsync(
-            n => n.AlertId == alertId && n.Channel != "delivery", ct);
-        foreach (var related in relatedNotifications.Where(IsMoltingNotification))
-        {
-            related.IsDismissed = true;
-            related.DismissedAt = now;
-            related.DismissedByUserId = userId;
-            _uow.Notifications.Update(related);
-        }
-
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok(crabReturnedToAlive
-            ? "Cảnh báo AI đã bị từ chối; cua được trả về trạng thái Alive."
-            : "Cảnh báo AI đã bị từ chối; trạng thái hiện tại của cua được giữ nguyên.");
-    }
-
-    public async Task<ApiResponse> MarkAllReadAsync(
-        Guid userId, CancellationToken ct = default, bool includeMolting = false)
-    {
-        var unread = (await _uow.Notifications.FindAsync(
-            n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead
-                && !n.IsDismissed
-                && (includeMolting
-                    || (n.TypeCode != NotificationTypeCodes.CrabMolting
-                        && !(n.TypeCode == NotificationTypeCodes.System
-                            && n.Body.Contains("AI nhận diện cua lột")))),
-            ct)).ToList();
-        if (unread.Count == 0) return ApiResponse.Ok("No unread notifications.");
-
-        var now = DateTime.UtcNow;
-        foreach (var n in unread)
-        {
-            n.IsRead = true;
-            n.ReadAt = now;
-            _uow.Notifications.Update(n);
-        }
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse.Ok($"Marked {unread.Count} notification(s) as read.");
     }
 
     public async Task<ApiResponse<IEnumerable<NotificationChannelDto>>> GetChannelsAsync(CancellationToken ct = default)
@@ -316,12 +125,39 @@ public class NotificationService : INotificationService
             : throw AppException.BadRequest($"Test failed via {ch.ChannelCode}: {detail}");
     }
 
+    // A random per-session capability may only deactivate its own push binding.
+    // No JWT or plaintext removal key is retained for a delayed logout.
+    private const string PushPrefix = "push-v1:";
+    internal static string PushBindingId(string? key)
+    {
+        if (key is not { Length: 64 } || !key.All(Uri.IsHexDigit))
+            throw AppException.BadRequest("Invalid push removal key.");
+        var digest = System.Security.Cryptography.SHA256.HashData(Encoding.ASCII.GetBytes(key));
+        return PushPrefix + Convert.ToHexString(digest);
+    }
+
+    public async Task<ApiResponse> ReleasePushAsync(ReleasePushRequest request, CancellationToken ct = default)
+    {
+        var binding = PushBindingId(request.RemovalKey);
+        var tokens = await _uow.UserPushTokens.FindAsync(t => t.DeviceId == binding && t.IsActive, ct);
+        foreach (var token in tokens)
+        {
+            token.IsActive = false;
+            _uow.UserPushTokens.Update(token);
+        }
+        if (tokens.Any()) await _uow.SaveChangesAsync(ct);
+        return ApiResponse.Ok("Push registration released.");
+    }
+
     public async Task<ApiResponse<PushTokenDto>> RegisterPushTokenAsync(
         Guid userId, RegisterPushTokenRequest req, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(req.Token))
             throw AppException.BadRequest("token is required.");
 
+        if (req.DeviceId?.Trim().StartsWith(PushPrefix, StringComparison.OrdinalIgnoreCase) == true)
+            throw AppException.BadRequest("Reserved device identifier.");
+        var deviceId = req.RemovalKey is null ? req.DeviceId?.Trim() : PushBindingId(req.RemovalKey);
         var token = req.Token.Trim();
         if (token.Length > 1024 || token.Any(c => c < 33 || c > 126))
             throw AppException.BadRequest("Push token không hợp lệ.");
@@ -332,26 +168,26 @@ public class NotificationService : INotificationService
         var existing = (await _uow.UserPushTokens.FindAsync(
             t => t.UserId == userId && t.Token == token, ct)).FirstOrDefault();
 
-        if (existing is not null)
+        if (!string.IsNullOrWhiteSpace(deviceId))
         {
-            existing.IsActive = true;
-            existing.Platform = platform;
-            existing.DeviceId = req.DeviceId?.Trim();
-            existing.LastSeenAt = DateTime.UtcNow;
-            _uow.UserPushTokens.Update(existing);
-            await _uow.SaveChangesAsync(ct);
-            return ApiResponse<PushTokenDto>.Ok(MapPushToken(existing), "Token updated.");
-        }
-
-        if (!string.IsNullOrWhiteSpace(req.DeviceId))
-        {
-            var sameDevice = (await _uow.UserPushTokens.FindAsync(
-                t => t.UserId == userId && t.DeviceId == req.DeviceId.Trim(), ct)).ToList();
-            foreach (var old in sameDevice)
+            var oldTokens = await _uow.UserPushTokens.FindAsync(
+                t => t.UserId == userId && t.DeviceId == deviceId && t.Token != token && t.IsActive, ct);
+            foreach (var old in oldTokens)
             {
                 old.IsActive = false;
                 _uow.UserPushTokens.Update(old);
             }
+        }
+
+        if (existing is not null)
+        {
+            existing.IsActive = true;
+            existing.Platform = platform;
+            existing.DeviceId = deviceId;
+            existing.LastSeenAt = DateTime.UtcNow;
+            _uow.UserPushTokens.Update(existing);
+            await _uow.SaveChangesAsync(ct);
+            return ApiResponse<PushTokenDto>.Ok(MapPushToken(existing), "Token updated.");
         }
 
         var entity = new UserPushToken
@@ -359,7 +195,7 @@ public class NotificationService : INotificationService
             UserId = userId,
             Token = token,
             Platform = platform,
-            DeviceId = req.DeviceId?.Trim(),
+            DeviceId = deviceId,
             IsActive = true,
             LastSeenAt = DateTime.UtcNow
         };
@@ -419,129 +255,6 @@ public class NotificationService : INotificationService
         return ApiResponse<NotificationSettingsDto>.Ok(BuildSettings(channels), "Settings updated.");
     }
 
-    public async Task<ApiResponse<IEnumerable<NotificationRuleDto>>> GetRulesAsync(CancellationToken ct = default)
-    {
-        var rules = await _uow.NotificationRules.GetAllAsync(ct);
-        var areas = new FarmAreaScope(_uow, _currentUser);
-        var actor = await areas.CurrentUserAsync(ct);
-        if (actor is not null)
-        {
-            var allowed = await areas.AreaIdsAsync(ct);
-            rules = actor.Role == UserRole.SystemAdministrator
-                ? rules.Where(r => r.FarmingAreaId == null && !NotificationTypeCodes.IsWarningType(r.TypeCode))
-                : rules.Where(r => NotificationTypeCodes.IsWarningType(r.TypeCode)
-                    && (r.FarmingAreaId == null || allowed!.Contains(r.FarmingAreaId.Value)));
-        }
-        return ApiResponse<IEnumerable<NotificationRuleDto>>.Ok(
-            rules.OrderBy(r => r.TypeCode).ThenBy(r => r.FarmingAreaId).Select(MapRule));
-    }
-
-    public async Task<ApiResponse<NotificationRuleDto>> UpdateRuleAsync(
-        string typeCode, UpdateNotificationRuleRequest req, CancellationToken ct = default)
-    {
-        var code = NormalizeCode(typeCode);
-        var environmental = NotificationTypeCodes.IsWarningType(code);
-        var areas = new FarmAreaScope(_uow, _currentUser);
-        var actor = await areas.CurrentUserAsync(ct);
-        if (environmental && (req.ChannelCodes is not null || req.TitleTemplate is not null
-            || req.BodyTemplate is not null || req.ScopeByArea == false))
-            throw AppException.Forbidden("Kênh, mẫu và phạm vi an toàn không được thay đổi bởi Farm Administrator.");
-        if (environmental)
-        {
-            if (req.FarmingAreaId is not Guid areaId || areaId == Guid.Empty)
-                throw AppException.BadRequest("FarmingAreaId là bắt buộc khi sửa quy tắc môi trường.");
-            await areas.EnsureAsync(areaId, manage: true, ct);
-        }
-        else
-        {
-            if (req.FarmingAreaId.HasValue)
-                throw AppException.BadRequest("Quy tắc kỹ thuật chỉ có cấu hình hệ thống.");
-            if (actor is not null && actor.Role != UserRole.SystemAdministrator)
-                throw AppException.Forbidden("Chỉ System Administrator được sửa quy tắc kỹ thuật.");
-        }
-        var candidates = (await _uow.NotificationRules.FindAsync(r => r.TypeCode == code
-            && (r.FarmingAreaId == null || r.FarmingAreaId == req.FarmingAreaId), ct)).ToList();
-        var defaults = candidates.FirstOrDefault(r => r.FarmingAreaId == null)
-            ?? throw AppException.NotFound("NotificationRule");
-        var rule = environmental
-            ? candidates.FirstOrDefault(r => r.FarmingAreaId == req.FarmingAreaId)
-            : defaults;
-        var isNew = rule is null;
-        rule ??= new NotificationRule
-        {
-            FarmingAreaId = req.FarmingAreaId,
-            TypeCode = defaults.TypeCode,
-            DisplayName = defaults.DisplayName,
-            IsEnabled = defaults.IsEnabled,
-            MinSeverity = defaults.MinSeverity,
-            RecipientRoles = defaults.RecipientRoles,
-            ScopeByArea = true,
-            ChannelCodes = defaults.ChannelCodes,
-            TitleTemplate = defaults.TitleTemplate,
-            BodyTemplate = defaults.BodyTemplate
-        };
-
-        if (req.MinSeverity is not null && !string.IsNullOrWhiteSpace(req.MinSeverity)
-            && !Enum.TryParse<AlertSeverity>(req.MinSeverity.Trim(), true, out _))
-            throw AppException.BadRequest("minSeverity must be Info, Warning or Critical.");
-
-        if (req.RecipientRoles is not null)
-        {
-            var roles = SplitCsv(req.RecipientRoles);
-            if (roles.Length == 0 || roles.Any(r => !UserRoleParsing.TryParse(r, out _)))
-                throw AppException.BadRequest(
-                    "recipientRoles must be a comma list of SystemAdministrator, FarmAdministrator, FarmManager, FarmStaff.");
-            rule.RecipientRoles = string.Join(',', roles.Select(r => UserRoleParsing.TryParse(r, out var v) ? v.ToString() : r));
-        }
-
-        if (req.ChannelCodes is not null)
-        {
-            var codes = SplitCsv(req.ChannelCodes).Select(c => c.ToLowerInvariant()).ToArray();
-            var unknown = codes.Where(c => !KnownChannelCodes.Contains(c)).ToArray();
-            if (unknown.Length > 0)
-                throw AppException.BadRequest($"Unknown channel(s): {string.Join(", ", unknown)}.");
-            rule.ChannelCodes = string.Join(',', codes);
-        }
-
-        if (req.IsEnabled is not null) rule.IsEnabled = req.IsEnabled.Value;
-        if (environmental) rule.ScopeByArea = true;
-        else if (req.ScopeByArea is not null) rule.ScopeByArea = req.ScopeByArea.Value;
-        if (req.DisplayName is not null && !string.IsNullOrWhiteSpace(req.DisplayName))
-            rule.DisplayName = req.DisplayName.Trim();
-        if (req.MinSeverity is not null)
-            rule.MinSeverity = string.IsNullOrWhiteSpace(req.MinSeverity) ? null : req.MinSeverity.Trim();
-        if (req.TitleTemplate is not null)
-            rule.TitleTemplate = string.IsNullOrWhiteSpace(req.TitleTemplate) ? null : req.TitleTemplate.Trim();
-        if (req.BodyTemplate is not null)
-            rule.BodyTemplate = string.IsNullOrWhiteSpace(req.BodyTemplate) ? null : req.BodyTemplate.Trim();
-
-        if (isNew) await _uow.NotificationRules.AddAsync(rule, ct);
-        else _uow.NotificationRules.Update(rule);
-        var actorId = _currentUser is { IsAuthenticated: true } ? _currentUser.UserId : (Guid?)null;
-        await ConfigAudit.WriteAsync(_uow, actorId, "UpdateNotificationRule", "NotificationRule", rule.Id, $"{rule.TypeCode}|area={rule.FarmingAreaId}", ct);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse<NotificationRuleDto>.Ok(MapRule(rule), "Rule updated.");
-    }
-
-    public async Task<ApiResponse<NotificationRulePreviewDto>> PreviewRuleAsync(
-        string typeCode, IReadOnlyDictionary<string, string?> tokens, CancellationToken ct = default)
-    {
-        var code = NormalizeCode(typeCode);
-        var rule = (await _uow.NotificationRules.FindAsync(r => r.TypeCode == code && r.FarmingAreaId == null, ct)).FirstOrDefault()
-            ?? throw AppException.NotFound("NotificationRule");
-
-        var sample = new Dictionary<string, string?>(tokens, StringComparer.OrdinalIgnoreCase)
-        {
-            ["message"] = tokens.TryGetValue("message", out var m) && !string.IsNullOrWhiteSpace(m)
-                ? m
-                : "Nội dung mẫu"
-        };
-        var values = BuildTokens(code, sample["message"]!, sample.TryGetValue("severity", out var s) ? s : "Warning", sample);
-        return ApiResponse<NotificationRulePreviewDto>.Ok(new NotificationRulePreviewDto(
-            Render(rule.TitleTemplate ?? "CrabSense Alert", values),
-            Render(string.IsNullOrWhiteSpace(rule.BodyTemplate) ? "{message}" : rule.BodyTemplate!, values)));
-    }
-
     public async Task<ApiResponse<IEnumerable<NotificationDeliveryDto>>> GetDeliveriesAsync(
         string? status = null, int take = 100, CancellationToken ct = default)
     {
@@ -594,10 +307,14 @@ public class NotificationService : INotificationService
             .ToArray();
         if (critical) roles = [UserRole.FarmAdministrator, UserRole.FarmManager, UserRole.FarmStaff];
         if (code == NotificationTypeCodes.CrabMolting) roles = [UserRole.FarmManager];
+        var equipmentDisconnect = NotificationTypeCodes.EquipmentDisconnectTypes.Contains(code);
+        if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
+        if (code is NotificationTypeCodes.RailCaptureFailed or NotificationTypeCodes.RailAiFailed)
+            roles = [UserRole.FarmAdministrator];
         if (roles.Length == 0) return;
 
         var recipients = (await _uow.Users.FindAsync(u => u.IsActive && roles.Contains(u.Role), ct)).ToList();
-        recipients = await FilterByAreaAsync(recipients, scoped, areaId, ct);
+        recipients = await FilterByAreaAsync(recipients, scoped || equipmentDisconnect, areaId, ct);
         // Lọc theo userID
         if (recipientUserIds is not null)
         {
@@ -611,7 +328,10 @@ public class NotificationService : INotificationService
         }
 
         var values = BuildTokens(code, message, severity, tokens);
-        var title = Render(defaults?.TitleTemplate ?? "CrabSense Alert", values);
+        var title = tokens is not null && tokens.TryGetValue("targetType", out var targetKind)
+            && targetKind == "crab_lot_stocking"
+            ? "Phân công thả cua vào hộp"
+            : Render(defaults?.TitleTemplate ?? "CrabSense Alert", values);
         var body = Render(
             string.IsNullOrWhiteSpace(defaults?.BodyTemplate) ? "{message}" : defaults!.BodyTemplate!, values);
 
@@ -676,12 +396,16 @@ public class NotificationService : INotificationService
                 else
                 {
                     isNewNotification = false;
+                    if (own.IsDismissed)
+                        continue;
                     own.Title = title;
                     own.Body = body;
                     own.CreatedAt = DateTime.UtcNow;
                     own.IsRead = false;
                     own.ReadAt = null;
-                    _uow.Notifications.Update(own);
+                    own.TargetType ??= targetType;
+                    own.TargetId ??= targetId;
+                    own.TargetAreaId ??= targetId.HasValue ? areaId : null;
                 }
                 anchor ??= own;
             }
@@ -689,7 +413,7 @@ public class NotificationService : INotificationService
             if (pushChannel is not null && isNewNotification)
             {
                 var (ok, detail) = await DispatchChannelAsync(pushChannel, title, body, user.Id, ct, own);
-                if (own is not null)
+                if (own is not null && !detail.StartsWith("devices:", StringComparison.Ordinal))
                     await _uow.NotificationDeliveries.AddAsync(new NotificationDelivery
                     {
                         NotificationId = own.Id,
@@ -866,150 +590,6 @@ public class NotificationService : INotificationService
             Map("zalo_oa"));
     }
 
-    private async Task<(bool Ok, string Detail)> DispatchChannelAsync(
-        NotificationChannel ch, string title, string body, Guid? userId, CancellationToken ct, Notification? notification = null)
-    {
-        try
-        {
-            return ch.ChannelCode switch
-            {
-                "telegram" => await SendTelegramAsync(ch.ConfigJson, title, body, ct),
-                "zalo_oa" => await SendZaloAsync(ch.ConfigJson, title, body, ct),
-                "push" when userId is null => (false, "userId required for push"),
-                "push" => await SendPushAsync(userId!.Value, title, body, ct, notification),
-                "email" => (false, "email provider not configured"),
-                "in_app" => (true, "in-app"),
-                _ => (false, "unsupported notification channel")
-            };
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex)
-        {
-            // Provider URLs or response bodies may contain credentials.
-            _logger.LogWarning("Dispatch {Channel} failed: {ErrorType}", ch.ChannelCode, ex.GetType().Name);
-            return (false, "Notification provider request failed.");
-        }
-    }
-
-    private async Task<(bool Ok, string Detail)> SendTelegramAsync(
-        string? configJson, string title, string body, CancellationToken ct)
-    {
-        var (botToken, chatId) = ParseTelegramConfig(configJson);
-        if (string.IsNullOrWhiteSpace(botToken) || string.IsNullOrWhiteSpace(chatId))
-            return (false, "ConfigJson needs bot_token + chat_id");
-
-        var client = _httpClientFactory.CreateClient("telegram");
-        var url = $"https://api.telegram.org/bot{botToken}/sendMessage";
-        var payload = new
-        {
-            chat_id = chatId,
-            text = $"*{EscapeMd(title)}*\n{EscapeMd(body)}",
-            parse_mode = "Markdown"
-        };
-        using var res = await client.PostAsJsonAsync(url, payload, ct);
-        var raw = await res.Content.ReadAsStringAsync(ct);
-        if (!res.IsSuccessStatusCode)
-            return (false, $"Telegram HTTP {(int)res.StatusCode}");
-        using var parsed = JsonDocument.Parse(raw);
-        return parsed.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
-            ? (true, "telegram sent") : (false, "Telegram rejected message");
-    }
-
-    private async Task<(bool Ok, string Detail)> SendZaloAsync(
-        string? configJson, string title, string body, CancellationToken ct)
-    {
-        // Zalo OA official send requires access_token + user_id; message template varies by OA setup.
-        var (accessToken, userId) = ParseZaloConfig(configJson);
-        if (string.IsNullOrWhiteSpace(accessToken) || string.IsNullOrWhiteSpace(userId))
-            return (false, "ConfigJson needs access_token + user_id");
-
-        var client = _httpClientFactory.CreateClient("zalo");
-        const string url = "https://openapi.zalo.me/v3.0/oa/message/cs";
-        var payload = new
-        {
-            recipient = new { user_id = userId },
-            message = new { text = $"{title}\n{body}" }
-        };
-        using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
-        request.Headers.TryAddWithoutValidation("access_token", accessToken);
-        using var res = await client.SendAsync(request, ct);
-        var raw = await res.Content.ReadAsStringAsync(ct);
-        if (!res.IsSuccessStatusCode)
-            return (false, $"Zalo HTTP {(int)res.StatusCode}");
-        using var parsed = JsonDocument.Parse(raw);
-        return parsed.RootElement.TryGetProperty("error", out var error) && error.TryGetInt32(out var code) && code == 0
-            ? (true, "zalo sent") : (false, "Zalo rejected message");
-    }
-
-    private async Task<(bool Ok, string Detail)> SendPushAsync(
-        Guid userId, string title, string body, CancellationToken ct, Notification? notification)
-    {
-        var tokens = (await _uow.UserPushTokens.FindAsync(
-            t => t.UserId == userId && t.IsActive, ct)).ToList();
-        if (tokens.Count == 0) return (false, "no registered device tokens");
-        if (!_fcm.Enabled || string.IsNullOrWhiteSpace(_fcm.ProjectId)
-            || (string.IsNullOrWhiteSpace(_fcm.CredentialsJson) && string.IsNullOrWhiteSpace(_fcm.CredentialsPath)))
-            return (false, "FCM HTTP v1 not configured; push was not sent.");
-        var project = _fcm.ProjectId.Trim();
-        if (!System.Text.RegularExpressions.Regex.IsMatch(project, "^[a-zA-Z0-9-]+$"))
-            return (false, "Invalid FCM project ID.");
-
-        var json = !string.IsNullOrWhiteSpace(_fcm.CredentialsJson)
-            ? _fcm.CredentialsJson : await File.ReadAllTextAsync(_fcm.CredentialsPath!, ct);
-        using var credentialDoc = JsonDocument.Parse(json!);
-        if (!credentialDoc.RootElement.TryGetProperty("type", out var type) || type.GetString() != "service_account")
-            return (false, "FCM requires service-account credentials.");
-        var credential = GoogleCredential.FromJson(json!)
-            .CreateScoped("https://www.googleapis.com/auth/firebase.messaging");
-        var bearer = await credential.UnderlyingCredential.GetAccessTokenForRequestAsync(null, ct);
-        var client = _httpClientFactory.CreateClient("fcm");
-        var url = $"https://fcm.googleapis.com/v1/projects/{project}/messages:send";
-        var sent = 0;
-        foreach (var token in tokens)
-        {
-            var payload = new
-            {
-                message = new
-                {
-                    token = token.Token,
-                    notification = new { title, body },
-                    data = new
-                    {
-                        title, body, userId = userId.ToString(),
-                        targetType = notification?.TargetType ?? "",
-                        targetId = notification?.TargetId?.ToString() ?? "",
-                        targetAreaId = notification?.TargetAreaId?.ToString() ?? ""
-                    }
-                }
-            };
-            using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
-            using var res = await client.SendAsync(req, ct);
-            var raw = await res.Content.ReadAsStringAsync(ct);
-            if (res.IsSuccessStatusCode)
-            {
-                using var parsed = JsonDocument.Parse(raw);
-                if (parsed.RootElement.TryGetProperty("name", out var name) && !string.IsNullOrWhiteSpace(name.GetString()))
-                {
-                    sent++;
-                    token.LastSeenAt = DateTime.UtcNow;
-                    _uow.UserPushTokens.Update(token);
-                }
-            }
-            else
-            {
-                _logger.LogWarning("FCM HTTP {Status} for user {UserId}", (int)res.StatusCode, userId);
-                if (res.StatusCode == System.Net.HttpStatusCode.NotFound && raw.Contains("UNREGISTERED", StringComparison.Ordinal))
-                {
-                    token.IsActive = false;
-                    _uow.UserPushTokens.Update(token);
-                }
-            }
-        }
-        return sent == tokens.Count ? (true, $"push accepted for {sent} device(s)")
-            : (false, $"push accepted for {sent}/{tokens.Count} devices; partial or failed");
-    }
-
     private async Task EnsureDefaultChannelsAsync(CancellationToken ct)
     {
         if (await _uow.NotificationChannels.AnyAsync(_ => true, ct)) return;
@@ -1146,6 +726,26 @@ public class NotificationService : INotificationService
 
     private static NotificationChannelDto MapChannel(NotificationChannel c) =>
         new(c.Id, c.ChannelCode, c.DisplayName, c.IsEnabled, c.ConfigJson);
+
+    internal static object PushPayload(UserPushToken token, Guid? userId, string title, string body,
+        Notification? notification)
+    {
+        var data = new Dictionary<string, string>
+        {
+            ["title"] = title, ["body"] = body, ["userId"] = userId?.ToString() ?? "",
+            ["targetType"] = notification?.TargetType ?? "",
+            ["targetId"] = notification?.TargetId?.ToString() ?? "",
+            ["targetAreaId"] = notification?.TargetAreaId?.ToString() ?? ""
+        };
+        // Android automatically displays notification payloads before Dart can
+        // reject stale deliveries. Bound installations verify data-only messages.
+        if (token.Platform == "android" && token.DeviceId?.StartsWith(PushPrefix, StringComparison.Ordinal) == true)
+        {
+            data["binding"] = token.DeviceId;
+            return new { message = new { token = token.Token, data, android = new { priority = "high" } } };
+        }
+        return new { message = new { token = token.Token, data, notification = new { title, body } } };
+    }
 
     private static PushTokenDto MapPushToken(UserPushToken t) =>
         new(t.Id, t.UserId, t.Token, t.Platform, t.DeviceId, t.IsActive, t.LastSeenAt);

@@ -38,10 +38,59 @@ public class AuthServiceTests
     private AuthService CreateService() => new(_uowMock.Object, _jwtMock.Object);
 
     [Fact]
-    public async Task Login_WithValidCredentials_ReturnsToken()
+    public async Task ProfilePhoto_IsPrivateAndOnlyReadableByItsOwner()
+    {
+        var user = new AppUser { IsActive = true, Role = UserRole.FarmAdministrator };
+        var users = new Mock<IRepository<AppUser>>();
+        users.SetupAuthorizationReads(() => new[] { user });
+        _uowMock.Setup(u => u.Users).Returns(users.Object);
+        var assets = new Mock<IRepository<MediaAsset>>();
+        var saved = new List<MediaAsset>();
+        assets.Setup(a => a.AddAsync(It.IsAny<MediaAsset>(), It.IsAny<CancellationToken>()))
+            .Callback<MediaAsset, CancellationToken>((asset, _) => saved.Add(asset)).Returns(Task.CompletedTask);
+        assets.Setup(a => a.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid id, CancellationToken _) => saved.SingleOrDefault(a => a.Id == id));
+        _uowMock.Setup(u => u.MediaAssets).Returns(assets.Object);
+        var media = new Mock<IMediaStorageService>();
+        media.SetupGet(m => m.ProviderName).Returns("Local");
+        media.Setup(m => m.UploadAsync(It.IsAny<Stream>(), It.IsAny<string>(), "image/jpeg",
+            "profiles/avatars", It.IsAny<CancellationToken>(), false))
+            .ReturnsAsync(new MediaUploadResult("stored-key", null, null, null, 10));
+        media.Setup(m => m.EnsurePrivateAccessAsync("stored-key", It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        media.Setup(m => m.DownloadAsync("stored-key", It.IsAny<CancellationToken>())).ReturnsAsync(new MemoryStream());
+        var service = new AuthService(_uowMock.Object, _jwtMock.Object, media: media.Object);
+        using var image = new SkiaSharp.SKBitmap(50, 50);
+        using var png = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+        using var file = new MemoryStream(png.ToArray());
+        var response = await service.UploadAvatarAsync(user.Id, file);
+        response.Data!.AvatarUrl.Should().Be("/api/auth/me/avatar?v=" + saved.Single().Id);
+        saved.Single().IsShared.Should().BeFalse();
+        using var read = await service.GetAvatarAsync(user.Id);
+        saved.Single().UploadedBy = Guid.NewGuid();
+        await Assert.ThrowsAsync<AppException>(() => service.GetAvatarAsync(user.Id));
+        media.Verify(m => m.DownloadAsync("stored-key", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Theory]
+    [InlineData("", "secret")]
+    [InlineData("  ", "secret")]
+    [InlineData("user", "  ")]
+    [InlineData("user", "")]
+    public async Task Login_RejectsBlankInputBeforeLookup(string username, string password)
+    {
+        var login = () => CreateService().LoginAsync(new LoginRequest(username, password));
+        (await login.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(401);
+        _uowMock.VerifyGet(u => u.Users, Times.Never);
+    }
+
+    [Theory]
+    [InlineData("testuser", "password123")]
+    [InlineData("  TESTUSER ", "  password123 ")]
+    [InlineData(" Test@Example.COM ", "password123")]
+    public async Task Login_WithValidCredentials_ReturnsToken(string identifier, string password)
     {
         // Arrange
-        var passwordHash = BCrypt.Net.BCrypt.HashPassword("password123");
+        var passwordHash = BCrypt.Net.BCrypt.HashPassword(password);
         var user = new AppUser
         {
             Id = Guid.NewGuid(),
@@ -70,7 +119,7 @@ public class AuthServiceTests
         var service = CreateService();
 
         // Act
-        var result = await service.LoginAsync(new LoginRequest("testuser", "password123"));
+        var result = await service.LoginAsync(new LoginRequest(identifier, password));
 
         // Assert
         result.Success.Should().BeTrue();
@@ -157,6 +206,34 @@ public async Task Login_WithWrongPassword_ThrowsUnauthorized()
 
         result.Success.Should().BeTrue();
         result.Data!.User.Username.Should().Be("owner");
+    }
+
+    [Theory]
+    [InlineData("1234567")]
+    [InlineData("        ")]
+    [InlineData("OldPassword123!")]
+    [InlineData("012345678901234567890123456789012345678901234567890123456789012345678901é")]
+    public async Task Invalid_password_change_preserves_session(string replacement)
+    {
+        var user = new AppUser
+        {
+            Id = Guid.NewGuid(),
+            Username = "staff",
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword("OldPassword123!", 4),
+            RefreshToken = "refresh",
+            TokenVersion = 4
+        };
+        var users = new Mock<IRepository<AppUser>>();
+        users.Setup(repo => repo.GetByIdAsync(user.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(user);
+        _uowMock.Setup(unit => unit.Users).Returns(users.Object);
+        var service = CreateService();
+
+        await Assert.ThrowsAsync<AppException>(() => service.ChangePasswordAsync(
+            user.Id, new ChangePasswordRequest("OldPassword123!", replacement)));
+        user.TokenVersion.Should().Be(4);
+        user.RefreshToken.Should().Be("refresh");
+        _uowMock.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

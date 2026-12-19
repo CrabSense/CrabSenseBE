@@ -20,6 +20,7 @@ public sealed class AiOpsMoltingAlertTests
         var userId = Guid.NewGuid();
         var row = new FarmingRow { FarmingAreaId = areaId, Code = "R1" };
         var box = new Box { FarmingRowId = row.Id, Code = "BOX-0084" };
+        var crab = new Crab { BoxId = box.Id, Status = CrabStatus.Alive };
         var media = new MediaAsset
         {
             Category = "image",
@@ -28,6 +29,7 @@ public sealed class AiOpsMoltingAlertTests
             StorageKey = "k1",
             IsShared = true,
             BoxId = box.Id,
+            CrabId = crab.Id,
             SizeBytes = 8
         };
         var uow = new Mock<IUnitOfWork>();
@@ -37,7 +39,10 @@ public sealed class AiOpsMoltingAlertTests
         uow.Setup(x => x.FarmingRows).Returns(Repo(row));
         uow.Setup(x => x.AiDetections).Returns(Repo<AiDetection>());
         uow.Setup(x => x.Devices).Returns(Repo<Device>());
-        uow.Setup(x => x.Crabs).Returns(Repo(new Crab { BoxId = box.Id, Status = CrabStatus.Alive }));
+        uow.Setup(x => x.Crabs).Returns(Repo(crab));
+        var allocation = new CrabBoxAllocation
+            { BoxId = box.Id, CrabId = crab.Id, StartTime = media.CreatedAt.AddMinutes(-1) };
+        uow.Setup(x => x.CrabBoxAllocations).Returns(Repo(allocation));
         uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
         var detector = new Mock<ICrabMoltingDetectionClient>();
@@ -49,7 +54,7 @@ public sealed class AiOpsMoltingAlertTests
         var alerts = new Mock<IAlertService>();
         alerts.Setup(x => x.RaiseOnceAsync(
             AiOpsService.MoltingIncident, "Box", box.Id.ToString("D"),
-            "AI nhận diện cua lột tại hộp BOX-0084.",
+            "AI nghi cua lột tại hộp BOX-0084. Chờ quản lý xác nhận.",
             NotificationTypeCodes.CrabMolting, areaId, It.IsAny<IReadOnlyDictionary<string, string?>>(),
             It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
@@ -62,6 +67,19 @@ public sealed class AiOpsMoltingAlertTests
 
         Assert.Equal("molt", result.Data!.DetectionType);
         alerts.VerifyAll();
+
+        media.CrabId = null;
+        var untagged = await Assert.ThrowsAsync<AppException>(() =>
+            new AiOpsService(uow.Object, current.Object, files.Object, detector.Object, alerts.Object)
+                .AnalyzeAsync(new AiAnalyzeRequest(media.Id, null, box.Id)));
+        Assert.Equal(409, untagged.StatusCode);
+
+        media.CrabId = crab.Id;
+        allocation.CrabId = Guid.NewGuid();
+        var wrongCrab = await Assert.ThrowsAsync<AppException>(() =>
+            new AiOpsService(uow.Object, current.Object, files.Object, detector.Object, alerts.Object)
+                .AnalyzeAsync(new AiAnalyzeRequest(media.Id, null, box.Id)));
+        Assert.Equal(409, wrongCrab.StatusCode);
     }
 
     [Theory]
@@ -73,6 +91,7 @@ public sealed class AiOpsMoltingAlertTests
         var userId = Guid.NewGuid();
         var row = new FarmingRow { FarmingAreaId = areaId, Code = "R1" };
         var box = new Box { FarmingRowId = row.Id, Code = "BOX-0087" };
+        var crab = new Crab { BoxId = box.Id, Status = occupied ? CrabStatus.Alive : CrabStatus.Dead };
         var media = new MediaAsset
         {
             Category = "image",
@@ -81,6 +100,7 @@ public sealed class AiOpsMoltingAlertTests
             StorageKey = "k1",
             IsShared = true,
             BoxId = box.Id,
+            CrabId = crab.Id,
             SizeBytes = 8
         };
         var uow = new Mock<IUnitOfWork>();
@@ -90,7 +110,9 @@ public sealed class AiOpsMoltingAlertTests
         uow.Setup(x => x.FarmingRows).Returns(Repo(row));
         uow.Setup(x => x.AiDetections).Returns(Repo<AiDetection>());
         uow.Setup(x => x.Devices).Returns(Repo<Device>());
-        uow.Setup(x => x.Crabs).Returns(Repo(new Crab { BoxId = box.Id, Status = occupied ? CrabStatus.Alive : CrabStatus.Dead }));
+        uow.Setup(x => x.Crabs).Returns(Repo(crab));
+        uow.Setup(x => x.CrabBoxAllocations).Returns(Repo(new CrabBoxAllocation
+            { BoxId = box.Id, CrabId = crab.Id, StartTime = media.CreatedAt.AddMinutes(-1) }));
         uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
 
         var detector = new Mock<ICrabMoltingDetectionClient>();

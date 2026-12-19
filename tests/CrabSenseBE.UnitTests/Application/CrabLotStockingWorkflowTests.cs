@@ -2185,6 +2185,42 @@ public async Task
 }
 
 [Fact]
+public async Task Registration_RejectsMissingOrExcessImages()
+{
+    var fixture = new Fixture();
+    await fixture.StartRegistrationAsync();
+    foreach (var count in new[] { 0, 6 })
+    {
+        var request = fixture.CreateRegistrationRequest();
+        request.Items[0].ImageUrls = Enumerable.Range(0, count)
+            .Select(_ => $"/api/media/{Guid.NewGuid():D}/content").ToList();
+        var error = await Assert.ThrowsAsync<AppException>(() =>
+            fixture.Service.RegisterCrabsAsync(fixture.Lot.Id, request));
+        error.StatusCode.Should().Be(400);
+    }
+    fixture.Crabs.Should().BeEmpty();
+}
+
+[Fact]
+public async Task Registration_RejectsOutOfRangeMeasurements()
+{
+    var fixture = new Fixture();
+    await fixture.StartRegistrationAsync();
+    foreach (var field in new[] { "weight", "width", "length" })
+    {
+        var request = fixture.CreateRegistrationRequest();
+        var item = request.Items[0];
+        if (field == "weight") item.WeightGram = 10000.01m;
+        if (field == "width") item.CarapaceWidthMm = 500.01m;
+        if (field == "length") item.CarapaceLengthMm = 500.01m;
+        var error = await Assert.ThrowsAsync<AppException>(() =>
+            fixture.Service.RegisterCrabsAsync(fixture.Lot.Id, request));
+        error.StatusCode.Should().Be(400);
+    }
+    fixture.Crabs.Should().BeEmpty();
+}
+
+[Fact]
 public async Task
     CT07_02_Registration_PersistsIdentitiesAllocationsAndProgress()
 {
@@ -2219,6 +2255,9 @@ public async Task
     single.Data.Crabs.Single().BoxId
         .Should().Be(manualBox.Id);
 
+    var partialDetails = await fixture.Service.GetStockingDetailsAsync(fixture.Lot.Id);
+    partialDetails.Data!.RegistrationCompletedAt.Should().BeNull();
+
     // Register the remaining five crabs automatically.
     var batch = await fixture.Service.RegisterCrabsAsync(
         fixture.Lot.Id,
@@ -2234,10 +2273,13 @@ public async Task
     result.RegisteredInOperation.Should().Be(5);
 
     fixture.Crabs.Should().HaveCount(6);
+    var completedDetails = await fixture.Service.GetStockingDetailsAsync(fixture.Lot.Id);
+    completedDetails.Data!.RegistrationCompletedAt
+        .Should().Be(fixture.Crabs.Max(crab => crab.StockedAt));
     fixture.QrCodes.Should().HaveCount(6);
-    fixture.Allocations.Should().HaveCount(6);
+    fixture.Allocations.Should().BeEmpty();
 
-    fixture.BoxHistories.Should().HaveCount(6);
+    fixture.BoxHistories.Should().BeEmpty();
     fixture.CrabHistories.Should().HaveCount(6);
     fixture.WeightHistories.Should().HaveCount(6);
 
@@ -2247,7 +2289,7 @@ public async Task
     fixture.Crabs.Select(crab => crab.QrCode)
         .Should().OnlyHaveUniqueItems();
 
-    fixture.Allocations.Select(allocation => allocation.BoxId)
+    fixture.Crabs.Select(crab => crab.PlannedStockingBoxId)
         .Should().OnlyHaveUniqueItems();
 
     foreach (var crab in fixture.Crabs)
@@ -2268,17 +2310,11 @@ public async Task
         qr.BoxId.Should().Be(crab.BoxId);
         qr.IsActive.Should().BeTrue();
 
-        var allocation = fixture.Allocations.Single(
-            item => item.CrabId == crab.Id);
+        crab.BoxId.Should().BeNull();
+        crab.PlannedStockingBoxId.Should().NotBeNull();
+        var box = fixture.Boxes.Single(item => item.Id == crab.PlannedStockingBoxId);
+        box.IsOccupied.Should().BeFalse();
 
-        allocation.BoxId.Should().Be(crab.BoxId!.Value);
-        allocation.EndTime.Should().BeNull();
-
-        var box = fixture.Boxes.Single(
-            item => item.Id == crab.BoxId);
-
-        box.IsOccupied.Should().BeTrue();
-        box.Status.Should().Be("active");
     }
 
     fixture.GetAreaBoxes(fixture.AreaB.Id)
@@ -2433,6 +2469,8 @@ public async Task
             response.Success.Should().BeTrue();
         }
 
+        private readonly List<MediaAsset> _registrationImages = new();
+
         public RegisterCrabLotCrabsRequest CreateRegistrationRequest(
             int quantity = 1,
             string mode = "Automatic",
@@ -2450,6 +2488,7 @@ public async Task
                 Items = Enumerable.Range(0, quantity)
                     .Select(index => new CrabLotRegistrationItem
                     {
+                        ImageUrls = new List<string> { CreateRegistrationImage() },
                         BoxId = index < boxIds.Length
                             ? boxIds[index]
                             : null,
@@ -2461,6 +2500,14 @@ public async Task
                     })
                     .ToList()
             };
+        }
+
+        private string CreateRegistrationImage()
+        {
+            var asset = new MediaAsset { Id = Guid.NewGuid(), Category = "image",
+                RelatedEntityType = "crab-pending", UploadedBy = StaffA.Id };
+            _registrationImages.Add(asset);
+            return $"/api/media/{asset.Id:D}/content";
         }
         private readonly Mock<ICurrentUserService>
             _currentUser = new();
@@ -2757,6 +2804,9 @@ public async Task
             UnitOfWork.Setup(x => x.Crabs)
                 .Returns(
                     CreateRepository(Crabs).Object);
+
+            UnitOfWork.Setup(x => x.MediaAssets)
+                .Returns(CreateRepository(_registrationImages).Object);
 
             UnitOfWork.Setup(
                     x => x.CrabBoxAllocations)

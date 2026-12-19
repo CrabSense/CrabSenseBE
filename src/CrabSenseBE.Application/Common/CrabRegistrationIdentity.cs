@@ -72,7 +72,7 @@ internal static class CrabRegistrationIdentity
     /// </summary>
     internal static QrCode CreateTraceabilityRecord(
         Crab crab,
-        Guid boxId)
+        Guid? boxId)
     {
         ArgumentNullException.ThrowIfNull(crab);
 

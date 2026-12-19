@@ -75,17 +75,17 @@ public sealed class QrApprovalPermissionTests : IAsyncLifetime
         await Expect(failures, "FA quét QR hộp", 403, AppRoles.FarmAdministrator, AdminId,
             HttpMethod.Get, "/api/box-qr/scan?code=BOX-1");
 
-        await Expect(failures, "FS đề xuất QR sản phẩm", 200, AppRoles.FarmStaff, StaffId,
+        await Expect(failures, "FS đề xuất QR sản phẩm", 410, AppRoles.FarmStaff, StaffId,
             HttpMethod.Post, $"/api/frozen-lots/{LotId}/qr");
         await Expect(failures, "FM tự đề xuất QR sản phẩm", 403, AppRoles.FarmManager, ManagerId,
             HttpMethod.Post, $"/api/frozen-lots/{LotId}/qr");
-        await Expect(failures, "FM duyệt QR sản phẩm", 200, AppRoles.FarmManager, ManagerId,
+        await Expect(failures, "FM duyệt QR sản phẩm", 410, AppRoles.FarmManager, ManagerId,
             HttpMethod.Post, $"/api/traceability-qrs/{QrId}/approve");
         await Expect(failures, "FS tự duyệt QR sản phẩm", 403, AppRoles.FarmStaff, StaffId,
             HttpMethod.Post, $"/api/traceability-qrs/{QrId}/approve");
         await Expect(failures, "SA duyệt QR sản phẩm", 403, AppRoles.SystemAdministrator, SystemId,
             HttpMethod.Post, $"/api/traceability-qrs/{QrId}/approve");
-        await Expect(failures, "FM xem QR chờ rà soát", 200, AppRoles.FarmManager, ManagerId,
+        await Expect(failures, "FM xem QR chờ rà soát", 410, AppRoles.FarmManager, ManagerId,
             HttpMethod.Get, "/api/traceability-qrs/pending-review");
         await Expect(failures, "FS xem QR chờ rà soát", 403, AppRoles.FarmStaff, StaffId,
             HttpMethod.Get, "/api/traceability-qrs/pending-review");

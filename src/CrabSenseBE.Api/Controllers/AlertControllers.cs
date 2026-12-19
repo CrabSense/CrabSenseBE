@@ -25,13 +25,15 @@ public class AlertsController : ControllerBase
         [FromQuery] bool? activeOnly = true,
         [FromQuery] Guid? farmingAreaId = null,
         [FromQuery] Guid? boxId = null,
-        CancellationToken ct = default)
-        => ScopeForCaller(await _service.GetAlertsAsync(activeOnly, farmingAreaId, boxId, ct));
+        CancellationToken ct = default, [FromQuery] AlertWindow? window = null)
+        => ScopeForCaller(window?.Requested == true
+            ? await _service.QueryAsync(activeOnly == true, farmingAreaId, boxId, null, window, ct)
+            : await _service.GetAlertsAsync(activeOnly, farmingAreaId, boxId, ct));
 
     /// <summary>[READ] Unread / active alert count (Mobile)</summary>
     [HttpGet("unread/count")]
-    public async Task<IActionResult> UnreadCount(CancellationToken ct)
-        => Ok(await _service.GetUnreadCountAsync(ct));
+    public async Task<IActionResult> UnreadCount(CancellationToken ct, [FromQuery] Guid? farmingAreaId = null)
+        => Ok(await _service.GetUnreadCountAsync(ct, farmingAreaId));
 
     /// <summary>[READ] Lịch sử cảnh báo vận hành của khu được phân công.</summary>
     [HttpGet("history")]
@@ -39,8 +41,10 @@ public class AlertsController : ControllerBase
     public async Task<IActionResult> History(
         [FromQuery] int days = 30,
         [FromQuery] Guid? farmingAreaId = null,
-        CancellationToken ct = default)
-        => ScopeForCaller(await _service.GetHistoryAsync(days, farmingAreaId, ct));
+        CancellationToken ct = default, [FromQuery] AlertWindow? window = null)
+        => ScopeForCaller(window?.Requested == true
+            ? await _service.QueryAsync(false, farmingAreaId, null, days, window, ct)
+            : await _service.GetHistoryAsync(days, farmingAreaId, ct));
 
     /// <summary>[READ] Alert by id</summary>
     [HttpGet("{id:guid}")]
@@ -184,8 +188,12 @@ public class NotificationsController : ControllerBase
         [FromQuery] bool unreadOnly = false,
         [FromQuery] bool includeMolting = false,
         CancellationToken ct = default,
-        [FromQuery] bool activeMoltingOnly = false)
-        => Ok(await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting, activeMoltingOnly));
+        [FromQuery] bool activeMoltingOnly = false, [FromQuery] int? page = null,
+        [FromQuery] int? pageSize = null, [FromQuery] bool oldestFirst = false)
+        => Ok(page.HasValue || pageSize.HasValue || oldestFirst
+            ? await _service.GetPageAsync(_currentUser.UserId, unreadOnly, includeMolting, activeMoltingOnly,
+                page ?? 1, pageSize ?? 50, oldestFirst, ct)
+            : await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting, activeMoltingOnly));
 
     /// <summary>[READ] Unread notification count of the current user</summary>
     [HttpGet("unread/count")]
@@ -218,6 +226,18 @@ public class NotificationsController : ControllerBase
             throw AppException.Unauthorized();
         return Ok(await _service.RejectMoltingAsync(
             id, req.CrabId, _currentUser.UserId, ct));
+    }
+
+    [HttpPost("{id:guid}/confirm-molting")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> ConfirmMolting(
+        Guid id,
+        [FromBody] ConfirmMoltingNotificationRequest req,
+        CancellationToken ct = default)
+    {
+        if (!_currentUser.IsAuthenticated || _currentUser.UserId == Guid.Empty)
+            throw AppException.Unauthorized();
+        return Ok(await _service.ConfirmMoltingAsync(id, req, _currentUser.UserId, ct));
     }
 
     /// <summary>[READ] Notification channels (Telegram/Zalo/...) — admin only (ConfigJson chứa token)</summary>
@@ -269,6 +289,14 @@ public class NotificationsController : ControllerBase
     public async Task<IActionResult> RegisterPushToken(
         [FromBody] RegisterPushTokenRequest req, CancellationToken ct)
         => Ok(await _service.RegisterPushTokenAsync(_currentUser.UserId, req, ct));
+
+    // The caller has already discarded its account credentials after offline logout.
+    // Only the 256-bit capability issued by that installation can release its binding.
+    [HttpPost("register/release")]
+    [AllowAnonymous]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("refresh")]
+    public async Task<IActionResult> ReleasePush([FromBody] ReleasePushRequest request, CancellationToken ct)
+        => Ok(await _service.ReleasePushAsync(request, ct));
 
     /// <summary>[DELETE] Unregister FCM push token</summary>
     [HttpDelete("register")]

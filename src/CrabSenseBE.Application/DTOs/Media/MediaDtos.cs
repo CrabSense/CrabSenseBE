@@ -35,6 +35,7 @@ public record MediaUploadMeta(
     bool SharePublic = false)
 {
     // Only trusted server-side endpoints set this; never bind a client folder.
+    public DateTime? CapturedAtUtc { get; init; }
     public string? ServerFolder { get; init; }
 
     // 2026-12-02 14:20 (+07): chỉ endpoint tin cậy phía máy chủ (ảnh khung ray) đặt cờ này để ảnh vào

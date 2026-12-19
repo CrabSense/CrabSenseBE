@@ -22,10 +22,11 @@ public sealed class RailAiQueue(
     IAlertService? alerts = null)
 {
     public const string MoltingIncident = "crab_molting";
+    public const string AiFailedIncident = NotificationTypeCodes.RailAiFailed;
 
     public async Task<bool> TryQueueAsync(Guid mediaId, CancellationToken ct = default)
     {
-        MediaAsset? media;
+        MediaAsset? media = null;
         try
         {
             media = await db.MediaAssets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == mediaId, ct);
@@ -34,15 +35,24 @@ public sealed class RailAiQueue(
             if (!IsUsableImage(media))
             {
                 logger.LogWarning("Ảnh ray {MediaId} không hợp lệ, không kết luận AI", mediaId);
+                await RecordFailureAsync(media, "Ảnh không hợp lệ hoặc không đọc được metadata.", ct);
                 return false;
             }
-            if (media.BoxId is not Guid boxId
-                || !await db.Crabs.AnyAsync(AiMoltingCycle.ImageOccupant(boxId, media.CrabId), ct))
+            if (media.BoxId is not Guid boxId || media.CrabId is not Guid crabId
+                || media.CapturedAtUtc is not DateTime capturedAt
+                || !await db.CrabBoxAllocations.AnyAsync(x => x.BoxId == boxId
+                    && x.CrabId == crabId && x.StartTime <= capturedAt
+                    && (x.EndTime == null || capturedAt < x.EndTime), ct))
+            {
+                await RecordFailureAsync(media, "Không xác định được đúng cua và hộp tại giờ chụp.", ct);
                 return false;
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Không kiểm tra được cua trong hộp của ảnh ray {MediaId}", mediaId);
+            if (media is not null)
+                await RecordFailureAsync(media, "Không kiểm tra được lịch sử cua trong hộp.", ct);
             return false;
         }
 
@@ -132,7 +142,7 @@ public sealed class RailAiQueue(
             var annotationFolder = MediaStorageLayout.MoltingAnnotation(
                 MediaFolderPath.Leaf(areaId, area?.Code),
                 MediaFolderPath.Leaf(row?.Id, row?.Code),
-                MediaFolderPath.Leaf(boxId, box.Code), media.CreatedAt);
+                MediaFolderPath.Leaf(boxId, box.Code), media.CapturedAtUtc ?? media.CreatedAt);
             var annotationStorageKey = await AiAnnotationArchive.TrySaveAsync(
                 storage, molt, detectionId, result.AnnotatedImageUrl, annotationFolder, media.IsShared, logger, ct);
             var detection = new AiDetection
@@ -157,42 +167,110 @@ public sealed class RailAiQueue(
                     annotationStorageKey,
                     annotationIsShared = media.IsShared
                 }),
+                RailAlertPending = result.Label == "molt" && media.CrabId.HasValue,
                 Status = "completed",
                 DetectedAt = DateTime.UtcNow
             };
             detection.ImagePath = $"/api/ai/detections/{detection.Id}/image";
+            var failed = await db.AiDetections.FirstOrDefaultAsync(x => x.MediaId == mediaId
+                && x.InferenceJobId == null && x.Status == "failed", ct);
+            if (failed != null) db.AiDetections.Remove(failed);
             db.AiDetections.Add(detection);
-            var startedNewMoltingCycle = await ApplyMoltingDetectionAsync(media, result.Label, ct);
             await db.SaveChangesAsync(ct);
-            if (result.Label == "molt"
-                && (startedNewMoltingCycle || media.CrabId is null)
-                && alerts is not null)
-            {
-                await alerts.RaiseOnceAsync(
-                    MoltingIncident,
-                    "Box",
-                    boxId.ToString("D"),
-                    "AI nhận diện cua lột tại hộp " + box.Code + ".",
-                    NotificationTypeCodes.CrabMolting,
-                    areaId,
-                    new Dictionary<string, string?> { ["box"] = box.Code },
-                    ct);
-            }
+            if (detection.RailAlertPending) await DispatchPendingAsync(detection.Id, ct);
+            if (alerts is not null)
+                await alerts.ClearAsync(AiFailedIncident, "MediaAsset", mediaId.ToString("D"), ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Không gọi được AI cua lột cho ảnh {MediaId}", mediaId);
+            await RecordFailureAsync(media, ex.Message, ct);
         }
     }
 
-    private async Task<bool> ApplyMoltingDetectionAsync(MediaAsset media, string label, CancellationToken ct)
+    private async Task RecordFailureAsync(MediaAsset media, string reason, CancellationToken ct)
     {
-        if (label is not ("molt" or "normal") || media.CrabId is not Guid id)
-            return false;
+        try
+        {
+            if (await db.AiDetections.AnyAsync(x => x.MediaId == media.Id
+                && x.InferenceJobId == null && x.Status == "completed", ct)) return;
+            var failed = await db.AiDetections.FirstOrDefaultAsync(x => x.MediaId == media.Id
+                && x.InferenceJobId == null && x.Status == "failed", ct);
+            if (failed is null)
+            {
+                failed = new AiDetection { MediaId = media.Id, BoxId = media.BoxId,
+                    CrabId = media.CrabId, Status = "failed", DetectionType = "molt" };
+                db.AiDetections.Add(failed);
+            }
+            if (media.BoxId is Guid boxId)
+                failed.FarmingAreaId = await (from box in db.Boxes.AsNoTracking()
+                    join row in db.FarmingRows.AsNoTracking() on box.FarmingRowId equals row.Id
+                    where box.Id == boxId
+                    select (Guid?)row.FarmingAreaId).FirstOrDefaultAsync(ct);
+            failed.ResultJson = JsonSerializer.Serialize(new { error = reason });
+            failed.DetectedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Không ghi được lỗi AI của ảnh {MediaId}", media.Id);
+        }
+    }
 
-        var crab = await db.Crabs.FirstOrDefaultAsync(x => x.Id == id && x.BoxId == media.BoxId, ct);
-        return crab is not null
-            && AiMoltingCycle.ApplyDetection(crab, label, media.CreatedAt, DateTime.UtcNow).Started;
+    public async Task EscalateFailureAsync(Guid mediaId, CancellationToken ct)
+    {
+        if (alerts is null) return;
+        var media = await db.MediaAssets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == mediaId, ct);
+        if (media?.BoxId is not Guid boxId) return;
+        var target = await (from box in db.Boxes.AsNoTracking()
+            join row in db.FarmingRows.AsNoTracking() on box.FarmingRowId equals row.Id
+            where box.Id == boxId
+            select new { box.Code, row.FarmingAreaId }).SingleOrDefaultAsync(ct);
+        if (target is null) return;
+        await alerts.RaiseOnceAsync(AiFailedIncident, "MediaAsset", mediaId.ToString("D"),
+            $"AI chưa phân tích được ảnh khung ray của hộp {target.Code} sau 15 phút. Kiểm tra ảnh và dịch vụ AI.",
+            NotificationTypeCodes.RailAiFailed, target.FarmingAreaId,
+            new Dictionary<string, string?> { ["box"] = target.Code, ["targetType"] = "box",
+                ["targetId"] = boxId.ToString("D") }, ct);
+    }
+
+    public async Task DispatchPendingAsync(Guid id, CancellationToken ct)
+    {
+        if (alerts == null) return;
+        await using var tx = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct) : null;
+        var record = await db.AiDetections.AsTracking().SingleAsync(x => x.Id == id, ct);
+        if (!record.RailAlertPending) return;
+        var media = await db.MediaAssets.SingleAsync(x => x.Id == record.MediaId, ct);
+        var captured = media.CapturedAtUtc ?? media.CreatedAt;
+        if (record.FarmingAreaId is Guid area && record.BoxId is Guid box && record.CrabId is Guid crab
+            && captured > DateTime.UtcNow - AiMoltingCycle.Window
+            && await db.Crabs.AnyAsync(AiMoltingCycle.ReviewableOccupant(box, crab, captured), ct))
+        {
+            var code = await db.Boxes.Where(x => x.Id == box).Select(x => x.Code).SingleAsync(ct);
+            await alerts.RaiseOnceAsync(MoltingIncident, "Box", box.ToString("D"),
+                "AI nghi cua lột tại hộp " + code + ". Chờ quản lý xác nhận.",
+                NotificationTypeCodes.CrabMolting, record.FarmingAreaId,
+                new Dictionary<string,string?> { ["box"] = code, ["crabId"] = crab.ToString(),
+                    ["targetType"] = "box", ["targetId"] = box.ToString() }, ct);
+            if (tx != null)
+            {
+                var source = box.ToString("D");
+                var cutoff = DateTime.UtcNow - AiMoltingCycle.Window;
+                var delivered = await (from alert in db.Alerts
+                    join notice in db.Notifications on alert.Id equals notice.AlertId
+                    where alert.SourceId == source && alert.FarmingAreaId == area
+                        && alert.ReviewCrabId == crab && alert.IncidentType == MoltingIncident
+                        && alert.CreatedAt > cutoff && notice.Channel == "in_app"
+                        && notice.TypeCode == NotificationTypeCodes.CrabMolting && !notice.IsDismissed
+                    select notice.Id).AnyAsync(ct);
+                if (!delivered)
+                    throw new InvalidOperationException("No manager inbox receipt for rail detection " + id);
+            }
+        }
+        record.RailAlertPending = false;
+        await db.SaveChangesAsync(ct);
+        if (tx != null) await tx.CommitAsync(ct);
     }
 
     internal static bool IsUsableImage(MediaAsset media)

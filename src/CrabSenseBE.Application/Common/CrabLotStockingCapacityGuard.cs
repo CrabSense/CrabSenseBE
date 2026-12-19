@@ -298,7 +298,8 @@ internal sealed class CrabLotStockingCapacityGuard
 internal async Task<IReadOnlyList<Box>> GetAvailableBoxesAsync(
     Guid farmingAreaId,
     Guid? farmingRowId,
-    CancellationToken ct)
+    CancellationToken ct,
+    bool includePlanned = false)
 {
     ct.ThrowIfCancellationRequested();
 
@@ -347,13 +348,22 @@ internal async Task<IReadOnlyList<Box>> GetAvailableBoxesAsync(
             ))
         .Select(crab => crab.BoxId!.Value);
 
+    var pendingLots = _uow.CrabLots.Query().Where(lot =>
+        lot.Status == CrabLotStatuses.Allocating || lot.Status == CrabLotStatuses.PendingApproval)
+        .Select(lot => lot.Id);
+    var plannedBoxIds = crabs.Where(crab => pendingLots.Contains(crab.CrabLotId) &&
+        crab.InitialRegistrationDataVersion == 2 &&
+        crab.BoxId == null && crab.PlannedStockingBoxId.HasValue)
+        .Select(crab => crab.PlannedStockingBoxId!.Value);
+
     var candidateQuery = boxes.Where(box =>
         box.Id != Guid.Empty &&
         !box.IsOccupied &&
         box.Status != null &&
         operationalRowIds.Contains(box.FarmingRowId) &&
         !allocatedBoxIds.Contains(box.Id) &&
-        !liveCrabBoxIds.Contains(box.Id));
+        !liveCrabBoxIds.Contains(box.Id) &&
+        (includePlanned || !plannedBoxIds.Contains(box.Id)));
 
     var candidates =
         candidateQuery.Provider is IAsyncQueryProvider

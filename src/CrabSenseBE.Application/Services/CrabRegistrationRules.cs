@@ -11,6 +11,7 @@ internal static class CrabRegistrationRules
     {
         if (weight is null or <= 0)
             throw AppException.BadRequest("WeightGram is required and must be > 0.");
+        if (weight > 5000m) throw AppException.BadRequest("WeightGram cannot exceed 5000 g.");
         if (width is null or <= 0)
             throw AppException.BadRequest("CarapaceWidthMm (bề rộng mai) is required and must be > 0.");
         if (length is null or <= 0)
@@ -23,7 +24,7 @@ internal static class CrabRegistrationRules
     internal static async Task<bool> HasOccupancyAsync(IUnitOfWork uow, Guid boxId, CancellationToken ct) =>
         await uow.CrabBoxAllocations.AnyAsync(a => a.BoxId == boxId && a.EndTime == null, ct)
         || await uow.Crabs.AnyAsync(c => c.BoxId == boxId &&
-            (c.Status == CrabStatus.Alive || c.Status == CrabStatus.Molting || c.Status == CrabStatus.Quarantined), ct);
+            (c.Status == CrabStatus.Alive || c.Status == CrabStatus.Molting || c.Status == CrabStatus.Quarantined || c.Status == CrabStatus.PendingDeath), ct);
 
     internal static async Task EnsureAvailableAsync(IUnitOfWork uow, Box box, CancellationToken ct)
     {

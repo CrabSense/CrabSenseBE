@@ -19,6 +19,8 @@ internal sealed class MediaAssetAreaGuard
 
     public async Task EnsureAsync(MediaAsset asset, CancellationToken ct)
     {
+        if (asset.RelatedEntityType == "profile-avatar")
+            throw AppException.Forbidden("Profile photos are only available via the account endpoint.");
         if (asset.RelatedEntityType == "crab-pending" && !asset.RelatedEntityId.HasValue
             && !asset.CrabId.HasValue && !asset.BoxId.HasValue && !asset.DeviceId.HasValue)
         {

@@ -339,7 +339,7 @@ public class BoxesController : ControllerBase
     /// Farm Staff thực hiện. Farm Administrator và Farm Manager chỉ xem.
     /// </summary>
     [HttpPatch("{boxId:guid}/status")]
-    [Authorize(Roles = AppRoles.FarmStaff + ",Staff")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
     public async Task<IActionResult> UpdateStatus(Guid boxId, [FromBody] UpdateBoxStatusRequest req, CancellationToken ct)
         => Ok(await _service.UpdateBoxStatusAsync(boxId, req, ct));
 

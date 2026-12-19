@@ -44,6 +44,9 @@ public interface IMediaStorageService
     Task DeleteAsync(string storageKey, CancellationToken ct = default);
 }
 
+/// <summary>Kho riêng cho ảnh nhập hàng lưu trên máy chủ.</summary>
+public interface IInboundMediaStorage : IMediaStorageService { }
+
 // 2026-11-29 23:04 (+07): liệt kê tệp đang có trong kho để đối soát với cơ sở dữ liệu.
 public record StoredMediaFile(string StorageKey, string FileName, long SizeBytes, DateTime StoredAtUtc);
 

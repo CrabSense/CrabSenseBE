@@ -77,7 +77,7 @@ public sealed class EdgeCommandsController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff + ",Staff")]
+    [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
     public Task<IActionResult> Enqueue(
         [FromBody] EnqueueEdgeCommandRequest request,
         CancellationToken ct)
