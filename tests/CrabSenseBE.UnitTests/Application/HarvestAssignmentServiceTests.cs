@@ -498,7 +498,7 @@ public sealed class HarvestAssignmentServiceTests
                     CarapaceLengthMm: 72,
                     CarapaceWidthMm: 85,
                     HarvestedAt: DateTimeOffset.UtcNow,
-                    PhotoUrls: ["https://example.test/crab.jpg"],
+                    PhotoUrls: fixture.UploadedPhotosFor(line),
                     MoltConfirmed: true)
             ]));
         Assert.Equal(CrabStatus.Molting, crab.Status);
@@ -511,6 +511,88 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Single(fixture.Vouchers);
         Assert.Equal("PendingInbound", Assert.Single(fixture.FrozenCrabItems).StockState);
         VerifyCompletionNotification(fixture, assignment);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(3, true)]
+    [InlineData(4, false)]
+    public async Task StaffHarvest_RequiresOneToThreeUploadedPhotos(int count, bool accepted)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var line = fixture.Lines[0];
+        var request = new SubmitHarvestAssignmentResultsRequest(
+        [
+            new HarvestAssignmentResultRequest(
+                AssignmentLineId: line.Id,
+                Outcome: HarvestAssignmentOutcome.Harvested,
+                WeightGram: 200,
+                CarapaceLengthMm: 75,
+                CarapaceWidthMm: 72,
+                HarvestedAt: DateTimeOffset.UtcNow,
+                PhotoUrls: fixture.UploadedPhotosFor(line, count))
+        ]);
+
+        if (!accepted)
+        {
+            var error = await Assert.ThrowsAsync<AppException>(() =>
+                fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id, request));
+            Assert.Equal(400, error.StatusCode);
+            Assert.Contains("ảnh thu hoạch", error.Message);
+            Assert.Null(line.Outcome);
+            return;
+        }
+
+        await fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id, request);
+        // Khi sửa kết quả, ảnh đã lưu vẫn đáp ứng yêu cầu nếu payload không thay ảnh.
+        await fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id,
+            new([request.Lines.Single() with { PhotoUrls = null }]));
+        await fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, new CompleteHarvestAssignmentRequest());
+        var harvestLine = Assert.Single(Assert.Single(fixture.Vouchers).Lines);
+        Assert.Equal(count, JsonStringList.Parse(harvestLine.PhotoUrlsJson).Count);
+    }
+
+    [Fact]
+    public async Task StaffHarvest_RejectsPhotoFromAnotherCrab()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 2);
+        var request = new SubmitHarvestAssignmentResultsRequest(
+        [
+            new HarvestAssignmentResultRequest(
+                AssignmentLineId: fixture.Lines[0].Id,
+                Outcome: HarvestAssignmentOutcome.Harvested,
+                WeightGram: 200,
+                CarapaceLengthMm: 75,
+                CarapaceWidthMm: 72,
+                HarvestedAt: DateTimeOffset.UtcNow,
+                PhotoUrls: fixture.UploadedPhotosFor(fixture.Lines[1]))
+        ]);
+
+        var error = await Assert.ThrowsAsync<AppException>(() =>
+            fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id, request));
+        Assert.Equal(400, error.StatusCode);
+        Assert.Contains("không thuộc con cua này", error.Message);
+        Assert.Null(fixture.Lines[0].Outcome);
+    }
+
+    [Fact]
+    public async Task StaffHarvest_CannotCompleteSavedResultWithoutPhoto()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var line = fixture.Lines[0];
+        line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestWeightGram = 200;
+        line.HarvestGrade = "XL";
+        line.HarvestCarapaceLengthMm = 75;
+        line.HarvestCarapaceWidthMm = 72;
+        line.PendingHarvestedAt = DateTime.UtcNow;
+
+        var error = await Assert.ThrowsAsync<AppException>(() =>
+            fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, new CompleteHarvestAssignmentRequest()));
+        Assert.Equal(409, error.StatusCode);
+        Assert.Contains("ít nhất 1 ảnh", error.Message);
+        Assert.Empty(fixture.Vouchers);
     }
 
     [Fact]
@@ -531,7 +613,8 @@ public sealed class HarvestAssignmentServiceTests
             CarapaceLengthMm: 72,
             CarapaceWidthMm: 85,
             HarvestedAt: DateTimeOffset.UtcNow,
-            SizeConfigVersion: original.Version);
+            SizeConfigVersion: original.Version,
+            PhotoUrls: fixture.UploadedPhotosFor(fixture.Lines[0]));
         var updated = await configuration.ApplyAsync(fixture.Assignment.FarmingAreaId,
             fixture.StaffAccount.Id, original.Version, new(70, 100, 130, 150, 200), default);
 
@@ -562,7 +645,7 @@ public sealed class HarvestAssignmentServiceTests
                 CarapaceLengthMm: 72,
                 CarapaceWidthMm: 85,
                 HarvestedAt: DateTimeOffset.UtcNow,
-                PhotoUrls: ["https://example.test/crab.jpg"]),
+                PhotoUrls: fixture.UploadedPhotosFor(fixture.Lines[0])),
             new HarvestAssignmentResultRequest(
                 AssignmentLineId: fixture.Lines[1].Id,
                 Outcome: HarvestAssignmentOutcome.ContinueRaising,
@@ -867,6 +950,7 @@ public sealed class HarvestAssignmentServiceTests
                     CarapaceLengthMm: 72,
                     CarapaceWidthMm: 85,
                     HarvestedAt: DateTimeOffset.UtcNow,
+                    PhotoUrls: fixture.UploadedPhotosFor(line),
                     MoltConfirmed: false)
             ]));
 
@@ -953,7 +1037,8 @@ public sealed class HarvestAssignmentServiceTests
                 WeightGram: 200,
                 CarapaceLengthMm: lengthMm,
                 CarapaceWidthMm: widthMm,
-                HarvestedAt: DateTimeOffset.UtcNow)
+                HarvestedAt: DateTimeOffset.UtcNow,
+                PhotoUrls: fixture.UploadedPhotosFor(line))
         ]);
 
         if (invalidDimension is not null)
@@ -1016,6 +1101,7 @@ public sealed class HarvestAssignmentServiceTests
         });
         var line = fixture.Lines[0];
         line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestPhotoUrlsJson = JsonStringList.Serialize(fixture.UploadedPhotosFor(line));
         line.HarvestWeightGram = 200m;
         line.HarvestGrade = "XL";
         line.HarvestCarapaceLengthMm = 72;
@@ -1042,6 +1128,66 @@ public sealed class HarvestAssignmentServiceTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompleteAssignment_ArchivesPrivatePhotoAndCleansUpTheRightCopy(bool saveSucceeds)
+    {
+        var storage = new Mock<IMediaStorageService>();
+        storage.SetupGet(x => x.ProviderName).Returns("GoogleDrive");
+        storage.Setup(x => x.DownloadAsync("staged", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new MemoryStream([1, 2, 3]));
+        storage.Setup(x => x.UploadAsync(It.IsAny<Stream>(), "crab.png", "image/png",
+                It.Is<string>(path => path.Contains("ThuHoach/HAR-")), It.IsAny<CancellationToken>(), false))
+            .ReturnsAsync(new MediaUploadResult("archived", null, null, null, 3));
+
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1, storage.Object);
+        var line = fixture.Lines[0];
+        var asset = new MediaAsset
+        {
+            Category = "image",
+            FileName = "crab.png",
+            ContentType = "image/png",
+            CrabId = line.CrabId,
+            BoxId = line.BoxId,
+            RelatedEntityType = "crab",
+            RelatedEntityId = line.CrabId,
+            StorageKey = "staged"
+        };
+        fixture.UnitOfWork.Setup(x => x.MediaAssets).Returns(CreateRepository([asset]).Object);
+        var url = $"/api/media/{asset.Id:D}/content";
+        line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestWeightGram = 200m;
+        line.HarvestGrade = "XL";
+        line.HarvestCarapaceLengthMm = 72;
+        line.HarvestCarapaceWidthMm = 85;
+        line.PendingHarvestedAt = DateTime.UtcNow;
+        line.HarvestPhotoUrlsJson = JsonStringList.Serialize([url]);
+
+        var request = new CompleteHarvestAssignmentRequest();
+        if (saveSucceeds)
+        {
+            await fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, request);
+            var voucher = Assert.Single(fixture.Vouchers);
+            Assert.Equal(url, Assert.Single(JsonStringList.Parse(Assert.Single(voucher.Lines).PhotoUrlsJson)));
+            Assert.Equal(voucher.Id, asset.RelatedEntityId);
+            Assert.Equal("HarvestVoucher", asset.RelatedEntityType);
+            Assert.Equal("archived", asset.StorageKey);
+        }
+        else
+        {
+            fixture.UnitOfWork.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new InvalidOperationException("Save failed"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, request));
+        }
+
+        storage.Verify(x => x.DeleteAsync(saveSucceeds ? "staged" : "archived",
+            It.IsAny<CancellationToken>()), Times.Once);
+        storage.Verify(x => x.DeleteAsync(saveSucceeds ? "archived" : "staged",
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
     [InlineData(true, "hard-shell", "softshell")]
     [InlineData(false, "post-molt", "post-molt")]
     public async Task CompleteAssignment_SavesVoucherAndPreservesOrUpdatesShellStage(
@@ -1053,6 +1199,7 @@ public sealed class HarvestAssignmentServiceTests
         crab.MoltingStage = previousStage;
 
         line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestPhotoUrlsJson = JsonStringList.Serialize(fixture.UploadedPhotosFor(line));
         line.CheckedAt = DateTime.UtcNow;
         line.PendingMoltConfirmed = true;
         line.HarvestWeightGram = 350;
@@ -1183,6 +1330,7 @@ public sealed class HarvestAssignmentServiceTests
         var fixture = new Fixture(HarvestAssignmentStatus.PendingReview, lineCount: 1);
         var line = fixture.Lines[0];
         line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestPhotoUrlsJson = JsonStringList.Serialize(fixture.UploadedPhotosFor(line));
         line.HarvestWeightGram = 350;
         line.HarvestGrade = "M";
         line.HarvestCarapaceLengthMm = 72;
@@ -1207,6 +1355,7 @@ public sealed class HarvestAssignmentServiceTests
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         var line = fixture.Lines[0];
         line.Outcome = HarvestAssignmentOutcome.Harvested;
+        line.HarvestPhotoUrlsJson = JsonStringList.Serialize(fixture.UploadedPhotosFor(line));
         line.HarvestWeightGram = 350;
         line.HarvestGrade = "M";
         line.HarvestCarapaceLengthMm = 72;
@@ -1234,6 +1383,7 @@ public sealed class HarvestAssignmentServiceTests
         var deferredCrab = fixture.Crabs[1];
 
         fixture.Lines[0].Outcome = HarvestAssignmentOutcome.Harvested;
+        fixture.Lines[0].HarvestPhotoUrlsJson = JsonStringList.Serialize(fixture.UploadedPhotosFor(fixture.Lines[0]));
         fixture.Lines[0].HarvestWeightGram = 350;
         fixture.Lines[0].HarvestGrade = "M";
         fixture.Lines[0].HarvestIsSoftshell = true;
@@ -2049,9 +2199,31 @@ public sealed class HarvestAssignmentServiceTests
         public Mock<IUnitOfWork> UnitOfWork { get; } = new();
         public Mock<IRepository<HarvestVoucher>> VoucherRepository { get; }
         public HarvestAssignmentService Service { get; }
+        private readonly List<MediaAsset> _mediaAssets = [];
+        private readonly IMediaStorageService _mediaStorage;
+
+        public IReadOnlyList<string> UploadedPhotosFor(HarvestAssignmentLine line, int count = 1)
+        {
+            var urls = new List<string>();
+            for (var index = 0; index < count; index++)
+            {
+                var asset = new MediaAsset
+                {
+                    FileName = "harvest.png",
+                    ContentType = "image/png",
+                    StorageKey = $"staged/{Guid.NewGuid():N}",
+                    CrabId = line.CrabId,
+                    RelatedEntityType = "crab",
+                    RelatedEntityId = line.CrabId
+                };
+                _mediaAssets.Add(asset);
+                urls.Add($"/api/media/{asset.Id:D}/content");
+            }
+            return urls;
+        }
         public HarvestAssignmentService CreateService(HarvestSizeConfiguration configuration) =>
             new(UnitOfWork.Object, _currentUser.Object,
-                new HarvestRecorder(UnitOfWork.Object, _currentUser.Object), Notifications.Object, configuration);
+                new HarvestRecorder(UnitOfWork.Object, _currentUser.Object), Notifications.Object, configuration, _mediaStorage);
         public HarvestAssignment Assignment { get; }
         public List<HarvestAssignmentLine> Lines { get; }
         public List<Crab> Crabs { get; }
@@ -2104,7 +2276,7 @@ public sealed class HarvestAssignmentServiceTests
         }
 
 
-        public Fixture(HarvestAssignmentStatus status, int lineCount)
+        public Fixture(HarvestAssignmentStatus status, int lineCount, IMediaStorageService? mediaStorage = null)
         {
             var staffId = Guid.NewGuid();
             var areaId = Guid.NewGuid();
@@ -2370,11 +2542,21 @@ public sealed class HarvestAssignmentServiceTests
             UnitOfWork.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(1);
 
+            var storage = new Mock<IMediaStorageService>();
+            storage.SetupGet(x => x.ProviderName).Returns("GoogleDrive");
+            storage.Setup(x => x.DownloadAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(() => new MemoryStream([1, 2, 3]));
+            storage.Setup(x => x.UploadAsync(It.IsAny<Stream>(), It.IsAny<string>(),
+                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(), false))
+                .ReturnsAsync(() => new MediaUploadResult($"archived/{Guid.NewGuid():N}", null, null, null, 3));
+            _mediaStorage = mediaStorage ?? storage.Object;
+            UnitOfWork.Setup(x => x.MediaAssets).Returns(CreateRepository(_mediaAssets).Object);
+
             Service = new HarvestAssignmentService(
     UnitOfWork.Object,
     _currentUser.Object,
     new HarvestRecorder(UnitOfWork.Object, _currentUser.Object),
-    Notifications.Object);
+    Notifications.Object, mediaStorage: _mediaStorage);
         }
     }
 
