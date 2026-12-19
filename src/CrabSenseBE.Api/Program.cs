@@ -42,6 +42,7 @@ builder.Host.UseSerilog();
 // ─── Application + Infrastructure DI ───────────────────────────────────────
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<WaterBenchTwinFeed>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddApplication(builder.Configuration);
 builder.Services.AddHostedService<WaterBatchScheduleWorker>();
