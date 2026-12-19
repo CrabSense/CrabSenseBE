@@ -285,9 +285,9 @@ public class HarvestController : ControllerBase
     => Ok(await _assignmentService.CreateAssignmentAsync(request, ct));
 
 
-    //Staff gửi kết quả xử lý task
+    // Người được giao gửi kết quả xử lý nhiệm vụ.
     [HttpPost("~/api/harvest-assignments/{id:guid}/results")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     [HarvestMutation]
     public async Task<IActionResult> SubmitAssignmentResults(
         Guid id,
@@ -314,16 +314,16 @@ public class HarvestController : ControllerBase
         CancellationToken ct)
         => Ok(await _assignmentService.GetAssignmentByIdAsync(id, ct));
 
-    //Staff nhận task được giao
+    // Người được giao bắt đầu nhiệm vụ.
     [HttpPost("~/api/harvest-assignments/{id:guid}/accept")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     [HarvestMutation]
     public async Task<IActionResult> AcceptAssignment(Guid id, CancellationToken ct)
     => Ok(await _assignmentService.AcceptAssignmentAsync(id, ct));
 
-    // Staff hoàn tất task; backend tạo Voucher từ các cua đã chọn thu hoạch.
+    // Người được giao hoàn tất nhiệm vụ và tạo phiếu từ các cua đã thu hoạch.
     [HttpPost("~/api/harvest-assignments/{id:guid}/complete")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     [HarvestMutation]
     public async Task<IActionResult> CompleteAssignment(
         Guid id,
@@ -342,6 +342,12 @@ public class HarvestController : ControllerBase
     [HarvestMutation]
     public async Task<IActionResult> ReassignAssignment(Guid id, [FromBody] ReassignHarvestAssignmentRequest request, CancellationToken ct)
         => Ok(await _assignmentService.ReassignAssignmentAsync(id, request, ct));
+
+    [HttpPost("~/api/harvest-assignments/{id:guid}/take-over")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [HarvestMutation]
+    public async Task<IActionResult> TakeOverAssignment(Guid id, [FromBody] TakeOverHarvestAssignmentRequest request, CancellationToken ct)
+        => Ok(await _assignmentService.TakeOverAssignmentAsync(id, request, ct));
 
     [HttpPost("~/api/harvest-assignments/{id:guid}/lines/{lineId:guid}/skip")]
     [Authorize(Roles = AppRoles.FarmManager)]

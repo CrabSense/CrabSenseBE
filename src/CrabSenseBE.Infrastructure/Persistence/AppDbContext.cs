@@ -708,6 +708,8 @@ public class AppDbContext : DbContext
                 .HasForeignKey(x => x.CrabId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
+        modelBuilder.Entity<FrozenLot>().Property(x => x.CapacityKg).HasPrecision(12, 3);
+
         // Giữ index khu cho truy vấn các lot, kể cả lot đã đóng.
         modelBuilder.Entity<FrozenLot>()
             .HasIndex(x => x.FarmingAreaId);

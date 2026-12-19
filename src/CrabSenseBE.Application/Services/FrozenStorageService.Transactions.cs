@@ -269,7 +269,12 @@ public partial class FrozenStorageService
         if (transaction.Type == FrozenStorageTransactionType.Inbound)
             await EnsureInboundAllowedAsync(lot, ct);
         else
+        {
             EnsureNotExpired(lot);
+            if (lot.Status != FrozenLotStatus.Reserved)
+                throw AppException.Conflict(
+                    "Chỉ thực hiện xuất kho khi lô cấp đông đang được giữ cho phiếu xuất.");
+        }
 
         var approvedQuantity = transaction.ApprovedQuantity
             ?? transaction.RequestedQuantity;
@@ -303,6 +308,8 @@ public partial class FrozenStorageService
             : -actualWeight;
         var quantityAfter = lot.Quantity + quantityDelta;
         var weightAfter = lot.WeightKg + weightDelta;
+        if (transaction.Type == FrozenStorageTransactionType.Inbound)
+            EnsureCapacity(lot, weightAfter);
         if (quantityAfter < 0 || weightAfter < 0)
             throw AppException.Conflict("Số tồn không đủ để thực hiện phiếu xuất kho.");
         if ((quantityAfter == 0) != (weightAfter == 0))

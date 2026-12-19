@@ -142,8 +142,14 @@ public static class MediaFolderCodeResolver
     private static async Task<string> HarvestVoucherPathAsync(IUnitOfWork uow, Guid id, CancellationToken ct)
     {
         var voucher = await uow.HarvestVouchers.GetByIdAsync(id, ct);
-        var branch = await FarmBranchAsync(uow, null, null, voucher?.FarmingAreaId, ct);
-        var leaf = MediaFolderPath.Leaf(id, voucher?.VoucherCode);
+        return await HarvestVoucherPathAsync(uow, id, voucher?.VoucherCode, voucher?.FarmingAreaId, ct);
+    }
+
+    internal static async Task<string> HarvestVoucherPathAsync(
+        IUnitOfWork uow, Guid id, string? code, Guid? areaId, CancellationToken ct)
+    {
+        var branch = await FarmBranchAsync(uow, null, null, areaId, ct);
+        var leaf = MediaFolderPath.Leaf(id, code);
         return branch.Length > 0
             ? MediaFolderPath.Join(MediaFolderPath.Join(branch), MediaFolderPath.HarvestFolder, leaf)
             : MediaFolderPath.Join(MediaFolderPath.HarvestFolder, leaf);

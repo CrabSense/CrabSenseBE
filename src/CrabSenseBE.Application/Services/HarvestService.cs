@@ -312,13 +312,11 @@ public partial class HarvestService : IHarvestService
             line.SizeConfigVersionId = sizeConfig.VersionId;
             voucher.Lines.Add(line);
             line.HarvestedAt = harvestAt;
-            if (!requestLine.CarapaceLengthMm.HasValue
-                || requestLine.CarapaceLengthMm.Value <= 0
-                || !requestLine.CarapaceWidthMm.HasValue
-                || requestLine.CarapaceWidthMm.Value <= 0)
+            if (!HarvestRecorder.IsValidCarapaceMeasurement(requestLine.CarapaceLengthMm)
+                || !HarvestRecorder.IsValidCarapaceMeasurement(requestLine.CarapaceWidthMm))
             {
                 throw AppException.BadRequest(
-                    "Cần nhập chiều dài và chiều rộng mai của cua thu hoạch.");
+                    "Chiều dài và chiều rộng mai phải lớn hơn 0 và không quá 1.000 mm.");
             }
 
             if (requestLine.MoltConfirmed)
@@ -361,6 +359,9 @@ public partial class HarvestService : IHarvestService
                 _uow.Crabs.Update(crab);
             }
         }
+
+        await FrozenStorageService.EnsureCapacityForHarvestAsync(
+            _uow, openLot, voucher.Lines.Sum(line => line.WeightGram), ct);
 
         voucher.TotalQuantity = voucher.Lines.Count;
         voucher.TotalWeightKg = CalculateTotalWeightKg(voucher.Lines);

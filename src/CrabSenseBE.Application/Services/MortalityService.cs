@@ -45,6 +45,36 @@ public class MortalityService : IMortalityService
         if (crab is null)
             throw AppException.NotFoundMessage("Không tìm thấy cá thể cua.");
 
+        var caller = await _areas.CurrentUserAsync(cancellationToken);
+        if (caller?.Role == UserRole.FarmManager || request.HarvestAssignmentId.HasValue)
+        {
+            // Ghi tử vong trong nhiệm vụ chỉ dành cho người đang thực hiện nhiệm vụ.
+            if (caller is null || request.HarvestAssignmentId is not Guid assignmentId)
+                throw AppException.Forbidden("Cần nhiệm vụ thu hoạch đang thực hiện.");
+            var assignment = await _uow.HarvestAssignments.GetByIdAsync(assignmentId, cancellationToken);
+            if (assignment is null || assignment.AssignedToUserId != caller.Id ||
+                assignment.Status != HarvestAssignmentStatus.InProgress)
+                throw AppException.Forbidden("Bạn không được giao nhiệm vụ đang thực hiện này.");
+            await _areas.EnsureAsync(assignment.FarmingAreaId, manage: false, cancellationToken);
+            var line = await _uow.HarvestAssignmentLines.FirstOrDefaultAsync(
+                row => row.HarvestAssignmentId == assignmentId && row.CrabId == crab.Id &&
+                    (row.Status == HarvestAssignmentLineStatus.Assigned ||
+                     row.Status == HarvestAssignmentLineStatus.Eligible ||
+                     row.Status == HarvestAssignmentLineStatus.InProgress), cancellationToken);
+            if (line is null)
+                throw AppException.Conflict("Cua không thuộc dòng nhiệm vụ đang mở.");
+            if (crab.Status == CrabStatus.Dead)
+            {
+                var previous = await _uow.CrabMortalityRecords.FirstOrDefaultAsync(
+                    record => record.CrabId == crab.Id,
+                    cancellationToken);
+                if (previous is not null)
+                    return await ToDtoAsync(previous, crab, previous.BoxId ?? Guid.Empty, cancellationToken);
+            }
+            if (line.BoxId != crab.BoxId)
+                throw AppException.Conflict("Cua đã đổi vị trí. Cần đối soát nhiệm vụ trước.");
+        }
+
         if (crab.Status == CrabStatus.PendingDeath)
             throw AppException.Conflict("Cua đang chờ quản lý xác nhận chết.");
         if (crab.Status is not (CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined))
@@ -53,7 +83,7 @@ public class MortalityService : IMortalityService
         var boxId = ResolveBoxId(crab);
         if (boxId == Guid.Empty)
         {
-            if (await _areas.CurrentUserAsync(cancellationToken) is not null)
+            if (caller is not null)
                 throw AppException.Forbidden("Không xác định được khu của cua.");
         }
         if (boxId != Guid.Empty)

@@ -14,6 +14,25 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public sealed class FrozenStorageLifecycleTests
 {
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("0.0001")]
+    [InlineData("1000000000")]
+    public async Task CreateFrozenLot_rejects_invalid_capacity(string value)
+    {
+        var capacity = decimal.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+        var uow = new Mock<IUnitOfWork>(MockBehavior.Strict);
+        var service = new FrozenStorageService(
+            uow.Object, null!, Mock.Of<INotificationService>());
+
+        var exception = await Assert.ThrowsAsync<AppException>(() =>
+            service.CreateAsync(new CreateFrozenLotRequest(Guid.NewGuid(), null, CapacityKg: capacity)));
+
+        Assert.Equal(400, exception.StatusCode);
+        Assert.Contains("Sức chứa", exception.Message);
+    }
+
     [Fact]
     public async Task CreateFrozenLot_generates_code_dates_and_empty_unlinked_inventory()
     {
@@ -39,7 +58,8 @@ public sealed class FrozenStorageLifecycleTests
         var request = new CreateFrozenLotRequest(
             FarmingAreaId: areaId,
             StorageLocation: "  Kho A  ",
-            IsOpenForInbound: true);
+            IsOpenForInbound: true,
+            CapacityKg: 10.5m);
 
         // Dùng unscoped test mode để tập trung kiểm tra logic tạo lô,
         // không kiểm tra phân quyền khu trong test này.
@@ -63,6 +83,8 @@ public sealed class FrozenStorageLifecycleTests
         lot.Grade.Should().BeNull();
         lot.Quantity.Should().Be(0);
         lot.WeightKg.Should().Be(0);
+        lot.CapacityKg.Should().Be(10.5m);
+        result.Data!.CapacityKg.Should().Be(10.5m);
         lot.Status.Should().Be(FrozenLotStatus.Available);
         lot.StorageLocation.Should().Be("Kho A");
         lot.IsOpenForInbound.Should().BeTrue();

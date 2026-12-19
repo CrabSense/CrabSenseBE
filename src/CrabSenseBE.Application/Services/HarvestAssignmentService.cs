@@ -6,6 +6,7 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
+using Microsoft.Extensions.Logging;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -17,13 +18,17 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
     private readonly HarvestRecorder _harvestRecorder;
     private readonly INotificationService _notifications;
     private readonly HarvestSizeConfiguration? _sizeConfiguration;
+    private readonly IMediaStorageService? _mediaStorage;
+    private readonly ILogger<HarvestAssignmentService>? _logger;
 
     public HarvestAssignmentService(
         IUnitOfWork uow,
         ICurrentUserService currentUser,
         HarvestRecorder harvestRecorder,
         INotificationService notifications,
-        HarvestSizeConfiguration? sizeConfiguration = null)
+        HarvestSizeConfiguration? sizeConfiguration = null,
+        IMediaStorageService? mediaStorage = null,
+        ILogger<HarvestAssignmentService>? logger = null)
     {
         _uow = uow;
         _currentUser = currentUser;
@@ -31,6 +36,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         _areas = new FarmAreaScope(uow, currentUser);
         _notifications = notifications;
         _sizeConfiguration = sizeConfiguration;
+        _mediaStorage = mediaStorage;
+        _logger = logger;
     }
 
     //--------------------------------
@@ -42,7 +49,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         if (request.FarmingAreaId == Guid.Empty)
             throw AppException.BadRequest("Cần chọn khu nuôi.");
 
-        if (request.AssignedToUserId == Guid.Empty)
+        if (!request.SelfPerform && request.AssignedToUserId == Guid.Empty)
             throw AppException.BadRequest("Cần chọn nhân viên.");
 
         if (request.CrabIds is null || request.CrabIds.Count == 0)
@@ -64,24 +71,20 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             manage: false,
             ct);
 
-        var staff = await _uow.Users.GetByIdAsync(
-            request.AssignedToUserId,
-            ct);
-
-        if (staff is null || !staff.IsActive || staff.Role != UserRole.FarmStaff)
+        // Tự thực hiện luôn lấy ID Manager từ phiên hiện tại.
+        var assigneeId = request.SelfPerform ? manager.Id : request.AssignedToUserId;
+        if (!request.SelfPerform)
         {
-            throw AppException.BadRequest("Nhân viên không tồn tại, không hoạt động hoặc không phải Farm Staff.");
-        }
-
-        // Staff phải thuộc đúng Manager và khu được chọn.
-        var staffAssignment =
-            await _uow.FarmStaffAssignments.FirstOrDefaultAsync(
-                x => x.StaffUserId == staff.Id
+            var staff = await _uow.Users.GetByIdAsync(assigneeId, ct);
+            if (staff is null || !staff.IsActive || staff.Role != UserRole.FarmStaff)
+                throw AppException.BadRequest("Nhân viên không tồn tại, không hoạt động hoặc không phải Farm Staff.");
+            var staffAssignment = await _uow.FarmStaffAssignments.FirstOrDefaultAsync(
+                x => x.StaffUserId == assigneeId
                     && x.ManagerUserId == manager.Id
                     && x.FarmingAreaId == request.FarmingAreaId, ct);
-
-        if (staffAssignment is null)
-            throw AppException.Forbidden("Nhân viên không thuộc Manager và khu được chọn.");
+            if (staffAssignment is null)
+                throw AppException.Forbidden("Nhân viên không thuộc Manager và khu được chọn.");
+        }
 
         var assignment = new HarvestAssignment
         {
@@ -89,7 +92,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             AssignmentCode = $"HA-{Guid.NewGuid():N}".ToUpperInvariant(),
             FarmingAreaId = request.FarmingAreaId,
             AssignedByUserId = manager.Id,
-            AssignedToUserId = staff.Id,
+            AssignedToUserId = assigneeId,
             Status = HarvestAssignmentStatus.Assigned,
             Notes = NormalizeNullable(request.Notes)
         };
@@ -153,10 +156,13 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             });
         }
 
+        if (request.SelfPerform)
+            AppendAudit(assignment, "self-assigned", newStaffId: assigneeId);
         await _uow.HarvestAssignments.AddAsync(assignment, ct);
         await _uow.SaveChangesAsync(ct);
-        // Gửi notification cho Staff được giao task.
-        await _notifications.NotifyAfterSaveAsync(
+        // Chỉ thông báo khi giao nhiệm vụ cho Staff.
+        if (!request.SelfPerform)
+            await _notifications.NotifyAfterSaveAsync(
     NotificationTypeCodes.AssignmentAssigned,
     $"Bạn được giao Assignment {assignment.AssignmentCode}, gồm {assignment.Lines.Count} cua cần kiểm tra và xử lý.",
     areaId: assignment.FarmingAreaId,
@@ -181,7 +187,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         return ApiResponse<HarvestAssignmentDto>.Ok(response, "Đã tạo nhiệm vụ thu hoạch.");
     }
     //--------------------------------
-    // Staff lưu kết quả xử lý từng cua.
+    // Người được giao lưu kết quả xử lý từng cua.
     // Voucher chỉ được tạo trong CompleteAssignmentAsync.
     //--------------------------------
     public async Task<ApiResponse<HarvestAssignmentResultDto>>
@@ -197,7 +203,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         if (assignment is null)
             throw AppException.NotFound("HarvestAssignment");
 
-        // Chỉ Staff được giao task mới được ghi kết quả.
+        // Chỉ người đang được giao mới được ghi kết quả.
         if (assignment.AssignedToUserId != _currentUser.UserId)
             throw AppException.Forbidden("Bạn không được giao nhiệm vụ này.");
 
@@ -206,7 +212,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             manage: false,
             ct);
 
-        // Staff phải nhận task trước khi ghi kết quả.
+        // Người được giao phải bắt đầu nhiệm vụ trước khi ghi kết quả.
         if (assignment.Status != HarvestAssignmentStatus.InProgress)
             throw AppException.Conflict("Cần nhận Assignment trước khi xử lý.");
 
@@ -231,6 +237,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             throw AppException.Conflict("Assignment không có cua được giao.");
 
         var linesById = assignmentLines.ToDictionary(line => line.Id);
+        var staffRequiresPhotos = (await _areas.CurrentUserAsync(ct))?.Role == UserRole.FarmStaff;
+        var validatedPhotos = new Dictionary<Guid, IReadOnlyList<string>>();
 
         var now = DateTime.UtcNow;
         var pendingCrabStates =
@@ -275,14 +283,18 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
 
             if (result.Outcome == HarvestAssignmentOutcome.Harvested)
             {
-                if (!result.CarapaceLengthMm.HasValue || result.CarapaceLengthMm.Value <= 0)
-                    throw AppException.BadRequest("Chiều dài mai sau lột phải lớn hơn 0.");
+                if (!HarvestRecorder.IsValidCarapaceMeasurement(result.CarapaceLengthMm))
+                    throw AppException.BadRequest("Chiều dài mai phải lớn hơn 0 và không quá 1.000 mm.");
 
-                if (!result.CarapaceWidthMm.HasValue || result.CarapaceWidthMm.Value <= 0)
-                    throw AppException.BadRequest("Chiều rộng mai sau lột phải lớn hơn 0.");
+                if (!HarvestRecorder.IsValidCarapaceMeasurement(result.CarapaceWidthMm))
+                    throw AppException.BadRequest("Chiều rộng mai phải lớn hơn 0 và không quá 1.000 mm.");
 
                 if (!result.HarvestedAt.HasValue)
                     throw AppException.BadRequest("Cần nhập ngày giờ thu hoạch.");
+
+                if (staffRequiresPhotos)
+                    validatedPhotos[assignmentLine.Id] = await ValidateStaffHarvestPhotosAsync(
+                        assignmentLine, result.PhotoUrls, completing: false, ct);
             }
 
             var currentConditionProvided =
@@ -488,7 +500,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                     NormalizeNullable(result.ConditionLabel);
                 line.HarvestNotes = NormalizeNullable(result.Notes);
                 line.HarvestPhotoUrlsJson =
-                    JsonStringList.Serialize(result.PhotoUrls);
+                    JsonStringList.Serialize(validatedPhotos.TryGetValue(line.Id, out var photos)
+                        ? photos : result.PhotoUrls);
             }
 
             _uow.HarvestAssignmentLines.Update(line);
@@ -724,6 +737,20 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             x => x.HarvestAssignmentId == assignment.Id,
             ct)).ToList();
 
+        // Tra tên người giao, người được giao và người đã thao tác trong cùng lượt.
+        var audit = ReadAudit(assignment);
+        var personIds = lines
+            .Select(line => line.CheckedByUserId.GetValueOrDefault())
+            .Concat(audit.Select(entry => entry.ActorId))
+            .Append(assignment.AssignedByUserId)
+            .Append(assignment.AssignedToUserId)
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToArray();
+        var users = await _uow.Users.FindAsync(user => personIds.Contains(user.Id), ct);
+        var people = users.Where(user => !string.IsNullOrWhiteSpace(user.FullName))
+            .ToDictionary(user => user.Id, user => user.FullName.Trim());
+
         var lineDtos = lines.Select(line =>
         {
             harvestLinesByAssignmentLine.TryGetValue(
@@ -757,7 +784,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 JsonStringList.Parse(line.HarvestPhotoUrlsJson),
                 line.PendingMoltConfirmed,
                 line.PendingCondition?.ToString(),
-                line.PendingMoltingStage);
+                line.PendingMoltingStage,
+                people.GetValueOrDefault(line.CheckedByUserId.GetValueOrDefault()));
         }).ToList();
 
         var voucherDtos = vouchers
@@ -786,7 +814,15 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             lineDtos,
             voucherDtos,
             assignment.SubmittedAt, assignment.SubmissionNotes, assignment.ReviewedAt,
-            assignment.ReviewedByUserId, assignment.ReviewNotes, ReadAudit(assignment))
+            assignment.ReviewedByUserId, assignment.ReviewNotes,
+            audit.Select(entry => entry with
+            {
+                ActorName = people.GetValueOrDefault(entry.ActorId) ?? entry.ActorName
+            }).ToList(),
+            AssignedByName: people.GetValueOrDefault(assignment.AssignedByUserId),
+            AssignedToName: people.GetValueOrDefault(assignment.AssignedToUserId),
+            AssignedToRole: users.FirstOrDefault(user => user.Id == assignment.AssignedToUserId)
+                ?.Role.ToString())
         {
             FarmingAreaName = farmingArea?.Name
         };

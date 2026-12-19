@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Text.Json;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Harvest;
@@ -72,7 +73,8 @@ public sealed partial class HarvestAssignmentService
         var assignment = await _uow.HarvestAssignments.GetByIdAsync(assignmentId, ct)
             ?? throw AppException.NotFound("HarvestAssignment");
         var caller = await _areas.CurrentUserAsync(ct) ?? throw AppException.Unauthorized();
-        if (caller.Role != UserRole.FarmStaff || assignment.AssignedToUserId != caller.Id)
+        if (caller.Role is not (UserRole.FarmStaff or UserRole.FarmManager)
+            || assignment.AssignedToUserId != caller.Id)
             throw AppException.Forbidden("Bạn không được giao nhiệm vụ này.");
         await _areas.EnsureAsync(assignment.FarmingAreaId, manage: false, ct);
 
@@ -82,6 +84,9 @@ public sealed partial class HarvestAssignmentService
         var now = DateTime.UtcNow;
         var (lines, harvestedLines, deferredLines, diedLines) =
             await ValidateCompletionAsync(assignment, now, ct);
+        if (caller.Role == UserRole.FarmStaff)
+            foreach (var line in harvestedLines)
+                await ValidateStaffHarvestPhotosAsync(line, null, completing: true, ct);
         //Gán cua vào lot cấp đông nếu có cua được thu hoạch
         FrozenLot? openLot = null;
         var createdCrabItems = new List<FrozenCrabItem>();
@@ -90,6 +95,8 @@ public sealed partial class HarvestAssignmentService
         {
             // Lô quá hạn phải ngừng nhận cua ngay cả khi worker chưa đổi trạng thái.
             openLot = await HarvestPolicy.OpenLotAsync(_uow, assignment.FarmingAreaId, ct);
+            await FrozenStorageService.EnsureCapacityForHarvestAsync(
+                _uow, openLot, harvestedLines.Sum(line => line.HarvestWeightGram!.Value), ct);
 
             // Chỉ cho dùng các grade đã thống nhất với Harvest Line.
             var allowedCrabGrades = new HashSet<string>(
@@ -285,7 +292,7 @@ public sealed partial class HarvestAssignmentService
             _uow.HarvestAssignmentLines.Update(line);
 
         _uow.HarvestAssignments.Update(assignment);
-        await _uow.SaveChangesAsync(ct);
+        await SaveCompletedAssignmentAsync(voucher, ct);
         // Gửi thông báo cho Manager nhiệm vụ đã hoàn tất.
         // Chỉ gửi thông báo hoàn tất cho Manager đã giao nhiệm vụ.
         await _notifications.NotifyAfterSaveAsync(
@@ -322,6 +329,124 @@ createdCrabItems
     .ToList(),
                 diedLines.Count),
             "Đã hoàn tất nhiệm vụ thu hoạch.");
+    }
+
+    private async Task<IReadOnlyList<string>> ValidateStaffHarvestPhotosAsync(
+        HarvestAssignmentLine line, IReadOnlyList<string>? submitted, bool completing, CancellationToken ct)
+    {
+        var saved = JsonStringList.Parse(line.HarvestPhotoUrlsJson);
+        var photos = JsonStringList.Normalize(submitted ?? saved, int.MaxValue);
+        AppException Invalid(string message) => completing
+            ? AppException.Conflict($"{line.CrabCode}: {message}")
+            : AppException.BadRequest(message);
+
+        if (photos.Count == 0)
+            throw Invalid("Vui lòng chụp hoặc chọn ít nhất 1 ảnh thu hoạch.");
+        if (photos.Count > 3)
+            throw Invalid("Mỗi con cua chỉ được lưu tối đa 3 ảnh thu hoạch.");
+
+        var mediaIds = new HashSet<Guid>();
+        var validated = new List<string>(photos.Count);
+        foreach (var url in photos)
+        {
+            if (!MediaReferenceGuard.TryParseContentId(url, out var id))
+            {
+                // Chỉ giữ URL đã tồn tại trên dòng cũ, không nhận URL ngoài mới.
+                if (!saved.Contains(url, StringComparer.OrdinalIgnoreCase))
+                    throw Invalid("Ảnh thu hoạch chưa được tải lên.");
+                validated.Add(url);
+                continue;
+            }
+
+            if (!mediaIds.Add(id))
+                throw Invalid("Ảnh thu hoạch bị trùng.");
+            var asset = await _uow.MediaAssets.GetByIdAsync(id, ct);
+            if (asset is null || asset.Category != "image" || asset.IsShared ||
+                asset.CrabId != line.CrabId || asset.RelatedEntityType != "crab" ||
+                asset.RelatedEntityId != line.CrabId || string.IsNullOrWhiteSpace(asset.StorageKey))
+                throw Invalid("Ảnh thu hoạch chưa được tải lên hoặc không thuộc con cua này.");
+            validated.Add(MediaReferenceGuard.ContentUrl(id));
+        }
+        return validated;
+    }
+
+    private async Task SaveCompletedAssignmentAsync(HarvestVoucher? voucher, CancellationToken ct)
+    {
+        var copies = new List<(string Source, string Destination)>();
+        try
+        {
+            if (voucher is not null)
+                await ArchiveHarvestPhotosAsync(voucher, copies, ct);
+
+            await _uow.SaveChangesAsync(ct);
+        }
+        catch
+        {
+            await DeletePhotoCopiesAsync(copies.Select(copy => copy.Destination));
+            throw;
+        }
+
+        // Giữ file tạm cho đến khi DB trỏ tới file trong thư mục phiếu.
+        await DeletePhotoCopiesAsync(copies.Select(copy => copy.Source));
+    }
+
+    private async Task ArchiveHarvestPhotosAsync(HarvestVoucher voucher,
+        List<(string Source, string Destination)> copies, CancellationToken ct)
+    {
+        string? folder = null;
+        var archived = new HashSet<Guid>();
+        foreach (var line in voucher.Lines)
+        foreach (var url in JsonStringList.Parse(line.PhotoUrlsJson).Distinct())
+        {
+            // Giữ tham chiếu ảnh cũ, chỉ chuyển các ảnh riêng tư do hệ thống quản lý.
+            if (!MediaReferenceGuard.TryParseContentId(url, out var id))
+                continue;
+            var asset = await _uow.MediaAssets.GetByIdAsync(id, ct)
+                ?? throw AppException.Conflict("Không tìm thấy ảnh thu hoạch đã tải lên.");
+            if (asset.CrabId == line.CrabId && archived.Contains(id))
+                continue;
+            if (asset.Category != "image" || asset.IsShared || asset.CrabId != line.CrabId ||
+                asset.RelatedEntityType != "crab" || asset.RelatedEntityId != line.CrabId)
+                throw AppException.Forbidden("Ảnh thu hoạch không thuộc hồ sơ cua của dòng này.");
+
+            var storage = _mediaStorage;
+            if (storage is null || asset.Provider != storage.ProviderName)
+                throw AppException.Conflict("Kho ảnh thu hoạch hiện không khả dụng.");
+
+            folder ??= await MediaFolderCodeResolver.HarvestVoucherPathAsync(
+                _uow, voucher.Id, voucher.VoucherCode, voucher.FarmingAreaId, ct);
+            var source = asset.StorageKey;
+            await storage.EnsurePrivateAccessAsync(source, ct);
+            await using var content = await storage.DownloadAsync(source, ct);
+            var uploaded = await storage.UploadAsync(
+                content, asset.FileName, asset.ContentType, folder, ct, publicRead: false);
+            copies.Add((source, uploaded.StorageKey));
+
+            // URL ảnh giữ nguyên để hồ sơ cua và dòng phiếu cùng đọc được ảnh.
+            asset.StorageKey = uploaded.StorageKey;
+            asset.SizeBytes = uploaded.SizeBytes;
+            asset.RelatedEntityType = "HarvestVoucher";
+            asset.RelatedEntityId = voucher.Id;
+            asset.BoxId = null;
+            asset.Notes = "harvest-photo";
+            _uow.MediaAssets.Update(asset);
+            archived.Add(id);
+        }
+    }
+
+    private async Task DeletePhotoCopiesAsync(IEnumerable<string> keys)
+    {
+        foreach (var key in keys.Distinct())
+        {
+            try
+            {
+                await _mediaStorage!.DeleteAsync(key, CancellationToken.None);
+            }
+            catch (Exception error)
+            {
+                _logger?.LogWarning(error, "Không dọn được tệp ảnh thu hoạch sau khi chuyển thư mục.");
+            }
+        }
     }
 
     private static bool IsActiveLine(HarvestAssignmentLine line)
@@ -452,6 +577,54 @@ createdCrabItems
         return OperationResult(assignment, "Đã giao lại nhiệm vụ.");
     }
 
+    public async Task<ApiResponse<HarvestAssignmentResultDto>> TakeOverAssignmentAsync(
+        Guid assignmentId, TakeOverHarvestAssignmentRequest request, CancellationToken ct = default)
+    {
+        var assignment = await GetOpenManagerAssignmentAsync(assignmentId, ct);
+        var reason = RequireReason(request.Reason);
+        var previous = assignment.AssignedToUserId;
+        var staff = await _uow.Users.GetByIdAsync(previous, ct);
+        if (staff?.Role != UserRole.FarmStaff)
+            throw AppException.Conflict("Chỉ tiếp nhận nhiệm vụ đang giao cho Staff.");
+
+        // Route dùng cùng khóa giao dịch với thao tác ghi kết quả.
+        var lines = await GetUnworkedLinesAsync(assignment, ct);
+        if (lines.Count == 0)
+            throw AppException.Conflict("Không còn cua cần xử lý.");
+        foreach (var line in lines)
+        {
+            var crab = await _uow.Crabs.GetByIdAsync(line.CrabId, ct)
+                ?? throw AppException.NotFound("Crab");
+            EnsureAssignmentLocation(line, crab);
+        }
+        await _harvestRecorder.ValidateCrabsAsync(lines.Select(line => line.CrabId).ToList(),
+            assignment.FarmingAreaId, checkAlreadyHarvested: true,
+            currentVoucherId: null, ct: ct, currentAssignmentId: assignment.Id);
+
+        foreach (var line in lines)
+        {
+            line.Status = HarvestAssignmentLineStatus.Assigned;
+            _uow.HarvestAssignmentLines.Update(line);
+        }
+        assignment.AssignedToUserId = _currentUser.UserId;
+        assignment.Status = HarvestAssignmentStatus.Assigned;
+        assignment.StartedAt = null;
+        AppendAudit(assignment, "taken-over", reason, previousStaffId: previous,
+            newStaffId: assignment.AssignedToUserId);
+        _uow.HarvestAssignments.Update(assignment);
+        await _uow.SaveChangesAsync(ct);
+        await _notifications.NotifyAfterSaveAsync(NotificationTypeCodes.AssignmentChanged,
+            $"Manager đã tiếp nhận nhiệm vụ {assignment.AssignmentCode}.",
+            areaId: assignment.FarmingAreaId,
+            tokens: new Dictionary<string, string?>
+            {
+                ["targetType"] = "harvest_assignment",
+                ["targetId"] = assignment.Id.ToString()
+            },
+            ct: ct, recipientUserIds: [previous]);
+        return OperationResult(assignment, "Đã tiếp nhận nhiệm vụ.");
+    }
+
     public async Task<ApiResponse<HarvestAssignmentResultDto>> SkipAssignmentLineAsync(
         Guid assignmentId, Guid lineId, SkipHarvestAssignmentLineRequest request, CancellationToken ct = default)
     {
@@ -576,14 +749,17 @@ createdCrabItems
             }
 
             if (harvestedLines.Any(line =>
-                    !line.HarvestCarapaceLengthMm.HasValue
-                    || line.HarvestCarapaceLengthMm.Value <= 0
-                    || !line.HarvestCarapaceWidthMm.HasValue
-                    || line.HarvestCarapaceWidthMm.Value <= 0
-                    || !line.PendingHarvestedAt.HasValue))
+                    !HarvestRecorder.IsValidCarapaceMeasurement(line.HarvestCarapaceLengthMm)
+                    || !HarvestRecorder.IsValidCarapaceMeasurement(line.HarvestCarapaceWidthMm)))
             {
                 throw AppException.Conflict(
-                    "Thiếu chiều dài, chiều rộng hoặc thời điểm thu hoạch của cua.");
+                    "Chiều dài và chiều rộng mai phải lớn hơn 0 và không quá 1.000 mm. Hãy cập nhật số đo trước khi hoàn tất.");
+            }
+
+            if (harvestedLines.Any(line => !line.PendingHarvestedAt.HasValue))
+            {
+                throw AppException.Conflict(
+                    "Thiếu thời điểm thu hoạch của cua.");
             }
 
             var requests = harvestedLines.Select(line =>

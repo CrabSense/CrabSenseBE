@@ -31,6 +31,10 @@ public sealed class HarvestRecorder
     }
 
 
+    // Giới hạn số đo mai áp dụng cho cả nhiệm vụ và phiếu thu hoạch trực tiếp.
+    internal static bool IsValidCarapaceMeasurement(decimal? value) =>
+        value is > 0m and <= 1000m;
+
     public void ValidateHarvestLines(
         IReadOnlyCollection<HarvestLineRequest> lines,
         bool requirePositiveWeight = true)
@@ -234,6 +238,9 @@ public sealed class HarvestRecorder
 
             crab.Status = CrabStatus.Harvested;
             crab.Condition = CrabCondition.Harvested;
+            // Lưu giai đoạn vỏ mềm cùng kết quả thu hoạch đã được xác nhận.
+            if (line.IsSoftshell)
+                crab.MoltingStage = "softshell";
             crab.MoltingStartedAt = null;
             crab.WeightGram = line.WeightGram;
             if (line.CarapaceWidthMm is decimal width && width > 0)

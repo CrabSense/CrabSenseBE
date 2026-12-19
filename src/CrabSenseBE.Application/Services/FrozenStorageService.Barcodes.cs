@@ -374,6 +374,8 @@ ConfirmHarvestVoucherInboundAsync(
             3,
             MidpointRounding.AwayFromZero);
 
+        EnsureCapacity(lot, lot.WeightKg + weightKg);
+
         if (weightKg <= 0)
             throw AppException.Conflict("Tổng trọng lượng cua không hợp lệ.");
 

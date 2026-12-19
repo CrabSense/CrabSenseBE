@@ -269,7 +269,8 @@ public record CreateHarvestAssignmentRequest(
     Guid FarmingAreaId,
     Guid AssignedToUserId,
     IReadOnlyCollection<Guid> CrabIds,
-    string? Notes = null);
+    string? Notes = null,
+    bool SelfPerform = false);
 
 public record HarvestAssignmentResultRequest(
     Guid AssignmentLineId,
@@ -348,7 +349,8 @@ public record HarvestAssignmentLineDetailDto(
     IReadOnlyList<string>? PendingPhotoUrls,
     bool? PendingMoltConfirmed = null,
     string? PendingCurrentCondition = null,
-    string? PendingCurrentMoltingStage = null);
+    string? PendingCurrentMoltingStage = null,
+    string? CheckedByName = null);
 
 public record HarvestAssignmentVoucherDto(
     Guid Id,
@@ -376,7 +378,10 @@ public record HarvestAssignmentDetailDto(
     DateTime? ReviewedAt = null,
     Guid? ReviewedByUserId = null,
     string? ReviewNotes = null,
-    IReadOnlyList<HarvestAssignmentAuditDto>? WorkflowAudit = null)
+    IReadOnlyList<HarvestAssignmentAuditDto>? WorkflowAudit = null,
+    string? AssignedByName = null,
+    string? AssignedToName = null,
+    string? AssignedToRole = null)
 {
     public string? FarmingAreaName { get; init; }
 }
@@ -395,8 +400,17 @@ public record CompleteHarvestAssignmentRequest(string? VoucherNotes = null);
 
 public record ReviewHarvestAssignmentRequest(string? Notes = null);
 
-public record HarvestAssignmentAuditDto(DateTime At, Guid ActorId, string Action, string? Reason = null, Guid? LineId = null, Guid? PreviousStaffId = null, Guid? NewStaffId = null);
+public record HarvestAssignmentAuditDto(
+    DateTime At,
+    Guid ActorId,
+    string Action,
+    string? Reason = null,
+    Guid? LineId = null,
+    Guid? PreviousStaffId = null,
+    Guid? NewStaffId = null,
+    string? ActorName = null);
 public record ReassignHarvestAssignmentRequest(Guid AssignedToUserId, string? Reason = null);
+public record TakeOverHarvestAssignmentRequest(string? Reason);
 public record SkipHarvestAssignmentLineRequest(string? Reason = null);
 // Hiển thị cua do AI đề xuất thu hoạch
 public sealed record AiHarvestCandidateDto(

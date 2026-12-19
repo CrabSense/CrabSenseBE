@@ -44,7 +44,8 @@ public partial class FrozenStorageService
             lot.CreatedAt,
             lot.UpdatedAt,
             lot.FarmingAreaId,
-            lot.IsOpenForInbound && effectiveStatus != FrozenLotStatus.Expired);
+            lot.IsOpenForInbound && effectiveStatus != FrozenLotStatus.Expired,
+            lot.CapacityKg);
     }
 
     private async Task<List<FrozenLot>> ScopedLotsAsync(CancellationToken ct)
@@ -370,6 +371,7 @@ public partial class FrozenStorageService
         var weightBefore = lot.WeightKg;
         var quantityAfter = quantityBefore + quantity;
         var weightAfter = decimal.Round(weightBefore + weightKg, 3);
+        EnsureCapacity(lot, weightAfter);
         var now = DateTime.UtcNow;
 
         var adjustment = new FrozenInventoryAdjustment
