@@ -24,7 +24,7 @@ public class MortalityController : ControllerBase
     }
 
     /// <summary>
-    /// Ghi nhận một cá thể cua chết.
+    /// Staff ghi nhận cua chết: BE xác nhận ngay, đánh dấu Dead và giải phóng hộp.
     /// </summary>
     [HttpPost]
     [Authorize(Roles = AppRoles.FarmStaff)]
@@ -78,6 +78,7 @@ public class MortalityController : ControllerBase
         });
     }
 
+    /// <summary>Chỉ dùng để giải quyết hồ sơ PendingDeath cũ; ghi nhận mới không cần Manager duyệt.</summary>
     [HttpPost("by-crab/{crabId:guid}/confirm")]
     [Authorize(Roles = AppRoles.FarmManager)]
     [HarvestMutation]
@@ -97,6 +98,7 @@ public class MortalityController : ControllerBase
         });
     }
 
+    /// <summary>Chỉ dùng để giải quyết hồ sơ PendingDeath cũ; ghi nhận mới không cần Manager duyệt.</summary>
     [HttpPost("{id:guid}/confirm")]
     [Authorize(Roles = AppRoles.FarmManager)]
     [HarvestMutation]

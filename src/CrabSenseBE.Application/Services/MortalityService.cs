@@ -8,7 +8,8 @@ using CrabSenseBE.Domain.Interfaces;
 namespace CrabSenseBE.Application.Services;
 
 /// <summary>
-/// Service xử lý việc ghi nhận cua chết.
+/// Staff ghi nhận cua chết trực tiếp; BE đánh dấu Dead và giải phóng hộp ngay.
+/// Các phương thức xác nhận/bác chỉ còn để xử lý hồ sơ PendingDeath từ luồng cũ.
 /// Mỗi bản ghi lưu kèm snapshot lúc chết (cân, kích thước mai, hộp)
 /// vì cua bị gỡ khỏi hộp và có thể bị sửa dữ liệu sau đó.
 /// </summary>
@@ -31,7 +32,7 @@ public class MortalityService : IMortalityService
     }
 
     /// <summary>
-    /// Ghi nhận một cá thể cua chết.
+    /// Ghi nhận cua chết và cập nhật trạng thái ngay, không chờ Manager xác nhận.
     /// </summary>
     public async Task<MortalityRecordDto> RecordMortalityAsync(
         Guid recordedBy,
@@ -94,6 +95,7 @@ public class MortalityService : IMortalityService
         return dto;
     }
 
+    /// <summary>Chỉ giải quyết hồ sơ PendingDeath cũ; luồng ghi nhận mới không tạo trạng thái này.</summary>
     public async Task<MortalityRecordDto> ConfirmMortalityAsync(
         Guid id,
         Guid confirmedBy,
@@ -121,6 +123,7 @@ public class MortalityService : IMortalityService
         return await ToDtoAsync(record, crab, boxId, cancellationToken);
     }
 
+    /// <summary>Chỉ giải quyết hồ sơ PendingDeath cũ; luồng ghi nhận mới không tạo trạng thái này.</summary>
     public async Task<MortalityRecordDto> ConfirmPendingByCrabAsync(
         Guid crabId,
         Guid confirmedBy,
