@@ -315,7 +315,9 @@ public enum HarvestAssignmentStatus
     InProgress,
     Completed,
     Cancelled,
-    PendingReview
+    PendingReview,
+    Expired,
+    PartiallyCompleted
 }
 
 public enum HarvestAssignmentLineStatus
@@ -333,7 +335,8 @@ public enum HarvestAssignmentLineStatus
     // Giữ lại cho trường hợp không đủ điều kiện hoặc các luồng hiện hữu.
     Ineligible,
     Skipped,
-    Cancelled
+    Cancelled,
+    Expired
 }
 
 public enum HarvestReviewStatus

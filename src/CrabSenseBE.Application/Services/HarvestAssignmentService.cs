@@ -28,7 +28,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         INotificationService notifications,
         HarvestSizeConfiguration? sizeConfiguration = null,
         IMediaStorageService? mediaStorage = null,
-        ILogger<HarvestAssignmentService>? logger = null)
+        ILogger<HarvestAssignmentService>? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _uow = uow;
         _currentUser = currentUser;
@@ -38,6 +39,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         _sizeConfiguration = sizeConfiguration;
         _mediaStorage = mediaStorage;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     //--------------------------------
@@ -144,11 +146,26 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             await _harvestRecorder.ValidateCrabsAsync([crab.Id], request.FarmingAreaId,
                 checkAlreadyHarvested: true, currentVoucherId: null, ct: ct);
 
+            // Chỉ lấy cảnh báo thuộc lượt nuôi hiện tại, không tin hạn do ứng dụng gửi.
+            var source = box.Id.ToString("D");
+            var alerts = await _uow.Alerts.FindAsync(x => x.SourceType == "Box" && x.SourceId == source
+                && x.IncidentType == "crab_molting" && (x.FarmingAreaId == null || x.FarmingAreaId == request.FarmingAreaId), ct);
+            var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+            var deadline = HarvestSchedule.Deadline(alerts, crab, nowUtc);
+            if (deadline <= nowUtc && request.MoltCrabIds?.Contains(crab.Id) != true &&
+                crab.Condition is not (CrabCondition.Softshell or CrabCondition.Molting) &&
+                !alerts.Any(x => x.CreatedAt >= crab.StockedAt &&
+                    x.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress))
+                deadline = null; // Không áp dụng chu kỳ đã đóng cho thu hoạch thường.
+            if (deadline <= nowUtc || (deadline == null && request.MoltCrabIds?.Contains(crab.Id) == true))
+                throw AppException.Conflict($"Box {box.Code} không còn cảnh báo lột hợp lệ.");
+
             // Lưu snapshot vị trí và mã cua tại thời điểm Manager giao việc.
             assignment.Lines.Add(new HarvestAssignmentLine
             {
                 HarvestAssignmentId = assignment.Id,
                 CrabId = crab.Id,
+                MoltDeadlineUtc = deadline,
                 CrabCode = crab.Code,
                 BoxId = box.Id,
                 BoxCode = box.Code,
@@ -156,6 +173,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             });
         }
 
+        if (!request.SelfPerform)
+            await CheckScheduleAsync(assigneeId, assignment.Lines.ToList(), request.ConfirmUrgent, ct);
         if (request.SelfPerform)
             AppendAudit(assignment, "self-assigned", newStaffId: assigneeId);
         await _uow.HarvestAssignments.AddAsync(assignment, ct);
@@ -164,6 +183,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         if (!request.SelfPerform)
             await _notifications.NotifyAfterSaveAsync(
     NotificationTypeCodes.AssignmentAssigned,
+    (assignment.Lines.Any(x => x.MoltDeadlineUtc <= _timeProvider.GetUtcNow().UtcDateTime.AddMinutes(HarvestSchedule.UrgentMinutes))
+        ? "Khẩn cấp, còn tối đa 30 phút. " : "") +
     $"Bạn được giao Assignment {assignment.AssignmentCode}, gồm {assignment.Lines.Count} cua cần kiểm tra và xử lý.",
     areaId: assignment.FarmingAreaId,
     tokens: new Dictionary<string, string?>
@@ -264,6 +285,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
 
             // Chỉ nhận kết quả cho các dòng thuộc task Staff đã nhận.
             // Cho phép cập nhật lại kết quả khi task vẫn đang InProgress.
+            if (assignmentLine.MoltDeadlineUtc <= DateTime.UtcNow)
+                throw AppException.Conflict($"Box {assignmentLine.BoxCode} đã hết hạn thu hoạch.");
             if (assignmentLine.Status != HarvestAssignmentLineStatus.InProgress)
             {
                 throw AppException.Conflict("Dòng cua không thuộc Assignment đang được xử lý.");
@@ -589,6 +612,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             if (finished is bool closed)
                 query = query.Where(assignment =>
                     (assignment.Status == HarvestAssignmentStatus.Completed ||
+                     assignment.Status == HarvestAssignmentStatus.Expired ||
+                     assignment.Status == HarvestAssignmentStatus.PartiallyCompleted ||
                      assignment.Status == HarvestAssignmentStatus.Cancelled) == closed);
             var ordered = query.OrderByDescending(assignment => assignment.CreatedAt)
                 .ThenByDescending(assignment => assignment.Id);
@@ -785,7 +810,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 line.PendingMoltConfirmed,
                 line.PendingCondition?.ToString(),
                 line.PendingMoltingStage,
-                people.GetValueOrDefault(line.CheckedByUserId.GetValueOrDefault()));
+                people.GetValueOrDefault(line.CheckedByUserId.GetValueOrDefault()),
+                line.MoltDeadlineUtc, line.ExpiredAtUtc);
         }).ToList();
 
         var voucherDtos = vouchers

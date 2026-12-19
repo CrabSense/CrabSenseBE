@@ -227,9 +227,10 @@ public partial class NotificationService
             crab.Status = CrabConditions.ToLifecycle(condition);
             crab.Condition = condition;
             crab.MoltingStage = condition == CrabCondition.Molting ? "molting" : "softshell";
-            crab.MoltingStartedAt = null;
+            // Giữ mốc AI của chu kỳ; thời điểm xác nhận được lưu trên cảnh báo và nhật ký.
+            crab.MoltingStartedAt = condition == CrabCondition.Molting ? alert.CreatedAt : null;
             if (condition == CrabCondition.Softshell)
-                crab.MoltedAt = now;
+                crab.MoltedAt = alert.CreatedAt;
             crab.UpdatedAt = now;
             _uow.Crabs.Update(crab);
             await _uow.CrabStatusHistories.AddAsync(new CrabStatusHistory
@@ -246,6 +247,8 @@ public partial class NotificationService
             }, token);
         }
 
+        // Khi báo sai, đóng cảnh báo để loại mốc tạm. Cảnh báo chưa từng sửa hồ sơ cua,
+        // nên các cập nhật thực tế sau khi AI phát hiện vẫn được giữ.
         alert.Status = AlertStatus.Resolved;
         alert.ResolvedAt = now;
         alert.ResolvedBy = userId;

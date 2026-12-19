@@ -80,7 +80,7 @@ public class AlertServiceTests
     }
 
     [Fact]
-    public async Task RaiseOnce_RepeatedMoltingAlert_RefreshesManagerNotification()
+    public async Task RaiseOnce_MoltingAlert_KeepsFirstDetectionTimeAcrossRetries()
     {
         var alert = new Alert
         {
@@ -98,14 +98,17 @@ public class AlertServiceTests
         alertRepo.Setup(r => r.FindAsync(
                 It.IsAny<Expression<Func<Alert, bool>>>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { alert });
-        alertRepo.Setup(r => r.Update(alert));
+            .ReturnsAsync(Array.Empty<Alert>());
+        Alert? created = null;
+        alertRepo.Setup(r => r.AddAsync(It.IsAny<Alert>(), It.IsAny<CancellationToken>()))
+            .Callback<Alert, CancellationToken>((value, _) => created = value)
+            .Returns(Task.CompletedTask);
         _uow.Setup(u => u.Alerts).Returns(alertRepo.Object);
         _uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
         _notify.Setup(n => n.NotifyAsync(
                 NotificationTypeCodes.CrabMolting,
                 alert.Message,
-                alert.Id,
+                It.IsAny<Guid?>(),
                 alert.FarmingAreaId,
                 nameof(AlertSeverity.Warning),
                 It.IsAny<IReadOnlyDictionary<string, string?>?>(),
@@ -113,15 +116,28 @@ public class AlertServiceTests
                 It.IsAny<IReadOnlyCollection<Guid>?>()))
             .Returns(Task.CompletedTask);
 
-        await Create().RaiseOnceAsync(
+        var detectedAt = DateTime.UtcNow.AddMinutes(-5);
+        var service = Create();
+        await service.RaiseOnceAsync(
             "crab_molting",
             "Box",
             alert.SourceId,
             alert.Message,
             NotificationTypeCodes.CrabMolting,
-            alert.FarmingAreaId);
+            alert.FarmingAreaId,
+            new Dictionary<string, string?> { ["detectedAtUtc"] = detectedAt.ToString("O") });
 
-        alert.OccurrenceCount.Should().Be(2);
+        Assert.NotNull(created);
+        created.CreatedAt.Should().Be(detectedAt);
+        alertRepo.Setup(r => r.FindAsync(
+                It.IsAny<Expression<Func<Alert, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { created });
+        await service.RaiseOnceAsync("crab_molting", "Box", alert.SourceId, alert.Message,
+            NotificationTypeCodes.CrabMolting, alert.FarmingAreaId,
+            new Dictionary<string, string?> { ["detectedAtUtc"] = detectedAt.AddMinutes(1).ToString("O") });
+
+        created.CreatedAt.Should().Be(detectedAt);
+        created.OccurrenceCount.Should().Be(2);
         _notify.VerifyAll();
     }
 

@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Domain.Interfaces;
 
 namespace CrabSenseBE.Application.Common;
 
@@ -18,6 +19,19 @@ public static class AiMoltingCycle
     {
         var deadline = FirstOpenAlert(alerts, now, since) + Window;
         return deadline > now ? deadline : null;
+    }
+
+    public static async Task<DateTime> ShellExitOrObservationAsync(
+        IUnitOfWork uow, Crab crab, DateTime observedAt, CancellationToken ct)
+    {
+        if (crab.MoltedAt is not DateTime shellExit || shellExit > observedAt || shellExit + Window < observedAt)
+            return observedAt;
+
+        // Kết quả Staff trong cùng chu kỳ giữ giờ AI đã được Manager xác nhận.
+        var confirmed = await uow.Alerts.AnyAsync(alert => alert.ReviewCrabId == crab.Id
+            && alert.IncidentType == "crab_molting" && alert.CreatedAt == shellExit
+            && alert.Status == AlertStatus.Resolved && alert.ResolutionReason == "Molt confirmed", ct);
+        return confirmed ? shellExit : observedAt;
     }
 
     public static Expression<Func<Crab, bool>> ImageOccupant(Guid boxId, Guid? taggedCrabId) =>

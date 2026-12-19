@@ -132,6 +132,7 @@ public class NotificationServiceTests
     }
 
     [Theory]
+    [InlineData(null, 0, CrabStatus.Alive, CrabCondition.Normal)]
     [InlineData(null, 0, CrabStatus.Alive, CrabCondition.Problem)]
     [InlineData("molting", 0, CrabStatus.Molting, CrabCondition.Molting)]
     [InlineData("softshell", 0, CrabStatus.Alive, CrabCondition.Softshell)]
@@ -164,14 +165,14 @@ public class NotificationServiceTests
             SourceType = "Box",
             SourceId = boxId.ToString(),
             Status = AlertStatus.Active,
-            CreatedAt = DateTime.UtcNow.AddMinutes(-alertAgeMinutes)
+            CreatedAt = DateTime.UtcNow.AddMinutes(-Math.Max(5, alertAgeMinutes))
         };
         var crab = new Crab
         {
             Id = Guid.NewGuid(),
             BoxId = boxId,
             Status = CrabStatus.Alive,
-            Condition = CrabCondition.Problem
+            Condition = confirmedCondition is null ? expectedCondition : CrabCondition.Problem
         };
         var otherNotification = new Notification
         {
@@ -263,6 +264,11 @@ public class NotificationServiceTests
         otherNotification.IsDismissed.Should().BeTrue();
         if (confirmedCondition is not null)
         {
+            alert.ResolvedAt.Should().BeAfter(alert.CreatedAt);
+            if (confirmedCondition == "softshell")
+                crab.MoltedAt.Should().Be(alert.CreatedAt);
+            else
+                crab.MoltingStartedAt.Should().Be(alert.CreatedAt);
             addedHistories.Should().ContainSingle().Which.ChangedByUserId.Should().Be(user.Id);
             var repeat = await Assert.ThrowsAsync<AppException>(() => service.ConfirmMoltingAsync(
                 notification.Id, new(crab.Id, confirmedCondition), user.Id));
@@ -271,6 +277,10 @@ public class NotificationServiceTests
         }
         else
         {
+            AiMoltingCycle.FirstOpenAlert([alert], DateTime.UtcNow).Should().BeNull();
+            crab.MoltedAt.Should().BeNull();
+            crab.MoltingStartedAt.Should().BeNull();
+            crabs.Verify(r => r.Update(It.IsAny<Crab>()), Times.Never);
             addedHistories.Should().BeEmpty();
         }
     }

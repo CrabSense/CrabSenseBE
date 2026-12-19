@@ -16,6 +16,138 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public sealed class HarvestAssignmentServiceTests
 {
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    [Theory]
+    [InlineData(899, true, false)]   // 14:59 không thể giao, kể cả đã xác nhận.
+    [InlineData(900, false, false)]
+    [InlineData(900, true, true)]    // Đúng 15 phút vẫn được giao khẩn cấp.
+    [InlineData(1800, false, false)]
+    [InlineData(1800, true, true)]   // Đúng 30 phút vẫn phải xác nhận.
+    [InlineData(1801, false, true)]
+    public async Task Reassign_ExactDeadlineBoundariesKeepOriginalDeadline(int seconds, bool confirm, bool allowed)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, 1, timeProvider: new FixedClock(now));
+        var line = Assert.Single(fixture.Lines);
+        var original = now.UtcDateTime.AddSeconds(seconds);
+        line.MoltDeadlineUtc = original;
+        var previous = fixture.Assignment.AssignedToUserId;
+        var replacement = fixture.AddReplacementStaff();
+        fixture.UseManager();
+        var request = new ReassignHarvestAssignmentRequest(replacement, "Đổi ca", ConfirmUrgent: confirm);
+        if (allowed)
+            await fixture.Service.ReassignAssignmentAsync(fixture.Assignment.Id, request);
+        else
+        {
+            var error = await Assert.ThrowsAsync<AppException>(() =>
+                fixture.Service.ReassignAssignmentAsync(fixture.Assignment.Id, request));
+            Assert.Equal(409, error.StatusCode);
+            Assert.Contains(seconds < 900 ? "Không đủ thời gian" : "xác nhận", error.Message);
+        }
+        Assert.Equal(allowed ? replacement : previous, fixture.Assignment.AssignedToUserId);
+        Assert.Equal(original, line.MoltDeadlineUtc);
+    }
+
+    [Theory]
+    [InlineData(19, false)]
+    [InlineData(20, true)]
+    public async Task CreateAssignment_ProtectsExistingWorkWhenNewDeadlinesDiffer(int oldMinutes, bool allowed)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, 4, timeProvider: new FixedClock(now));
+        fixture.UseManager();
+        // Giữ hai cua đang làm. Hai cua mới được chọn theo thứ tự ngược deadline.
+        fixture.Lines.RemoveRange(2, 2);
+        fixture.Lines[0].MoltDeadlineUtc = now.UtcDateTime.AddMinutes(16);
+        fixture.Lines[1].MoltDeadlineUtc = now.UtcDateTime.AddMinutes(oldMinutes);
+        var tasks = new List<HarvestAssignment> { fixture.Assignment };
+        fixture.UnitOfWork.Setup(x => x.HarvestAssignments).Returns(CreateRepository(tasks).Object);
+        var incoming = fixture.Crabs.Skip(2).ToArray();
+        for (var i = 0; i < incoming.Length; i++)
+            fixture.Alerts.Add(new Alert { IncidentType = "crab_molting", SourceType = "Box",
+                SourceId = incoming[i].BoxId!.Value.ToString("D"), Status = AlertStatus.Active,
+                CreatedAt = now.UtcDateTime.AddHours(-3).AddMinutes(i == 0 ? 45 : 15) });
+        var ids = incoming.Select(x => x.Id).ToArray();
+        var request = new CreateHarvestAssignmentRequest(fixture.Assignment.FarmingAreaId,
+            fixture.StaffAccount.Id, ids, ConfirmUrgent: true, MoltCrabIds: ids);
+        // EDF hoàn thành ở phút 10, 15, 20, 25. Việc cũ hạn phút 19 sẽ bị trễ.
+        if (allowed)
+        {
+            await fixture.Service.CreateAssignmentAsync(request);
+            Assert.Equal(2, tasks.Count);
+            Assert.Equal(2, tasks.Last().Lines.Count);
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<AppException>(() => fixture.Service.CreateAssignmentAsync(request));
+            Assert.Contains("BOX-4", error.Message);
+            Assert.DoesNotContain("BOX-3", error.Message);
+            Assert.Single(tasks); // Không tự ý giao một phần.
+        }
+        Assert.Equal(now.UtcDateTime.AddMinutes(oldMinutes), fixture.Lines[1].MoltDeadlineUtc);
+    }
+
+    [Fact]
+    public async Task CompleteAssignment_HarvestedAndExpiredCreatesPartialVoucher()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, 2);
+        var harvested = fixture.Lines[0];
+        var expired = fixture.Lines[1];
+        harvested.MoltDeadlineUtc = DateTime.UtcNow.AddMinutes(20);
+        expired.MoltDeadlineUtc = DateTime.UtcNow.AddMinutes(-1);
+        await fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id, new([
+            new HarvestAssignmentResultRequest(harvested.Id, HarvestAssignmentOutcome.Harvested,
+                WeightGram: 200, CarapaceLengthMm: 75, CarapaceWidthMm: 72,
+                HarvestedAt: DateTimeOffset.UtcNow, PhotoUrls: fixture.UploadedPhotosFor(harvested, 1))
+        ]));
+        // Staff chốt trực tiếp. Dòng hết hạn không được đưa vào phiếu thu hoạch.
+        var result = await fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, new());
+        Assert.Equal("PartiallyCompleted", result.Data!.AssignmentStatus);
+        Assert.Equal(HarvestAssignmentStatus.PartiallyCompleted, fixture.Assignment.Status);
+        Assert.Equal(HarvestAssignmentLineStatus.Expired, expired.Status);
+        Assert.Equal(HarvestAssignmentLineStatus.Harvested, harvested.Status);
+        Assert.Equal(harvested.Id, Assert.Single(Assert.Single(fixture.Vouchers).Lines).HarvestAssignmentLineId);
+    }
+
+    [Theory]
+    [InlineData(5, true, false)]
+    [InlineData(15, false, false)]
+    [InlineData(15, true, true)]
+    [InlineData(30, false, false)]
+    [InlineData(30, true, true)]
+    [InlineData(25, false, false)]
+    [InlineData(25, true, true)]
+    [InlineData(65, false, true)]
+    public async Task MoltAssignmentUsesOriginalAlert(int remaining, bool confirm, bool allowed)
+    {
+        // Dùng chung mốc thời gian khi tạo cảnh báo và khi kiểm tra phân công.
+        var now = DateTimeOffset.UtcNow;
+        var fixture = new Fixture(HarvestAssignmentStatus.Assigned, lineCount: 1, timeProvider: new FixedClock(now));
+        var crab = Assert.Single(fixture.Crabs);
+        fixture.Lines.Clear();
+        fixture.UseManager();
+        var assignments = new List<HarvestAssignment>();
+        fixture.UnitOfWork.Setup(x => x.HarvestAssignments).Returns(CreateRepository(assignments).Object);
+        var first = now.UtcDateTime.AddMinutes(remaining - 180);
+        foreach (var at in new[] { first, first.AddMinutes(1) })
+            fixture.Alerts.Add(new Alert { IncidentType = "crab_molting", SourceType = "Box",
+                SourceId = crab.BoxId!.Value.ToString("D"), CreatedAt = at, Status = AlertStatus.Active });
+        var req = new CreateHarvestAssignmentRequest(fixture.Assignment.FarmingAreaId,
+            fixture.StaffAccount.Id, [crab.Id], ConfirmUrgent: confirm, MoltCrabIds: [crab.Id]);
+        if (!allowed)
+        {
+            await Assert.ThrowsAsync<AppException>(() => fixture.Service.CreateAssignmentAsync(req));
+            Assert.Empty(assignments);
+            return;
+        }
+        await fixture.Service.CreateAssignmentAsync(req);
+        Assert.Equal(first.AddHours(3), Assert.Single(Assert.Single(assignments).Lines).MoltDeadlineUtc);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -2279,7 +2411,8 @@ public sealed class HarvestAssignmentServiceTests
         }
 
 
-        public Fixture(HarvestAssignmentStatus status, int lineCount, IMediaStorageService? mediaStorage = null)
+        public Fixture(HarvestAssignmentStatus status, int lineCount, IMediaStorageService? mediaStorage = null,
+            TimeProvider? timeProvider = null)
         {
             var staffId = Guid.NewGuid();
             var areaId = Guid.NewGuid();
@@ -2559,7 +2692,7 @@ public sealed class HarvestAssignmentServiceTests
     UnitOfWork.Object,
     _currentUser.Object,
     new HarvestRecorder(UnitOfWork.Object, _currentUser.Object),
-    Notifications.Object, mediaStorage: _mediaStorage);
+    Notifications.Object, mediaStorage: _mediaStorage, timeProvider: timeProvider);
         }
     }
 

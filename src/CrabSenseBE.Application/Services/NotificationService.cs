@@ -311,6 +311,10 @@ public partial class NotificationService : INotificationService
         if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
         if (code is NotificationTypeCodes.RailCaptureFailed or NotificationTypeCodes.RailAiFailed)
             roles = [UserRole.FarmAdministrator];
+        // Nhắc hạn chỉ gửi đến người giao và người nhận đã được worker chỉ định.
+        var harvestReminder = code == NotificationTypeCodes.AssignmentAssigned &&
+            tokens?.GetValueOrDefault("harvestReminder") == "true" && recipientUserIds?.Count > 0;
+        if (harvestReminder) roles = [UserRole.FarmManager, UserRole.FarmStaff];
         if (roles.Length == 0) return;
 
         var recipients = (await _uow.Users.FindAsync(u => u.IsActive && roles.Contains(u.Role), ct)).ToList();
@@ -332,6 +336,9 @@ public partial class NotificationService : INotificationService
             && targetKind == "crab_lot_stocking"
             ? "Phân công thả cua vào hộp"
             : Render(defaults?.TitleTemplate ?? "CrabSense Alert", values);
+        if (harvestReminder)
+            title = tokens?.GetValueOrDefault("taskExpired") == "true"
+                ? "Nhiệm vụ thu hoạch đã hết hạn" : "Hạn thu hoạch cua lột";
         var body = Render(
             string.IsNullOrWhiteSpace(defaults?.BodyTemplate) ? "{message}" : defaults!.BodyTemplate!, values);
 

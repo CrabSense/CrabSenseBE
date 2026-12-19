@@ -68,6 +68,10 @@ public class HarvestAssignmentLine : BaseEntity
 
     // Thời điểm Staff nhập cho lần thu hoạch của cua này, lưu theo UTC.
     public DateTime? PendingHarvestedAt { get; set; }
+    // Chốt hạn theo cảnh báo đầu tiên, không tính lại khi đổi nhân viên.
+    public DateTime? MoltDeadlineUtc { get; set; }
+    public DateTime? ExpiredAtUtc { get; set; }
+    public int? LastReminderMinutes { get; set; }
     public bool PendingMoltConfirmed { get; set; } // để biết cua thu hoạch do lột hay do hết ngày quy định nhưng vẫn chưa lột
     public CrabCondition? PendingCondition { get; set; }
     public string? PendingMoltingStage { get; set; }
