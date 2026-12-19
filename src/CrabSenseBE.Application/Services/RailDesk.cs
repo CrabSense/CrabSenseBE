@@ -1712,7 +1712,9 @@ public sealed class RailDesk
         // Lượt thành công thì bỏ lý do lỗi của các lần thử trước.
         open.Reason = open.Phase == "done" ? null : note ?? open.Reason;
         _uow.RailCaptureRuns.Update(open);
-        // Makeup failures are reported per box, after the retry run has ended.
+        // Chụp bù báo riêng theo từng hộp sau khi lượt bù kết thúc. Lượt chụp thường hết lần thử vẫn ghi cảnh báo hụt.
+        if (open.Phase == "gap" && open.Kind != "makeup")
+            gaps.Add("Khung ray " + rail.Code + " không chụp được sau số lần thử.");
     }
 
     // 2026-11-29 19:25 (+07): gom ba chỗ ghi cảnh báo chụp hụt vào đây. Mỗi lần ghi dữ liệu chỉ gọi
