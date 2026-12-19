@@ -2313,9 +2313,11 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             if (photos.Count == 0 && voucher is { TotalQuantity: 1 })
                 photos = JsonStringList.Parse(voucher.PhotoUrlsJson);
 
+            // Khi có bản ghi đổi trạng thái cùng phiếu, hiển thị giờ hoàn tất thu hoạch.
+            var harvestEventAt = status?.ChangedAt ?? harvest.HarvestedAt;
             events.Add(new CrabLifecycleEventDto(
                 $"HRV-{harvest.Id:N}",
-                crab.Id, crabCode, "HARVESTED", harvest.HarvestedAt,
+                crab.Id, crabCode, "HARVESTED", harvestEventAt,
                 "Thu hoạch",
                 string.Join(" • ", new[] { harvest.Grade, harvest.WeightGram is null
                     ? null : $"{FmtNum(harvest.WeightGram)} g" }.Where(value => !string.IsNullOrWhiteSpace(value))),
