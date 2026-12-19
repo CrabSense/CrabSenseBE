@@ -127,7 +127,7 @@ public enum CrabStatus
     Missing = 5,
     /// <summary>Cua đã bán — không gán lúc thu hoạch.</summary>
     Sold = 6,
-    /// <summary>Nhân viên báo chết, chờ quản lý xác nhận.</summary>
+    /// <summary>Trạng thái chỉ còn ở hồ sơ cũ đang chờ duyệt; ghi nhận cua chết mới chuyển thẳng sang Dead.</summary>
     PendingDeath = 7
 }
 

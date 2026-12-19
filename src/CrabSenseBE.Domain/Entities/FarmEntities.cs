@@ -366,8 +366,11 @@ public class CrabMortalityRecord : BaseEntity
     /// <summary>Hộp chứa cua lúc chết — giữ lại vì cua bị gỡ khỏi hộp sau khi chết.</summary>
     public Guid? BoxId { get; set; }
 
-    /// <summary>Pending | Confirmed | Rejected. Bản ghi cũ không cột này được coi là Confirmed.</summary>
-    public string ConfirmationStatus { get; set; } = "Pending";
+    /// <summary>
+    /// Ghi nhận mới được xác nhận ngay; Pending/Rejected chỉ còn dùng để xử lý hồ sơ chờ duyệt cũ.
+    /// Bản ghi cũ không có cột này được coi là Confirmed.
+    /// </summary>
+    public string ConfirmationStatus { get; set; } = "Confirmed";
 
     public Guid? ConfirmedBy { get; set; }
 

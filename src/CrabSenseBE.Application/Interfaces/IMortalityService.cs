@@ -8,7 +8,7 @@ namespace CrabSenseBE.Application.Interfaces;
 public interface IMortalityService
 {
     /// <summary>
-    /// Ghi nhận một cá thể cua chết.
+    /// Staff ghi nhận cua chết và cập nhật trạng thái ngay, không qua bước Manager duyệt.
     /// </summary>
     Task<MortalityRecordDto> RecordMortalityAsync(
         Guid recordedBy,
@@ -22,12 +22,14 @@ public interface IMortalityService
         GetMortalityRecordsAsync(
             CancellationToken cancellationToken = default);
 
+    /// <summary>Chỉ xử lý hồ sơ PendingDeath tạo bởi luồng cũ; không dùng cho ghi nhận mới.</summary>
     Task<MortalityRecordDto> ConfirmMortalityAsync(
         Guid id,
         Guid confirmedBy,
         ConfirmMortalityRequest request,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Chỉ xử lý hồ sơ PendingDeath tạo bởi luồng cũ; không dùng cho ghi nhận mới.</summary>
     Task<MortalityRecordDto> ConfirmPendingByCrabAsync(
         Guid crabId,
         Guid confirmedBy,
