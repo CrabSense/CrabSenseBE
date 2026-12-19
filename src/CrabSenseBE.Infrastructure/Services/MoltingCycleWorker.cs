@@ -1,4 +1,6 @@
 using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.Interfaces;
+using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
@@ -10,7 +12,7 @@ using Microsoft.Extensions.Logging;
 
 namespace CrabSenseBE.Infrastructure.Services;
 
-public sealed class MoltingCycleWorker(
+public sealed partial class MoltingCycleWorker(
     IServiceScopeFactory scopes,
     ILogger<MoltingCycleWorker> logger) : BackgroundService
 {
@@ -23,11 +25,37 @@ public sealed class MoltingCycleWorker(
                 using var scope = scopes.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 var uow = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
+                var notices = new List<(HarvestAssignment Task, string Message)>();
                 await uow.ExecuteSerializableAsync(async token =>
                 {
-                    await ExpireAsync(db, DateTime.UtcNow, token);
+                    notices.Clear();
+                    // Dùng cùng khóa với HarvestMutation khi chạy trên PostgreSQL.
+                    if (db.Database.IsNpgsql())
+                        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(437190, 3)", token);
+                    await ExpireAsync(db, DateTime.UtcNow, token, notices);
                     return true;
                 }, ct);
+                // Chỉ phát thông báo sau khi giao dịch cập nhật hạn đã thành công.
+                foreach (var (task, message) in notices)
+                {
+                    // Tách phạm vi để lỗi gửi của một nhiệm vụ không ảnh hưởng nhiệm vụ khác.
+                    try
+                    {
+                        using var delivery = scopes.CreateScope();
+                        var service = delivery.ServiceProvider.GetRequiredService<INotificationService>();
+                        await service.NotifyAsync(NotificationTypeCodes.AssignmentAssigned, message,
+                            areaId: task.FarmingAreaId, tokens: new Dictionary<string, string?>
+                            {
+                                ["targetType"] = "harvest_assignment", ["targetId"] = task.Id.ToString(),
+                                ["harvestReminder"] = "true", ["assignmentCode"] = task.AssignmentCode,
+                                ["taskExpired"] = task.Status == HarvestAssignmentStatus.Expired ? "true" : "false"
+                            }, ct: ct, recipientUserIds: ReminderRecipients(task));
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        logger.LogWarning(ex, "Không gửi được nhắc hạn nhiệm vụ {TaskId}", task.Id);
+                    }
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -42,7 +70,12 @@ public sealed class MoltingCycleWorker(
         }
     }
 
-    public static async Task ExpireAsync(AppDbContext db, DateTime now, CancellationToken ct = default)
+    // Manager tự thực hiện chỉ nhận một thông báo.
+    public static Guid[] ReminderRecipients(HarvestAssignment task) =>
+        new[] { task.AssignedToUserId, task.AssignedByUserId }.Distinct().ToArray();
+
+    public static async Task ExpireAsync(AppDbContext db, DateTime now, CancellationToken ct = default,
+        List<(HarvestAssignment Task, string Message)>? notices = null)
     {
         var cutoff = now - AiMoltingCycle.Window;
         // Repeated detections do not extend the review window.
@@ -62,7 +95,49 @@ public sealed class MoltingCycleWorker(
             alert.ResolutionReason = "Molting confirmation window expired";
         }
 
-        if (alerts.Count > 0)
+        var added = await RemindUnassignedAsync(db, now, ct);
+
+        // Chỉ xét nhiệm vụ đang mở. Không cập nhật trạng thái sinh học của cua.
+        var limit = now.AddHours(1);
+        var tasks = await db.HarvestAssignments.Include(x => x.Lines)
+            .Where(x => (x.Status == HarvestAssignmentStatus.Assigned || x.Status == HarvestAssignmentStatus.InProgress)
+                && x.Lines.Any(l => l.MoltDeadlineUtc <= limit && l.Outcome == null &&
+                    (l.Status == HarvestAssignmentLineStatus.Assigned || l.Status == HarvestAssignmentLineStatus.InProgress ||
+                     l.Status == HarvestAssignmentLineStatus.Eligible))).ToListAsync(ct);
+        foreach (var task in tasks)
+        {
+            var expiredBoxes = new List<string>();
+            foreach (var line in task.Lines.Where(l => l.Outcome == null && l.MoltDeadlineUtc <= limit &&
+                l.Status is HarvestAssignmentLineStatus.Assigned or HarvestAssignmentLineStatus.InProgress or HarvestAssignmentLineStatus.Eligible))
+            {
+                var expired = HarvestSchedule.Expire(line, now);
+                var threshold = expired ? 0 : line.MoltDeadlineUtc <= now.AddMinutes(HarvestSchedule.UrgentMinutes) ? 30 : 60;
+                if (line.LastReminderMinutes <= threshold) continue;
+                line.LastReminderMinutes = threshold;
+                if (expired)
+                    expiredBoxes.Add(line.BoxCode ?? line.CrabCode ?? line.CrabId.ToString());
+                else
+                    notices?.Add((task, $"Thu hoạch box {line.BoxCode} còn tối đa {threshold} phút ({task.AssignmentCode})."));
+            }
+            // Giữ mở nếu Staff còn kết quả cần chốt phiếu, kể cả khi các dòng khác đã hết hạn.
+            if (!task.Lines.Any(l => l.Status is HarvestAssignmentLineStatus.Assigned or
+                HarvestAssignmentLineStatus.InProgress or HarvestAssignmentLineStatus.Eligible))
+            {
+                task.Status = task.Lines.Any(l => l.Status == HarvestAssignmentLineStatus.Harvested)
+                    ? HarvestAssignmentStatus.PartiallyCompleted : HarvestAssignmentStatus.Expired;
+                task.CompletedAt = now;
+            }
+            // Gộp các box hết hạn cùng lượt, phân biệt hết hạn từng box và cả nhiệm vụ.
+            if (expiredBoxes.Count > 0)
+            {
+                var boxes = string.Join(", ", expiredBoxes);
+                var text = task.Status == HarvestAssignmentStatus.Expired
+                    ? $"Nhiệm vụ thu hoạch {task.AssignmentCode} đã hết hạn. Box hết hạn trong lượt này: {boxes}."
+                    : $"Box {boxes} đã hết hạn thu hoạch trong nhiệm vụ {task.AssignmentCode}. Các kết quả đã ghi nhận được giữ nguyên.";
+                notices?.Add((task, text));
+            }
+        }
+        if (added || alerts.Count > 0 || tasks.Count > 0)
             await db.SaveChangesAsync(ct);
     }
 }

@@ -341,11 +341,12 @@ public partial class HarvestService : IHarvestService
                         $"Thời điểm xác nhận lột của cua {crab.Code} không hợp lệ.");
                 }
 
+                var shellExitAt = await AiMoltingCycle.ShellExitOrObservationAsync(_uow, crab, confirmedAt, ct);
                 await _uow.MoltingRecords.AddAsync(new MoltingRecord
                 {
                     CrabId = crab.Id,
                     BoxId = crab.BoxId ?? line.BoxId,
-                    MoltTime = confirmedAt,
+                    MoltTime = shellExitAt,
                     WeightAfterGram = line.WeightGram,
                     ShellLengthAfterMm = line.CarapaceLengthMm,
                     ShellWidthAfterMm = line.CarapaceWidthMm,
@@ -355,7 +356,7 @@ public partial class HarvestService : IHarvestService
                     PhotoUrlsJson = line.PhotoUrlsJson
                 }, ct);
 
-                crab.MoltedAt = confirmedAt;
+                crab.MoltedAt = shellExitAt;
                 _uow.Crabs.Update(crab);
             }
         }

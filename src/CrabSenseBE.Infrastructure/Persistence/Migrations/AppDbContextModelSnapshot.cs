@@ -4063,6 +4063,7 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<DateTime?>("CheckedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("CheckedByUserId")
@@ -4079,6 +4080,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("EligibilityReason")
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("ExpiredAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("HarvestAssignmentId")
                         .HasColumnType("uuid");
@@ -4113,6 +4117,12 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("HarvestedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("LastReminderMinutes")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("MoltDeadlineUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Notes")
                         .HasColumnType("text");
 
@@ -4138,6 +4148,7 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("Status")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasColumnType("text");
 
@@ -4151,6 +4162,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasIndex("CrabId")
                         .IsUnique()
                         .HasFilter("\"Status\" IN ('Assigned', 'Eligible', 'InProgress')");
+
+                    b.HasIndex("MoltDeadlineUtc");
 
                     b.HasIndex("SizeConfigVersionId");
 

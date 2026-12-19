@@ -252,7 +252,8 @@ public sealed class RailAiQueue(
                 "AI nghi cua lột tại hộp " + code + ". Chờ quản lý xác nhận.",
                 NotificationTypeCodes.CrabMolting, record.FarmingAreaId,
                 new Dictionary<string,string?> { ["box"] = code, ["crabId"] = crab.ToString(),
-                    ["targetType"] = "box", ["targetId"] = box.ToString() }, ct);
+                    ["targetType"] = "box", ["targetId"] = box.ToString(),
+                    ["detectedAtUtc"] = record.DetectedAt.ToString("O") }, ct);
             if (tx != null)
             {
                 var source = box.ToString("D");

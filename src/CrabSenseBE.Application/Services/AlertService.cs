@@ -240,8 +240,18 @@ public partial class AlertService : IAlertService
             return;
         }
 
+        var now = DateTime.UtcNow;
+        // Cảnh báo mở giữ mốc AI đầu tiên, tách khỏi thời điểm Manager xử lý.
+        var startedAt = now;
+        if (isMolting && tokens is not null && tokens.TryGetValue("detectedAtUtc", out var rawTime)
+            && DateTimeOffset.TryParseExact(rawTime, "O", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var detectionTime)
+            && detectionTime.UtcDateTime <= now)
+            startedAt = detectionTime.UtcDateTime;
+
         var alert = new Alert
         {
+            CreatedAt = startedAt,
             ReviewCrabId = isMolting ? reviewCrab : null,
             FarmingAreaId = areaId,
             SensorId = sourceType == "Sensor" && Guid.TryParse(sourceId,out var sensorId) ? sensorId : null,

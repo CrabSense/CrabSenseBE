@@ -214,9 +214,7 @@ public sealed partial class HarvestAssignmentService
             .ToDictionary(detection => detection.CrabId!.Value);
         var currentBoxSources = currentBoxIds.Select(id => id.ToString("D")).ToList();
         var reviewNow = DateTime.UtcNow;
-        var stocked = crabs.Where(c => c.BoxId.HasValue).GroupBy(c => c.BoxId!.Value.ToString("D"))
-            .ToDictionary(g => g.Key, g => g.Max(c => c.StockedAt));
-        var deadlinesByBox = (await _uow.Alerts.FindAsync(
+        var alertsByBox = (await _uow.Alerts.FindAsync(
                 alert => alert.IncidentType == "crab_molting"
                     && alert.SourceType == "Box"
                     && alert.SourceId != null
@@ -225,9 +223,7 @@ public sealed partial class HarvestAssignmentService
                     // are independently checked against the authorized area.
                     && (alert.FarmingAreaId == null || alert.FarmingAreaId == farmingAreaId),
                 ct))
-            .GroupBy(alert => alert.SourceId!)
-            .ToDictionary(group => group.Key,
-                group => AiMoltingCycle.ActiveDeadline(group, reviewNow, stocked.GetValueOrDefault(group.Key)), StringComparer.Ordinal);
+            .ToLookup(alert => alert.SourceId!);
 
         var result = crabs
             .Where(crab =>
@@ -267,13 +263,12 @@ public sealed partial class HarvestAssignmentService
                     IsBoxLevelMoltingDetection: !hasCrabDetection,
                     MoltingReviewExpiresAt: string.Equals(detection.DetectionType, "molt", StringComparison.OrdinalIgnoreCase)
                         && (detection.BoxId == null || detection.BoxId == currentBox.Id)
-                        ? deadlinesByBox.GetValueOrDefault(currentBox.Id.ToString("D"))
+                        ? HarvestSchedule.Deadline(alertsByBox[currentBox.Id.ToString("D")], crab, reviewNow)
                         : null);
             })
             .Where(candidate => !string.Equals(candidate.DetectionType, "molt", StringComparison.OrdinalIgnoreCase)
-                || candidate.Condition is "molting" or "softshell"
-                || !deadlinesByBox.TryGetValue(candidate.BoxId.ToString("D"), out var deadline)
-                || deadline.HasValue)
+                || !alertsByBox.Contains(candidate.BoxId.ToString("D"))
+                || candidate.MoltingReviewExpiresAt > reviewNow)
             .OrderByDescending(candidate => candidate.DetectedAt)
             .Take(take)
             .ToList();
@@ -533,11 +528,12 @@ public sealed partial class HarvestAssignmentService
         var oldStatus = crab.Status;
         var oldCondition = crab.Condition;
 
+        var shellExitAt = await AiMoltingCycle.ShellExitOrObservationAsync(_uow, crab, confirmedAt, ct);
         var record = new MoltingRecord
         {
             CrabId = crab.Id,
             BoxId = mortalityRecord?.BoxId ?? crab.BoxId ?? line.BoxId,
-            MoltTime = confirmedAt,
+            MoltTime = shellExitAt,
             WeightAfterGram = line.HarvestWeightGram,
             ShellWidthAfterMm = line.HarvestCarapaceWidthMm,
             ShellLengthAfterMm = line.HarvestCarapaceLengthMm,
@@ -553,7 +549,7 @@ public sealed partial class HarvestAssignmentService
 
         await _uow.MoltingRecords.AddAsync(record, ct);
 
-        crab.MoltedAt = confirmedAt;
+        crab.MoltedAt = shellExitAt;
         crab.MoltingStartedAt = null;
         _uow.Crabs.Update(crab);
 

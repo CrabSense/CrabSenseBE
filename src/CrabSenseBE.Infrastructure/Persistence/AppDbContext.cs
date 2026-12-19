@@ -2289,6 +2289,10 @@ modelBuilder.Entity<CrabBoxAllocation>()
 });
         modelBuilder.Entity<HarvestAssignmentLine>(entity =>
         {
+            entity.HasIndex(x => x.MoltDeadlineUtc);
+            // Tránh ghi đè khi worker hết hạn và Staff cùng lưu kết quả.
+            entity.Property(x => x.Status).IsConcurrencyToken();
+            entity.Property(x => x.CheckedAt).IsConcurrencyToken();
             entity.Property(x => x.Status)
                 .HasConversion<string>();
 

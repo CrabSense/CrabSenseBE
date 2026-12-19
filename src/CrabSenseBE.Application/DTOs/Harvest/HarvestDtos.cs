@@ -270,7 +270,7 @@ public record CreateHarvestAssignmentRequest(
     Guid AssignedToUserId,
     IReadOnlyCollection<Guid> CrabIds,
     string? Notes = null,
-    bool SelfPerform = false);
+    bool SelfPerform = false, bool ConfirmUrgent = false, IReadOnlyCollection<Guid>? MoltCrabIds = null);
 
 public record HarvestAssignmentResultRequest(
     Guid AssignmentLineId,
@@ -350,7 +350,7 @@ public record HarvestAssignmentLineDetailDto(
     bool? PendingMoltConfirmed = null,
     string? PendingCurrentCondition = null,
     string? PendingCurrentMoltingStage = null,
-    string? CheckedByName = null);
+    string? CheckedByName = null, DateTime? MoltDeadlineUtc = null, DateTime? ExpiredAtUtc = null);
 
 public record HarvestAssignmentVoucherDto(
     Guid Id,
@@ -409,7 +409,7 @@ public record HarvestAssignmentAuditDto(
     Guid? PreviousStaffId = null,
     Guid? NewStaffId = null,
     string? ActorName = null);
-public record ReassignHarvestAssignmentRequest(Guid AssignedToUserId, string? Reason = null);
+public record ReassignHarvestAssignmentRequest(Guid AssignedToUserId, string? Reason = null, bool ConfirmUrgent = false);
 public record TakeOverHarvestAssignmentRequest(string? Reason);
 public record SkipHarvestAssignmentLineRequest(string? Reason = null);
 // Hiển thị cua do AI đề xuất thu hoạch

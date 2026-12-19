@@ -211,7 +211,9 @@ public class AiOpsService : IAiOpsService
                 "AI nghi cua lột tại hộp " + box.Code + ". Chờ quản lý xác nhận.",
                 NotificationTypeCodes.CrabMolting,
                 row.FarmingAreaId,
-                new Dictionary<string, string?> { ["crabId"] = media.CrabId?.ToString(), ["box"] = box.Code, ["targetType"] = "box", ["targetId"] = box.Id.ToString("D") },
+                new Dictionary<string, string?> { ["crabId"] = media.CrabId?.ToString(), ["box"] = box.Code,
+                    ["targetType"] = "box", ["targetId"] = box.Id.ToString("D"),
+                    ["detectedAtUtc"] = detection.DetectedAt.ToString("O") },
                 ct);
         }
 

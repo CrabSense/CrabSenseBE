@@ -41,6 +41,9 @@ public sealed partial class HarvestAssignmentService
         if (lines.Count == 0)
             throw AppException.Conflict("Assignment không có cua được giao.");
 
+        foreach (var item in lines) HarvestSchedule.Expire(item, now);
+        if (!lines.Any(IsActiveLine))
+            throw AppException.Conflict("Nhiệm vụ đã hết hạn.");
         // Giữ tất cả cua trong task đang mở cho đến khi Staff nộp task.
         foreach (var line in lines.Where(IsActiveLine))
         {
@@ -240,8 +243,6 @@ public sealed partial class HarvestAssignmentService
             crab.Status = CrabStatus.Alive;
             if (line.PendingMoltConfirmed)
             {
-                crab.MoltingStartedAt = null;
-                crab.MoltedAt = line.CheckedAt ?? now;
                 crab.Condition = CrabCondition.Normal;
                 crab.MoltingStage = "hard-shell";
             }
@@ -286,7 +287,9 @@ public sealed partial class HarvestAssignmentService
             line.Status = HarvestAssignmentLineStatus.Died;
         }
 
-        assignment.Status = HarvestAssignmentStatus.Completed;
+        var hasExpired = (await _uow.HarvestAssignmentLines.FindAsync(x =>
+            x.HarvestAssignmentId == assignment.Id, ct)).Any(x => x.Status == HarvestAssignmentLineStatus.Expired);
+        assignment.Status = hasExpired ? HarvestAssignmentStatus.PartiallyCompleted : HarvestAssignmentStatus.Completed;
         assignment.CompletedAt = now;
         foreach (var line in lines)
             _uow.HarvestAssignmentLines.Update(line);
@@ -493,6 +496,8 @@ createdCrabItems
         var lines = (await _uow.HarvestAssignmentLines.FindAsync(x => x.HarvestAssignmentId == assignment.Id, ct)).ToList();
         if (lines.Count == 0 || lines.Any(x => x.Outcome.HasValue || x.CheckedAt.HasValue || x.PendingMoltConfirmed || x.PendingHarvestedAt.HasValue))
             throw AppException.Conflict("Nhiệm vụ đã có kết quả; cần đối soát thay vì hủy hoặc giao lại.");
+        if (lines.Any(l => IsActiveLine(l) && l.MoltDeadlineUtc <= DateTime.UtcNow))
+            throw AppException.Conflict("Có cua vừa hết hạn. Hãy tải lại nhiệm vụ sau khi cập nhật.");
         return lines.Where(IsActiveLine).ToList();
     }
 
@@ -538,6 +543,7 @@ createdCrabItems
             x.StaffUserId == staff.Id && x.ManagerUserId == _currentUser.UserId && x.FarmingAreaId == assignment.FarmingAreaId, ct);
         if (membership is null)
             throw AppException.Forbidden("Nhân viên không thuộc Manager và khu được chọn.");
+        await CheckScheduleAsync(staff.Id, lines, request.ConfirmUrgent, ct);
         var previous = assignment.AssignedToUserId;
         foreach (var line in lines)
         {
@@ -549,6 +555,7 @@ createdCrabItems
             checkAlreadyHarvested: true, currentVoucherId: null, ct: ct, currentAssignmentId: assignment.Id);
         foreach (var line in lines)
         {
+            line.LastReminderMinutes = null; // Nhân viên mới cần nhận nhắc hạn của mình.
             line.Status = HarvestAssignmentLineStatus.Assigned;
             _uow.HarvestAssignmentLines.Update(line);
         }
@@ -632,7 +639,7 @@ createdCrabItems
         var reason = RequireReason(request.Reason);
         var line = await _uow.HarvestAssignmentLines.GetByIdAsync(lineId, ct)
             ?? throw AppException.NotFound("HarvestAssignmentLine");
-        if (line.HarvestAssignmentId != assignment.Id || !IsActiveLine(line))
+        if (line.HarvestAssignmentId != assignment.Id || !IsActiveLine(line) || line.MoltDeadlineUtc <= DateTime.UtcNow)
             throw AppException.Conflict("Dòng cua không thuộc nhiệm vụ đang mở.");
         var crab = await _uow.Crabs.GetByIdAsync(line.CrabId, ct)
             ?? throw AppException.NotFound("Crab");
@@ -670,6 +677,9 @@ createdCrabItems
         if (lines.Count == 0)
             throw AppException.Conflict("Assignment không có cua được giao.");
 
+        foreach (var item in lines) HarvestSchedule.Expire(item, now);
+        if (lines.Any(x => x.Status == HarvestAssignmentLineStatus.Expired) && !lines.Any(IsActiveLine))
+            throw AppException.Conflict("Nhiệm vụ đã hết hạn.");
         // Skipped lines retain their evidence, but are not candidates for voucher creation.
         lines = lines.Where(IsActiveLine).ToList();
         if (lines.Any(x => x.Outcome is null))
