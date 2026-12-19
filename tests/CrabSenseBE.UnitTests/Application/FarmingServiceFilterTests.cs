@@ -37,6 +37,8 @@ public class FarmingServiceFilterTests
         };
         var photo = $"/api/media/{Guid.NewGuid():D}/content";
         var otherPhoto = $"/api/media/{Guid.NewGuid():D}/content";
+        const string intakePhoto = "https://example.test/intake.jpg";
+        crab.ImageUrlsJson = JsonStringList.Serialize([photo, intakePhoto]);
         var line = new HarvestLine
         {
             CrabId = crab.Id,
@@ -79,6 +81,15 @@ public class FarmingServiceFilterTests
         Assert.Equal("Staff kiểm thử", harvest.Actor.Name);
         Assert.Equal("HAR-TEST", harvest.Note);
         Assert.Equal(photo, Assert.Single(harvest.MediaUrls));
+
+        var profile = (await service.GetCrabProfileAsync(crab.Id)).Data!;
+        Assert.Equal(1, profile.IntakePhotoIndex);
+        Assert.Equal(intakePhoto, profile.IntakePhotoUrl);
+        crab.ImageUrlsJson = JsonStringList.Serialize([photo]);
+        await db.SaveChangesAsync();
+        profile = (await service.GetCrabProfileAsync(crab.Id)).Data!;
+        Assert.Null(profile.IntakePhotoIndex);
+        Assert.Null(profile.IntakePhotoUrl);
     }
 
     private FarmingService Create()

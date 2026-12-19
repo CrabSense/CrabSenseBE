@@ -1218,6 +1218,34 @@ private async Task EnsureAreaCanBeDeletedAsync(
             if (!media.Contains(url!)) media.Add(url!);
         }
         var assets = (await _uow.MediaAssets.FindAsync(m => m.CrabId == id, ct)).ToList();
+        int? intakePhotoIndex = null;
+        if (dto.ImageUrls.Count > 0)
+        {
+            // Bỏ qua ảnh thu hoạch đã được gộp vào hồ sơ ở các phiên bản cũ.
+            var harvestLines = await _uow.HarvestLines.FindAsync(line => line.CrabId == id, ct);
+            var voucherIds = harvestLines.Select(line => line.HarvestVoucherId).Distinct().ToArray();
+            var harvestPhotos = harvestLines.SelectMany(line => JsonStringList.Parse(line.PhotoUrlsJson))
+                .ToHashSet(StringComparer.Ordinal);
+            if (voucherIds.Length > 0)
+            {
+                var vouchers = await _uow.HarvestVouchers.FindAsync(v => voucherIds.Contains(v.Id), ct);
+                harvestPhotos.UnionWith(vouchers.SelectMany(v => JsonStringList.Parse(v.PhotoUrlsJson)));
+            }
+
+            var harvestAssetIds = assets
+                .Where(asset => asset.RelatedEntityType == "HarvestVoucher" || asset.Notes == "harvest-photo")
+                .Select(asset => asset.Id)
+                .ToHashSet();
+            for (var index = 0; index < dto.ImageUrls.Count; index++)
+            {
+                var url = dto.ImageUrls[index];
+                if (harvestPhotos.Contains(url) ||
+                    (MediaReferenceGuard.TryParseContentId(url, out var assetId) && harvestAssetIds.Contains(assetId)))
+                    continue;
+                intakePhotoIndex = index;
+                break;
+            }
+        }
         foreach (var link in assets.Select(a => a.ShareLink ?? a.WebContentLink ?? a.WebViewLink)
                      .Where(u => !string.IsNullOrWhiteSpace(u)))
         {
@@ -1248,7 +1276,9 @@ private async Task EnsureAreaCanBeDeletedAsync(
                 latestAi?.MediaUrl),
             media,
             timeline,
-            alerts));
+            alerts,
+            intakePhotoIndex,
+            intakePhotoIndex is int photoIndex ? dto.ImageUrls[photoIndex] : null));
     }
 
     public Task<ApiResponse<CrabDto>> CreateCrabAsync(CreateCrabRequest req, CancellationToken ct = default)

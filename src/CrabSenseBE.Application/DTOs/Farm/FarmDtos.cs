@@ -317,7 +317,9 @@ public record CrabProfileDto(
     CrabProfileAiDto Ai,
     IReadOnlyList<string> ImageUrls,
     IReadOnlyList<CrabTimelineEventDto> Timeline,
-    IReadOnlyList<CrabProfileAlertDto> Alerts);
+    IReadOnlyList<CrabProfileAlertDto> Alerts,
+    int? IntakePhotoIndex = null,
+    string? IntakePhotoUrl = null);
 
 public record CrabProfileLocationDto(
     Guid FarmingAreaId,

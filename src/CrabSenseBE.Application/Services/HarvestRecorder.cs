@@ -248,21 +248,6 @@ public sealed class HarvestRecorder
             if (line.CarapaceLengthMm is decimal length && length > 0)
                 crab.CarapaceLengthMm = length;
 
-            // Giữ ảnh thu hoạch trong hồ sơ cua.
-            var harvestPhotos = JsonStringList.Parse(voucher.PhotoUrlsJson)
-                .Concat(JsonStringList.Parse(line.PhotoUrlsJson))
-                .ToList();
-
-            if (harvestPhotos.Count > 0)
-            {
-                crab.ImageUrlsJson = JsonStringList.Serialize(
-                    JsonStringList.Merge(
-                        crab.ImageUrlsJson,
-                        harvestPhotos,
-                        ImageUploadRules.MaxUrls),
-                    ImageUploadRules.MaxUrls);
-            }
-
             crab.BoxId = null;
             _uow.Crabs.Update(crab);
 

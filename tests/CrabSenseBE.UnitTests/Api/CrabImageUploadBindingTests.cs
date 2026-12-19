@@ -17,9 +17,9 @@ public sealed class CrabImageUploadBindingTests
     {
         var images = new Mock<ICrabImageService>();
         images.Setup(s => s.UploadAsync(It.IsAny<IReadOnlyList<CrabImageFile>>(),
-                null, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), false))
+                null, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), false, false))
             .Returns((IReadOnlyList<CrabImageFile> files, Guid? _, Guid? __, Guid? ___,
-                CancellationToken ____, bool _____) =>
+                CancellationToken ____, bool _____, bool ______) =>
             {
                 Assert.Single(files);
                 Assert.Equal("image/png", files[0].ContentType);
@@ -39,6 +39,6 @@ public sealed class CrabImageUploadBindingTests
             HttpMethod.Post, "/api/crabs/images", form);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         images.Verify(s => s.UploadAsync(It.IsAny<IReadOnlyList<CrabImageFile>>(),
-            null, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), false), Times.Once);
+            null, null, It.IsAny<Guid?>(), It.IsAny<CancellationToken>(), false, false), Times.Once);
     }
 }

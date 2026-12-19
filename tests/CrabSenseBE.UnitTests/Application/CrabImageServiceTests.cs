@@ -99,8 +99,10 @@ public class CrabImageServiceTests
         _media.Verify(r => r.AddAsync(It.Is<MediaAsset>(a => !a.IsShared && a.RelatedEntityType == "crab-pending" && a.UploadedBy == _currentUser.Object.UserId), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    [Fact]
-    public async Task Upload_WithCrabId_AppendsUrls()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Upload_WithCrabId_AppendsOnlyNonHarvestPhotos(bool forHarvest)
     {
         var crabId = Guid.NewGuid();
         var crab = new Crab { Id = crabId, ImageUrlsJson = """["https://old.jpg"]""" };
@@ -115,11 +117,12 @@ public class CrabImageServiceTests
         await using var stream = new MemoryStream(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
         var result = await Create().UploadAsync(
             new[] { new CrabImageFile(stream, "b.png", "image/png") },
-            crabId, null, Guid.NewGuid());
+            crabId, null, Guid.NewGuid(), forHarvest: forHarvest);
 
         result.Success.Should().BeTrue();
-        JsonStringList.Parse(crab.ImageUrlsJson).Should().Equal("https://old.jpg", result.Data![0].Url);
-        _crabs.Verify(r => r.Update(crab), Times.Once);
+        var expected = forHarvest ? new[] { "https://old.jpg" } : new[] { "https://old.jpg", result.Data![0].Url };
+        JsonStringList.Parse(crab.ImageUrlsJson).Should().Equal(expected);
+        _crabs.Verify(r => r.Update(crab), forHarvest ? Times.Never() : Times.Once());
     }
 
     [Fact]
@@ -140,7 +143,7 @@ public class CrabImageServiceTests
     }
 
     [Fact]
-    public async Task Upload_WithHarvestVoucher_SavesUnderThuHoachAndAppendsUrls()
+    public async Task Upload_WithHarvestVoucher_SavesUnderThuHoachWithoutChangingCrabAlbum()
     {
         var voucherId = Guid.NewGuid();
         var crabId = Guid.NewGuid();
@@ -187,9 +190,9 @@ public class CrabImageServiceTests
 
         result.Success.Should().BeTrue();
         JsonStringList.Parse(voucher.PhotoUrlsJson).Should().Equal(result.Data![0].Url);
-        JsonStringList.Parse(crab.ImageUrlsJson).Should().Equal(result.Data[0].Url);
+        JsonStringList.Parse(crab.ImageUrlsJson).Should().BeEmpty();
         vouchers.Verify(r => r.Update(voucher), Times.Once);
-        _crabs.Verify(r => r.Update(crab), Times.Once);
+        _crabs.Verify(r => r.Update(crab), Times.Never);
     }
 
     [Fact]
