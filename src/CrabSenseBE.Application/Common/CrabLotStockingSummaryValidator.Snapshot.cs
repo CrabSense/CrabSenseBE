@@ -255,8 +255,18 @@ internal static partial class CrabLotStockingSummaryValidator
 
             source.StockedAt == lot.StockedAt &&
 
-            source.TargetQuantity ==
-                assignment.TargetQuantity &&
+            (source.Areas is null
+                ? source.TargetQuantity == assignment.TargetQuantity
+                : source.Areas.Count > 1 &&
+                  source.Areas.Select(a => a.AssignmentId).Distinct().Count() == source.Areas.Count &&
+                  source.Areas.Select(a => a.FarmingAreaId).Distinct().Count() == source.Areas.Count &&
+                  source.Areas.All(a => a.TargetQuantity > 0 && a.RegisteredQuantity == a.TargetQuantity &&
+                      IsValidUtcTimestamp(a.StartedAt) && a.StartedAt >= source.StockedAt) &&
+                  source.Areas.Any(a => a.AssignmentId == assignment.Id &&
+                      a.FarmingAreaId == assignment.FarmingAreaId &&
+                      a.StaffUserId == assignment.AssignedStaffUserId &&
+                      a.TargetQuantity == assignment.TargetQuantity) &&
+                  source.Areas.Sum(a => (long)a.TargetQuantity) == source.TargetQuantity) &&
 
             source.RegisteredQuantity ==
                 source.TargetQuantity &&

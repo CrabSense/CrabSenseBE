@@ -51,6 +51,7 @@ builder.Services.AddHostedService<KioskHdf5BackupWorker>();
 // 2026-11-29 20:15 (+07): đưa ảnh khung ray vào hàng AI.
 builder.Services.AddScoped<RailAiQueue>();
 builder.Services.AddHostedService<RailAlertRetryWorker>();
+builder.Services.AddHostedService<CrabLotTemporaryImageCleanupWorker>();
 builder.Services.AddHttpClient<WaterAiClient>().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<ICrabMoltingDetectionClient, CrabMoltingDetectionClient>(client =>
     client.Timeout = TimeSpan.FromSeconds(90))

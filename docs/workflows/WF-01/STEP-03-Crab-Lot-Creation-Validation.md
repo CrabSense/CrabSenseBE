@@ -790,3 +790,32 @@ The physical PostgreSQL LotCode unique index was verified and matches the implem
 No new migration or database update was required.
 
 STEP 03 may proceed to repository finalization as an implementation checkpoint, subject to the documented runtime verification limitations and production release blockers.
+
+## Phase 2 implementation checkpoint
+
+Create still produces a Pending lot without inspection or stocking. The server sets the creation timestamp in UTC. Transportation is stored in nullable dedicated fields; existing Notes are preserved. Create validates decimal precision and notes length. The 150–200 g reference remains a non-blocking warning.
+
+Multi-area links and capacity checks do not yet provide multi-area execution. The current stocking assignment assumes a single execution area. Temporary image upload and idempotent creation remain outstanding. Do not release the complete Phase 2 workflow until these paths and PostgreSQL integration tests are verified.
+
+Migration AddCrabLotTransportation adds two nullable columns. Its Down operation drops those columns and loses new transportation values. No database migration has been applied as part of this checkpoint.
+
+## Phase 2B implementation checkpoint
+
+Create now requires an idempotency key and 1–10 verified temporary image identifiers on the HTTP endpoint. The server generates the lot code and timestamp. The receipt is stored with the create transaction. Temporary images are scoped to the uploader and farm and become lot associations on successful creation. Expired images are cleaned up separately from the database transaction.
+
+The default temporary image lifetime is 24 hours, configurable through CRABSENSE_LOT_IMAGE_TTL_HOURS (1–168). JPEG, PNG, GIF and WebP are decoded with resource limits. HEIC/HEIF currently have signature validation only and require a portable decoder decision.
+
+Multi-area execution remains incomplete. Capacity allocation currently requires one selected area to accommodate the whole lot, because stocking assignments remain unique per lot. Do not treat multiple selected areas as independent stocking tasks. The Phase 2B report records outstanding verification and migration limitations.
+### Phase 2B continuation
+
+Windows Desktop saves the create request key and payload in a per-user DPAPI-protected journal before sending. When the result is uncertain, reopening the form offers replay with the same key. The journal does not contain an authentication token. Replay still requires a valid signed-in session and authorization. The local inbound storage implementation attempts to remove partial files after failed writes. Multi-area execution and area-level release remain outstanding.
+
+### Phase 2D — Phân bổ nhiều khu
+D01, MA01–MA03, MA04. BR-03-01 đến BR-03-14 tiếp tục áp dụng. CreateLotCoreAsync kiểm tra quyền, sức chứa và lưu một lô cùng các CrabLotArea.PlannedQuantity trong transaction serializable. AllocateMultiArea tạo phương án mặc định, ValidatePlan kiểm tra phương án nhập. PUT /api/crab-lots/{id}/area-plan kiểm tra phiên bản và lượng đã đăng ký trước khi cập nhật. Desktop dùng capacity panel và cho chỉnh phân bổ. Sức chứa được kiểm tra lại lúc lưu. Bằng chứng PG04, PG05, PG07 trong phase2d-report.md.
+
+### Phase 2E — Xác minh hiện hành
+Các nhận định về giới hạn một khu trong các checkpoint cũ đã được thay thế bởi
+kế hoạch nhiều khu ở Phase 2D. Ảnh tạm được tiêu thụ cùng transaction tạo lô;
+retry cùng khóa và payload trả receipt cũ. HEIC/HEIF mới kiểm tra signature,
+chưa giải mã nội dung. Cảnh báo 150–200 g/con không chặn lưu, giới hạn kỹ thuật
+5.000 g/con giữ nguyên.

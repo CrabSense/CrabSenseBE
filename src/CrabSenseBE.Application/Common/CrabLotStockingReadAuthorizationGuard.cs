@@ -68,6 +68,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
 
     private readonly CrabLotAcceptedInspectionResolver
         _inspectionResolver;
+    private readonly CrabLotStockingEligibilityGuard _eligibility;
 
     public CrabLotStockingReadAuthorizationGuard(
         IUnitOfWork uow,
@@ -94,6 +95,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
 
         _inspectionResolver =
             new CrabLotAcceptedInspectionResolver(uow);
+        _eligibility = new CrabLotStockingEligibilityGuard(uow);
     }
 
     /// <summary>
@@ -174,7 +176,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
     public async Task<AuthorizedCrabLotStockingReadContext>
         RequireReadAccessAsync(
             Guid crabLotId,
-            CancellationToken ct = default)
+            CancellationToken ct = default, Guid? areaId = null)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -192,7 +194,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
             return await RequireManagerReadAccessAsync(
                 actor,
                 crabLotId,
-                ct);
+                ct, areaId);
         }
 
         if (actor.Role == UserRole.FarmStaff)
@@ -200,7 +202,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
             return await RequireStaffReadAccessAsync(
                 actor,
                 crabLotId,
-                ct);
+                ct, areaId);
         }
 
         throw AppException.Forbidden(
@@ -219,7 +221,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
         RequireManagerReadAccessAsync(
             AppUser actor,
             Guid crabLotId,
-            CancellationToken ct)
+            CancellationToken ct, Guid? areaId)
     {
         var lotContext =
             await _inspectionAuthorization
@@ -240,7 +242,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
             await _stockingAuthorization
                 .LoadSingleAssignmentAsync(
                     crabLotId,
-                    ct);
+                    ct, areaId);
 
         if (assignment is null)
         {
@@ -275,7 +277,8 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
             lotContext.Lot,
             assignment,
             acceptedInspection,
-            lotContext.FarmingAreaIds);
+            lotContext.FarmingAreaIds,
+            await _eligibility.ResolveAreaTargetsAsync(crabLotId, acceptedInspection.TargetQuantity, ct));
 
         ct.ThrowIfCancellationRequested();
 
@@ -302,18 +305,22 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
         RequireStaffReadAccessAsync(
             AppUser actor,
             Guid crabLotId,
-            CancellationToken ct)
+            CancellationToken ct, Guid? areaId)
     {
         var ownerId =
             actor.OwningFarmAdministratorId
             ?? throw AppException.Forbidden(
                 "The Farm Staff does not have valid ownership.");
 
+        var allowed = await _areaScope.AreaIdsAsync(ct);
+        if (allowed is null || allowed.Count != 1 || (areaId.HasValue && areaId != allowed.Single()))
+            throw AppException.Forbidden("Khu không thuộc nhân viên hiện tại.");
+
         var assignment =
             await _stockingAuthorization
                 .LoadSingleAssignmentAsync(
                     crabLotId,
-                    ct);
+                    ct, allowed.Single());
 
         // Do not disclose whether an unrelated Staff
         // member's requested stocking task exists.
@@ -392,7 +399,8 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
             lot,
             assignment,
             acceptedInspection,
-            lotAreaIds);
+            lotAreaIds,
+            await _eligibility.ResolveAreaTargetsAsync(crabLotId, acceptedInspection.TargetQuantity, ct));
 
         if (responsibleManager.Id !=
                 acceptedInspection.ResponsibleManagerId ||
@@ -427,7 +435,8 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
         CrabLot lot,
         CrabLotStockingAssignment assignment,
         AcceptedCrabLotInspectionContext acceptedInspection,
-        IReadOnlyList<Guid> lotAreaIds)
+        IReadOnlyList<Guid> lotAreaIds,
+        IReadOnlyDictionary<Guid, int>? areaTargets = null)
     {
         ArgumentNullException.ThrowIfNull(lot);
         ArgumentNullException.ThrowIfNull(assignment);
@@ -450,7 +459,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
         var canonicalContext =
             new EligibleCrabLotStockingContext(
                 lot,
-                acceptedInspection);
+                acceptedInspection, areaTargets);
 
         CrabLotStockingAuthorizationGuard
             .ValidateCanonicalAssignment(

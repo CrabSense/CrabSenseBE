@@ -120,10 +120,19 @@ internal sealed class
                 "cannot be negative.");
         }
 
+        // Resolve the requested lot summary's anchor before authorizing the
+        // review. A lot may have several area assignments.
+        var requestedSummary = await _uow.CrabLotStockingSummaries.GetByIdAsync(summaryId, ct);
+        if (requestedSummary is null || requestedSummary.CrabLotId != crabLotId)
+            throw AppException.NotFound("CrabLotStockingSummary");
+        var anchor = await _uow.CrabLotStockingAssignments.GetByIdAsync(
+            requestedSummary.StockingAssignmentId, ct)
+            ?? throw AppException.Conflict("Không tìm thấy phân công của tổng kết.");
+        if (anchor.CrabLotId != crabLotId)
+            throw AppException.Conflict("Phân công không thuộc lô.");
         var authorization =
             await _readAuthorization.RequireReadAccessAsync(
-                crabLotId,
-                ct);
+                crabLotId, ct, anchor.FarmingAreaId);
 
         var manager = authorization.Actor;
         var lot = authorization.Lot;

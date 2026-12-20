@@ -52,7 +52,13 @@ internal sealed record CrabLotStockingSummarySource(
     int RegisteredQuantity,
     int RemainingQuantity,
 
-    IReadOnlyList<CrabLotStockingSummaryCrabSource> Crabs);
+    IReadOnlyList<CrabLotStockingSummaryCrabSource> Crabs,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<CrabLotStockingAreaSummarySource>? Areas = null);
+
+internal sealed record CrabLotStockingAreaSummarySource(
+    Guid AssignmentId, Guid FarmingAreaId, Guid StaffUserId,
+    DateTime StartedAt, int TargetQuantity, int RegisteredQuantity);
 
 /// <summary>
 /// Represents one category within a summary distribution.

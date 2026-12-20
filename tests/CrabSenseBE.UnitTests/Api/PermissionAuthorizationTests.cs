@@ -118,11 +118,12 @@ public sealed class PermissionApiFactory : IAsyncDisposable
     }
 
     public async Task<HttpResponseMessage> SendAsync(
-        string? role, Guid? userId, HttpMethod method, string path, HttpContent? content = null)
+        string? role, Guid? userId, HttpMethod method, string path, HttpContent? content = null, string? idempotencyKey = null)
     {
         using var request = new HttpRequestMessage(method, path);
         if (role is not null && userId is Guid id)
             request.Headers.TryAddWithoutValidation(TestRoleAuthHandler.Header, $"{role}|{id}");
+        if (idempotencyKey is not null) request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
         if (content is not null)
             request.Content = content;
         return await Client.SendAsync(request);

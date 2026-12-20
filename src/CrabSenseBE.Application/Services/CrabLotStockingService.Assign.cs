@@ -154,7 +154,7 @@ public sealed partial class CrabLotStockingService
             await _authorizationGuard
                 .FindExistingAssignmentAsync(
                     managerContext,
-                    ct);
+                    ct, farmingAreaId);
 
         if (existingAssignment is not null)
         {
@@ -164,12 +164,16 @@ public sealed partial class CrabLotStockingService
                 "reassignment operation when permitted.");
         }
 
-        // A multi-area plan requires separate area-scoped assignments.
-        // Do not let the legacy single-assignment flow consume the entire lot.
-        var plannedLinks = (await _uow.CrabLotAreas.FindAsync(
-            link => link.CrabLotId == crabLotId && link.PlannedQuantity.HasValue, ct)).ToList();
-        if (plannedLinks.Count > 1)
-            throw AppException.Conflict("Lô có kế hoạch nhiều khu. Luồng phân công theo từng khu chưa được hỗ trợ.");
+        // The accepted inspection determines the total. A multi-area plan
+        // assigns only the quantity reserved for this execution area.
+        var targetQuantity = managerContext.Eligibility.TargetForArea(farmingAreaId);
+        if (managerContext.Eligibility.AreaTargets is null)
+        {
+            var plannedLinks = (await _uow.CrabLotAreas.FindAsync(
+                link => link.CrabLotId == crabLotId && link.PlannedQuantity.HasValue, ct)).ToList();
+            if (plannedLinks.Count == 1 && plannedLinks[0].FarmingAreaId != farmingAreaId)
+                throw AppException.Conflict("Vui lòng phân công tại khu đã được hệ thống giữ sức chứa.");
+        }
 
         // 4. Validate the selected Staff member and
         // the requested execution area.
@@ -225,7 +229,8 @@ public sealed partial class CrabLotStockingService
                     staffUserId:
                         staffContext.Staff.Id,
                     assignedAt: now,
-                    notes: notes);
+                    notes: notes,
+                    targetQuantity: targetQuantity);
         }
         catch (ArgumentException ex)
         {

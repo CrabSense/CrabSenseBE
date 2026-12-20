@@ -99,6 +99,10 @@ public class Crab : BaseEntity
     public Guid? PlannedStockingBoxId { get; set; }
     public Guid CrabLotId { get; set; }
 
+    /// <summary>Original stocking task, when the registration was created under WF-01.</summary>
+    public Guid? InitialStockingAssignmentId { get; set; }
+    public CrabLotStockingAssignment? InitialStockingAssignment { get; set; }
+
     /// <summary>Mã cua hệ thống: CRAB-0001… Không sửa từ client.</summary>
     public string Code { get; set; } = string.Empty;
     /// <summary>Tem QR: QR-CRAB-0001.</summary>
@@ -226,6 +230,8 @@ public class CrabLot : BaseEntity
     /// </summary>
     public string Status { get; set; } = CrabLotStatuses.Pending;
     public int DeadOnArrival { get; set; }
+    public string? TransportationMethod { get; set; }
+    public string? OtherTransportationMethod { get; set; }
     public string? Notes { get; set; }
     /// <summary>JSON array URL ảnh lô nhập (Google Drive).</summary>
     public string ImageUrlsJson { get; set; } = "[]";

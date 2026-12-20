@@ -91,6 +91,9 @@ public interface ICrabLotStockingService
             Guid crabLotId,
             CancellationToken ct = default);
 
+    Task<ApiResponse<CrabLotStockingDetailDto>> GetStockingDetailsAsync(
+        Guid crabLotId, Guid areaId, CancellationToken ct = default);
+
     /// <summary>
     /// Returns stocking tasks visible to the
     /// authenticated and currently authorized actor.

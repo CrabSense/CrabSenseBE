@@ -68,7 +68,7 @@ public sealed partial class CrabLotStockingService
         var progress =
             await LoadRegistrationProgressAsync(
                 lot.Id,
-                assignment.TargetQuantity,
+                context.AcceptedInspection.TargetQuantity,
                 ct);
 
         // Resolve every summary related to either
@@ -184,8 +184,8 @@ public sealed partial class CrabLotStockingService
             else
             {
                 approvedSummaryDto = MapStockingSummary(
-                    approved, lot, assignment, assignment.TargetQuantity,
-                    Math.Max(0, assignment.TargetQuantity - approved.RegisteredCount),
+                    approved, lot, assignment, context.AcceptedInspection.TargetQuantity,
+                    Math.Max(0, context.AcceptedInspection.TargetQuantity - approved.RegisteredCount),
                     isStale: false);
             }
         }
@@ -291,7 +291,7 @@ public sealed partial class CrabLotStockingService
             assignment.AssignedByUserId !=
                 inspection.ResponsibleManagerId ||
 
-            assignment.TargetQuantity !=
+            assignment.TargetQuantity >
                 inspection.TargetQuantity ||
 
             assignment.TargetQuantity <= 0)

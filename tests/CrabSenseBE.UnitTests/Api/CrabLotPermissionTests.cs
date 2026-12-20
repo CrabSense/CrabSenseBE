@@ -7,6 +7,7 @@ using CrabSenseBE.Domain.Interfaces;
 using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 using Moq;
 using CrabSenseBE.UnitTests;
 using System.Text.Json;
@@ -38,6 +39,8 @@ public sealed class CrabLotPermissionTests : IAsyncLifetime
 private static readonly Guid LotC =
     Guid.Parse("ccccccc7-0000-0000-0000-0000000000c1");
 
+    private readonly List<MediaAsset> _temporaryImages = new();
+    private readonly List<CrabLotCreateReceipt> _receipts = new();
     private readonly List<CrabLot> _lots = new();
     private readonly List<CrabLotArea> _links = new();
     private readonly List<Crab> _crabs = new();
@@ -48,6 +51,7 @@ private static readonly Guid LotC =
     private CrabLot _lotB = null!;
     private CrabLot _closedEmptyLot = null!;
     private PermissionApiFactory _api = null!;
+    private readonly string _storageRoot = Path.Combine(Path.GetTempPath(), "crabsense-lot-test-" + Guid.NewGuid().ToString("N"));
 
     public Task InitializeAsync()
     {
@@ -269,6 +273,19 @@ uow.Setup(unit => unit.CrabLotStockingSummaries)
                 }
             });
 
+        var mediaRepo = Repo(_temporaryImages, item => item.Id);
+        mediaRepo.Setup(r => r.AddAsync(It.IsAny<MediaAsset>(), It.IsAny<CancellationToken>()))
+            .Callback<MediaAsset, CancellationToken>((item, _) => _temporaryImages.Add(item))
+            .Returns(Task.CompletedTask);
+        var receiptRepo = Repo(_receipts, item => item.Id);
+        receiptRepo.Setup(r => r.FirstOrDefaultAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<CrabLotCreateReceipt, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<CrabLotCreateReceipt, bool>> predicate, CancellationToken _) =>
+                _receipts.FirstOrDefault(predicate.Compile()));        receiptRepo.Setup(r => r.AddAsync(It.IsAny<CrabLotCreateReceipt>(), It.IsAny<CancellationToken>()))
+            .Callback<CrabLotCreateReceipt, CancellationToken>((item, _) => _receipts.Add(item))
+            .Returns(Task.CompletedTask);
+        uow.Setup(u => u.MediaAssets).Returns(mediaRepo.Object);
+        uow.Setup(u => u.CrabLotCreateReceipts).Returns(receiptRepo.Object);
         uow.Setup(u => u.CrabLots).Returns(lotRepo.Object);
         uow.Setup(u => u.CrabLotAreas).Returns(linkRepo.Object);
         uow.Setup(u => u.Crabs).Returns(crabRepo.Object);
@@ -295,8 +312,18 @@ uow.Setup(unit => unit.CrabLotStockingSummaries)
         uow.Setup(u => u.HarvestVouchers).Returns(vouchers.Object);
         uow.Setup(u => u.MoltingRecords).Returns(
             Repo(new List<MoltingRecord>(), record => record.Id).Object);
-        uow.Setup(u => u.FarmingRows).Returns(Repo(new List<FarmingRow>(), row => row.Id).Object);
-        uow.Setup(u => u.Boxes).Returns(Repo(new List<Box>(), box => box.Id).Object);
+        var rows = new[] { AreaA, AreaB, AreaC }.Select(area => new FarmingRow
+        {
+            Id = Guid.NewGuid(), FarmingAreaId = area, IsActive = true, Status = FarmStatus.Active
+        }).ToList();
+        var boxes = rows.SelectMany(row => Enumerable.Range(0, 50).Select(_ => new Box
+        {
+            Id = Guid.NewGuid(), FarmingRowId = row.Id, Status = BoxStatuses.Empty
+        })).ToList();
+        uow.Setup(u => u.FarmingRows).Returns(Repo(rows, row => row.Id).Object);
+        uow.Setup(u => u.Boxes).Returns(Repo(boxes, box => box.Id).Object);
+        uow.Setup(u => u.CrabBoxAllocations).Returns(Repo(new List<CrabBoxAllocation>(), x => x.Id).Object);
+        uow.Setup(u => u.CrabLotStockingAssignments).Returns(Repo(new List<CrabLotStockingAssignment>(), x => x.Id).Object);
         uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Callback(() => _saves++)
             .ReturnsAsync(1);
@@ -308,14 +335,115 @@ uow.Setup(unit => unit.CrabLotStockingSummaries)
             services.AddDbContext<AppDbContext>(options =>
                 options.UseInMemoryDatabase($"lot-permissions-{Guid.NewGuid():N}"));
             services.AddSingleton(uow.Object);
+            services.AddSingleton<CrabSenseBE.Domain.Interfaces.IInboundMediaStorage>(sp =>
+                new CrabSenseBE.Infrastructure.Services.LocalMediaStorageService(
+                    new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+                        .AddInMemoryCollection(new Dictionary<string, string?> { ["MediaStorage:LocalRoot"] = _storageRoot })
+                        .Build(),
+                    sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<CrabSenseBE.Infrastructure.Services.LocalMediaStorageService>>()));
             services.AddSingleton(new Mock<IPublicImageStorage>().Object);
             services.AddScoped<IFarmLotService, FarmLotService>();
         });
         return Task.CompletedTask;
     }
 
-    public async Task DisposeAsync() => await _api.DisposeAsync();
+    public async Task DisposeAsync()
+    {
+        await _api.DisposeAsync();
+        if (Directory.Exists(_storageRoot))
+            Directory.Delete(_storageRoot, recursive: true);
+    }
 
+    [Fact]
+    public async Task Temporary_upload_is_private_and_can_be_consumed_by_owner()
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(2, 2);
+        using var png = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+        using var form = new MultipartFormDataContent();
+        var file = new ByteArrayContent(png.ToArray());
+        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+        form.Add(file, "file", "lot.png");
+        using var upload = await _api.SendAsync(AppRoles.FarmManager, ManagerA, HttpMethod.Post,
+            "/api/crab-lots/temporary-images", form, null);
+        Assert.Equal(200, (int)upload.StatusCode);
+        using var response = JsonDocument.Parse(await upload.Content.ReadAsStringAsync());
+        var id = response.RootElement.GetProperty("data").GetGuid();
+        var asset = Assert.Single(_temporaryImages.Where(x => x.Id == id));
+        Assert.Equal(ManagerA, asset.UploadedBy);
+        Assert.Equal(AdminA, asset.RelatedEntityId);
+        Assert.False(asset.IsShared);
+        var stored = Path.Combine(_storageRoot, asset.StorageKey.Replace('/', Path.DirectorySeparatorChar));
+        Assert.Equal(png.ToArray(), await File.ReadAllBytesAsync(stored));
+        var payload = JsonSerializer.Serialize(new { name = "Lô storage", supplierName = "NCC",
+            quantity = 2, totalWeightKg = 0.4m, farmingAreaIds = new[] { AreaA },
+            temporaryAttachmentIds = new[] { id } });
+        using var created = await _api.SendAsync(AppRoles.FarmManager, ManagerA, HttpMethod.Post,
+            "/api/crab-lots", new StringContent(payload, Encoding.UTF8, "application/json"), Guid.NewGuid().ToString());
+        Assert.Equal(200, (int)created.StatusCode);
+        Assert.Equal("CrabLot", asset.RelatedEntityType);
+        Assert.True(File.Exists(stored));
+    }
+
+    [Fact]
+    public async Task Create_rejects_expired_and_other_users_temporary_images()
+    {
+        var expired = new MediaAsset { UploadedBy = ManagerA, RelatedEntityType = "CrabLotTemporary",
+            RelatedEntityId = AdminA, CreatedAt = DateTime.UtcNow.AddDays(-8) };
+        var other = new MediaAsset { UploadedBy = ManagerAB, RelatedEntityType = "CrabLotTemporary",
+            RelatedEntityId = AdminA, CreatedAt = DateTime.UtcNow };
+        _temporaryImages.AddRange([expired, other]);
+        foreach (var image in new[] { expired, other })
+        {
+            var payload = JsonSerializer.Serialize(new { name = "Lô kiểm tra", supplierName = "NCC",
+                quantity = 1, totalWeightKg = 0.2m, farmingAreaIds = new[] { AreaA },
+                temporaryAttachmentIds = new[] { image.Id } });
+            using var response = await _api.SendAsync(AppRoles.FarmManager, ManagerA, HttpMethod.Post,
+                "/api/crab-lots", new StringContent(payload, Encoding.UTF8, "application/json"), Guid.NewGuid().ToString());
+            Assert.Equal(409, (int)response.StatusCode);
+        }
+        Assert.DoesNotContain(_lots, x => x.Name == "Lô kiểm tra");
+        Assert.Equal("CrabLotTemporary", expired.RelatedEntityType);
+        Assert.Equal("CrabLotTemporary", other.RelatedEntityType);
+    }
+
+    [Fact]
+    public async Task Create_replays_same_key_and_rejects_changed_payload()
+    {
+        var image = new MediaAsset { UploadedBy = ManagerA, RelatedEntityType = "CrabLotTemporary", RelatedEntityId = AdminA };
+        _temporaryImages.Add(image);
+        var key = Guid.NewGuid().ToString();
+        var payload = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            name = "Lô retry", supplierName = "Nhà cung cấp", quantity = 2, totalWeightKg = 0.4m,
+            farmingAreaIds = new[] { AreaA }, temporaryAttachmentIds = new[] { image.Id }
+        });
+        async Task<HttpResponseMessage> Post(string json, string? requestKey)
+            => await _api.SendAsync(AppRoles.FarmManager, ManagerA, HttpMethod.Post, "/api/crab-lots",
+                new StringContent(json, Encoding.UTF8, "application/json"), requestKey);
+        using var first = await Post(payload, key);
+        Assert.Equal(200, (int)first.StatusCode);
+        var firstBody = await first.Content.ReadAsStringAsync();
+        using var retry = await Post(payload, key);
+        Assert.Equal(200, (int)retry.StatusCode);
+        Assert.Equal(firstBody, await retry.Content.ReadAsStringAsync());
+        var changedPayload = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        changedPayload["name"] = "Lô khác";
+        using var changed = await Post(changedPayload.ToJsonString(), key);
+        Assert.Equal(409, (int)changed.StatusCode);
+        using var missingKey = await Post(payload, null);
+        Assert.Equal(400, (int)missingKey.StatusCode);
+        using var missingImages = await Post("{\"name\":\"Lô thiếu ảnh\",\"supplierName\":\"NCC\",\"quantity\":2,\"totalWeightKg\":0.4,\"farmingAreaId\":\"" + AreaA + "\"}", Guid.NewGuid().ToString());
+        Assert.Equal(400, (int)missingImages.StatusCode);
+        var wrongFarmImage = new MediaAsset { UploadedBy = ManagerA, RelatedEntityType = "CrabLotTemporary", RelatedEntityId = Guid.NewGuid() };
+        _temporaryImages.Add(wrongFarmImage);
+        var wrongFarmPayload = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+        wrongFarmPayload["temporaryAttachmentIds"] = new System.Text.Json.Nodes.JsonArray(wrongFarmImage.Id.ToString());
+        using var wrongFarm = await Post(wrongFarmPayload.ToJsonString(), Guid.NewGuid().ToString());
+        Assert.Equal(409, (int)wrongFarm.StatusCode);
+        Assert.Single(_lots.Where(l => l.Name == "Lô retry"));
+        Assert.Single(_receipts.Where(r => r.RequestKey == key));
+        Assert.Equal("CrabLot", image.RelatedEntityType);
+    }
     [Fact]
     public async Task Farm_manager_creates_and_closes_lot_in_assigned_area_only()
     {
@@ -776,6 +904,10 @@ using (var fsRead = await Send(
     private static Mock<IRepository<T>> Repo<T>(IList<T> items, Func<T, Guid> id) where T : class
     {
         var repo = new Mock<IRepository<T>>();
+        repo.Setup(r => r.Query()).Returns(() => items.AsQueryable());
+        repo.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<T, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<T, bool>> predicate, CancellationToken _) =>
+                items.Where(predicate.Compile()).ToList());
         repo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => items.ToList());
         repo.Setup(r => r.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid key, CancellationToken _) => items.FirstOrDefault(item => id(item) == key));
@@ -794,7 +926,17 @@ using (var fsRead = await Send(
 
     private Task<HttpResponseMessage> Send(string role, Guid userId, HttpMethod method, string path, string json)
     {
+        string? key = null;
+        if (method == HttpMethod.Post && path == "/api/crab-lots")
+        {
+            key = Guid.NewGuid().ToString();
+            var image = new MediaAsset { UploadedBy = userId, RelatedEntityType = "CrabLotTemporary", RelatedEntityId = AdminA };
+            _temporaryImages.Add(image);
+            var node = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+            node["temporaryAttachmentIds"] = new System.Text.Json.Nodes.JsonArray(image.Id.ToString());
+            json = node.ToJsonString();
+        }
         var content = new StringContent(json, Encoding.UTF8, "application/json");
-        return _api.SendAsync(role, userId, method, path, content);
+        return _api.SendAsync(role, userId, method, path, content, key);
     }
 }

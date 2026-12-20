@@ -186,7 +186,7 @@ internal static partial class CrabLotStockingSummaryValidator
 
             IsValidUtcTimestamp(startedAt) &&
 
-            startedAt == stockedAt &&
+            startedAt >= stockedAt &&
 
             assignment.TargetQuantity > 0;
     }
@@ -374,7 +374,7 @@ internal static partial class CrabLotStockingSummaryValidator
         return
             summary.RegisteredCount > 0 &&
 
-            summary.RegisteredCount ==
+            summary.RegisteredCount >=
                 assignment.TargetQuantity &&
 
             summary.BoxCount > 0 &&

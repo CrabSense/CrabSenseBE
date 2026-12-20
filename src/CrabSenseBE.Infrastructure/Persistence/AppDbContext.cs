@@ -318,7 +318,7 @@ public class AppDbContext : DbContext
                 "SmallMinGram" > 0 AND "SmallMinGram" < "SmallMaxGram"
                 AND "SmallMaxGram" < "MediumMaxGram" AND "MediumMaxGram" < "LargeMaxGram"
                 AND "LargeMaxGram" < "ExtraLargeMaxGram"
-                """));
+                """.ReplaceLineEndings("\n")));
             entity.HasIndex(x => new { x.FarmId, x.Version }).IsUnique()
                 .HasDatabaseName("UX_FarmHarvestSizeVersions_Farm_Version");
             entity.HasOne<FarmingArea>().WithMany().HasForeignKey(x => x.FarmId).OnDelete(DeleteBehavior.Restrict);
@@ -871,6 +871,12 @@ public class AppDbContext : DbContext
             .HasIndex(r => r.Code)
             .IsUnique();
 
+        modelBuilder.Entity<Crab>()
+            .HasOne(c => c.InitialStockingAssignment)
+            .WithMany()
+            .HasForeignKey(c => c.InitialStockingAssignmentId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         modelBuilder.Entity<Crab>().Property(c => c.ConcurrencyVersion)
             .HasDefaultValue(0L).ValueGeneratedOnAddOrUpdate().IsConcurrencyToken();
         modelBuilder.Entity<Crab>()
@@ -955,6 +961,8 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<CrabLot>()
             .Property(l => l.Status)
             .HasMaxLength(16);
+        modelBuilder.Entity<CrabLot>().Property(l => l.TransportationMethod).HasMaxLength(32);
+        modelBuilder.Entity<CrabLot>().Property(l => l.OtherTransportationMethod).HasMaxLength(128);
         modelBuilder.Entity<CrabLot>()
             .Property(l => l.TotalWeightKg)
             .HasPrecision(12, 3);
@@ -989,6 +997,14 @@ public class AppDbContext : DbContext
             .Property(l => l.ConcurrencyVersion)
             .IsConcurrencyToken();
 
+        modelBuilder.Entity<CrabLotCreateReceipt>(entity =>
+        {
+            entity.ToTable("CrabLotCreateReceipts");
+            entity.Property(x => x.RequestKey).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.Fingerprint).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => new { x.OwnerId, x.RequestKey }).IsUnique();
+            entity.HasIndex(x => x.CrabLotId);
+        });
         modelBuilder.Entity<CrabLotArea>()
             .HasIndex(link => new { link.CrabLotId, link.FarmingAreaId })
             .IsUnique();
@@ -1038,7 +1054,7 @@ public class AppDbContext : DbContext
                             "InspectionMode" = 'StaffInspection'
                             AND "AssignedByUserId" <> "InspectorUserId"
                         )
-                        """);
+                        """.ReplaceLineEndings("\n"));
 
                     table.HasCheckConstraint(
                         "CK_CrabLotInspectionAssignments_ModeArea",
@@ -1052,14 +1068,14 @@ public class AppDbContext : DbContext
                             "InspectionMode" = 'StaffInspection'
                             AND "FarmingAreaId" IS NOT NULL
                         )
-                        """);
+                        """.ReplaceLineEndings("\n"));
 
                     table.HasCheckConstraint(
                         "CK_CrabLotInspectionAssignments_SelfInspectionStatus",
                         """
                         "InspectionMode" <> 'SelfInspection'
                         OR "Status" = 'Completed'
-                        """);
+                        """.ReplaceLineEndings("\n"));
                 });
 
             // Primary key.
@@ -1193,7 +1209,7 @@ public class AppDbContext : DbContext
                             "DeclaredQuantity" > 0
                             AND "DeclaredDeadOnArrival" >= 0
                             AND "DeclaredDeadOnArrival" <= "DeclaredQuantity"
-                            """);
+                            """.ReplaceLineEndings("\n"));
 
                         table.HasCheckConstraint(
                             "CK_CrabLotInspectionReports_Quantity",
@@ -1201,20 +1217,20 @@ public class AppDbContext : DbContext
                             "ActualQuantity" > 0
                             AND "ActualDeadOnArrival" >= 0
                             AND "ActualDeadOnArrival" <= "ActualQuantity"
-                            """);
+                            """.ReplaceLineEndings("\n"));
 
                         table.HasCheckConstraint(
                             "CK_CrabLotInspectionReports_GoodQuantity",
                             """
                             "Result" <> 'Good'
                             OR "ActualQuantity" > "ActualDeadOnArrival"
-                            """);
+                            """.ReplaceLineEndings("\n"));
 
                         table.HasCheckConstraint(
                             "CK_CrabLotInspectionReports_Result",
                             """
                             "Result" IN ('Good', 'Bad')
-                            """);
+                            """.ReplaceLineEndings("\n"));
 
                         table.HasCheckConstraint(
                             "CK_CrabLotInspectionReports_Status",
@@ -1224,13 +1240,13 @@ public class AppDbContext : DbContext
                                 'Accepted',
                                 'ChangesRequested'
                             )
-                            """);
+                            """.ReplaceLineEndings("\n"));
 
                         table.HasCheckConstraint(
                             "CK_CrabLotInspectionReports_Revision",
                             """
                             "RevisionNumber" >= 1
-                            """);
+                            """.ReplaceLineEndings("\n"));
 
                         table.HasCheckConstraint(
                             "CK_CrabLotInspectionReports_ReviewState",
@@ -1246,7 +1262,7 @@ public class AppDbContext : DbContext
                                 AND "ReviewedByUserId" IS NOT NULL
                                 AND "ReviewedAt" IS NOT NULL
                             )
-                            """);
+                            """.ReplaceLineEndings("\n"));
 
                         // A rejection reason is optional for Bad inspections.
                         // A Good inspection must not contain a rejection reason.
@@ -1255,7 +1271,7 @@ public class AppDbContext : DbContext
                             """
                             "Result" = 'Bad'
                             OR "RejectionReason" IS NULL
-                            """);
+                            """.ReplaceLineEndings("\n"));
                     }
                 );
 
@@ -1428,7 +1444,7 @@ public class AppDbContext : DbContext
                         "CK_CrabLotStockingAssignments_ManagerStaff",
                         """
                         "AssignedByUserId" <> "AssignedStaffUserId"
-                        """);
+                        """.ReplaceLineEndings("\n"));
 
                     // Stocking cannot start before assignment.
                     table.HasCheckConstraint(
@@ -1436,7 +1452,7 @@ public class AppDbContext : DbContext
                         """
                         "StartedAt" IS NULL
                         OR "StartedAt" >= "AssignedAt"
-                        """);
+                        """.ReplaceLineEndings("\n"));
 
                     // Lifecycle state must remain consistent with
                     // the actual stocking start timestamp.
@@ -1456,7 +1472,7 @@ public class AppDbContext : DbContext
                             )
                             AND "StartedAt" IS NOT NULL
                         )
-                        """);
+                        """.ReplaceLineEndings("\n"));
 
                     // Only canonical persisted statuses are allowed.
                     table.HasCheckConstraint(
@@ -1468,7 +1484,7 @@ public class AppDbContext : DbContext
                             'SummarySubmitted',
                             'Completed'
                         )
-                        """);
+                        """.ReplaceLineEndings("\n"));
 
                     // The accepted inspection must establish
                     // a positive registration target.
@@ -1476,7 +1492,7 @@ public class AppDbContext : DbContext
                         "CK_CrabLotStockingAssignments_TargetQuantity",
                         """
                         "TargetQuantity" > 0
-                        """);
+                        """.ReplaceLineEndings("\n"));
                 });
 
             // Primary key.
@@ -1557,12 +1573,10 @@ public class AppDbContext : DbContext
                 .HasColumnType("timestamp with time zone")
                 .IsRequired(false);
 
-            // One canonical stocking assignment per crab lot.
-
-            entity.HasIndex(x => x.CrabLotId)
+            // One canonical stocking assignment per lot and execution area.
+            entity.HasIndex(x => new { x.CrabLotId, x.FarmingAreaId })
                 .IsUnique()
-                .HasDatabaseName(
-                    "UX_CrabLotStockingAssignments_CrabLotId");
+                .HasDatabaseName("UX_CrabLotStockingAssignments_Lot_Area");
 
             // Canonical inspection report lookup.
 
@@ -1667,7 +1681,7 @@ public class AppDbContext : DbContext
                         "RegisteredCount" > 0
                         AND "BoxCount" > 0
                         AND "BoxCount" <= "RegisteredCount"
-                        """);
+                        """.ReplaceLineEndings("\n"));
 
                     table.HasCheckConstraint(
                         "CK_CrabLotStockingSummaries_TotalWeight",
@@ -1693,7 +1707,7 @@ public class AppDbContext : DbContext
                             "SubmittedByUserId" IS NOT NULL
                             AND "SubmittedAt" IS NOT NULL
                         )
-                        """);
+                        """.ReplaceLineEndings("\n"));
 
                     table.HasCheckConstraint(
                         "CK_CrabLotStockingSummaries_DraftMetadata",
@@ -1707,7 +1721,7 @@ public class AppDbContext : DbContext
                             AND "ReviewedAt" IS NULL
                             AND "ReviewNotes" IS NULL
                         )
-                        """);
+                        """.ReplaceLineEndings("\n"));
                 });
 
             entity.HasKey(x => x.Id);

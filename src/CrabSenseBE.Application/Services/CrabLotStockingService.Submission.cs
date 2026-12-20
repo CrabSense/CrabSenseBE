@@ -99,16 +99,19 @@ public sealed partial class CrabLotStockingService
         // pre-transition workflow states.
         try
         {
-            summary.Submit(
-                lot,
-                assignment,
-                staff.Id,
-                now);
+            var lotAssignments = (await _uow.CrabLotStockingAssignments.FindAsync(
+                a => a.CrabLotId == lot.Id, ct)).ToArray();
+            var lotTarget = checked(lotAssignments.Sum(a => a.TargetQuantity));
+            summary.Submit(lot, assignment, staff.Id, now, lotTarget);
 
             assignment.SubmitSummary(
                 lot,
                 staff.Id,
                 now);
+            var otherAssignments = await _uow.CrabLotStockingAssignments.FindAsync(
+                a => a.CrabLotId == lot.Id && a.Id != assignment.Id, ct);
+            foreach (var other in otherAssignments)
+                other.SubmitSummary(lot, other.AssignedStaffUserId, now);
         }
         catch (ArgumentException exception)
         {

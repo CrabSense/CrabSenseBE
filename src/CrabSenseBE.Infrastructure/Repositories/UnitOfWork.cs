@@ -199,6 +199,9 @@ public IRepository<CrabLotStockingSummary>
     private IRepository<WaterBenchEvidence>? _waterBenchEvidence;
     public IRepository<WaterBenchEvidence> WaterBenchEvidence =>
         _waterBenchEvidence ??= new GenericRepository<WaterBenchEvidence>(_context);
+    private IRepository<CrabLotCreateReceipt>? _crabLotCreateReceipts;
+    public IRepository<CrabLotCreateReceipt> CrabLotCreateReceipts =>
+        _crabLotCreateReceipts ??= new GenericRepository<CrabLotCreateReceipt>(_context);
     private IRepository<MediaAsset>? _mediaAssets;
     public IRepository<MediaAsset> MediaAssets =>
         _mediaAssets ??= new GenericRepository<MediaAsset>(_context);

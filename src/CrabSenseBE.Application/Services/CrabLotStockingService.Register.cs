@@ -87,6 +87,7 @@ public sealed partial class CrabLotStockingService
 
             var result = await PersistRegisteredCrabAsync(
                 lot.Id,
+                assignment.Id,
                 staff,
                 items[index],
                 boxes[index],
@@ -248,6 +249,7 @@ public sealed partial class CrabLotStockingService
     private async Task<RegisteredCrabDto>
         PersistRegisteredCrabAsync(
             Guid crabLotId,
+            Guid assignmentId,
             AppUser staff,
             CrabLotRegistrationItem item,
             Box box,
@@ -274,6 +276,7 @@ var initialWeightHistoryId = Guid.NewGuid();
             Id = Guid.NewGuid(),
 
             CrabLotId = crabLotId,
+            InitialStockingAssignmentId = assignmentId,
             BoxId = null,
             PlannedStockingBoxId = box.Id,
 

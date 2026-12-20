@@ -44,7 +44,7 @@ These operations remain outside the STEP 08 boundary.
 A stocking summary may be generated only when:
 
 - The crab lot is in Allocating status.
-- The stocking assignment is InProgress.
+- All required area assignments have reached their canonical registration target.
 - The accepted inspection result is Good.
 - Stocking has actually started.
 - The lot remains open.
@@ -339,3 +339,6 @@ Status: Implemented and locally verified.
 
 Actual GitHub Actions execution and production deployment
 remain independently controlled activities.
+
+### Phase 2D — Tổng kết cấp lô
+MA06, MA07. BR-08-01 đến BR-08-08 áp dụng cho tổng kết chung. CrabLotStockingSummarySourceResolver lấy dữ liệu từng phân công, kiểm tra đầy đủ và tổng hợp một lần. Snapshot giữ thông tin từng khu, phiên bản và lịch sử. Không gửi khi còn khu chưa hoàn thành. Dữ liệu cũ không được tự gán khu khi thiếu căn cứ. Bằng chứng trong phase2d-report.md và test Phase2D_AreasStartIndependently.

@@ -138,24 +138,26 @@ public sealed partial class CrabLotStockingService
 
         // Physical occupancy becomes effective only on approval. Recheck all
         // planned boxes inside the same serializable transaction.
-        await ActivateApprovedStockingBoxesAsync(lot.Id, assignment.FarmingAreaId, context.Manager.Id, now, ct);
+        var areaAssignments = (await _uow.CrabLotStockingAssignments.FindAsync(
+            a => a.CrabLotId == lot.Id, ct)).ToArray();
+        foreach (var areaAssignment in areaAssignments)
+            await ActivateApprovedStockingBoxesAsync(lot.Id, areaAssignment.Id,
+                areaAssignment.FarmingAreaId, context.Manager.Id, now, ct);
 
         // Summary and assignment domain methods both
         // require their original pending-review state.
         // The lot is transitioned only after both succeed.
         try
         {
-            summary.Approve(
-                lot,
-                assignment,
-                context.Manager.Id,
-                now,
-                request.ReviewNotes);
+            summary.Approve(lot, assignment, context.Manager.Id, now, request.ReviewNotes,
+                checked(areaAssignments.Sum(a => a.TargetQuantity)));
 
             assignment.ApproveSummary(
                 lot,
                 context.Manager.Id,
                 now);
+            foreach (var other in areaAssignments.Where(a => a.Id != assignment.Id))
+                other.ApproveSummary(lot, context.Manager.Id, now);
         }
         catch (ArgumentException exception)
         {
@@ -175,11 +177,12 @@ public sealed partial class CrabLotStockingService
             ct);
     }
 
-    private async Task ActivateApprovedStockingBoxesAsync(Guid lotId, Guid areaId,
+    private async Task ActivateApprovedStockingBoxesAsync(Guid lotId, Guid assignmentId, Guid areaId,
         Guid managerId, DateTime now, CancellationToken ct)
     {
         var pending = (await _uow.Crabs.FindAsync(c => c.CrabLotId == lotId &&
-            c.InitialRegistrationDataVersion == 2 && c.BoxId == null, ct)).ToArray();
+            c.InitialRegistrationDataVersion == 2 && c.BoxId == null &&
+            (c.InitialStockingAssignmentId == assignmentId || c.InitialStockingAssignmentId == null), ct)).ToArray();
         if (pending.Length == 0) return; // Historical registrations were already placed.
         var available = (await _capacityGuard.GetAvailableBoxesAsync(areaId, null, ct, includePlanned: true))
             .ToDictionary(box => box.Id);
@@ -276,6 +279,10 @@ public sealed partial class CrabLotStockingService
                 lot,
                 context.Manager.Id,
                 now);
+            var others = await _uow.CrabLotStockingAssignments.FindAsync(
+                a => a.CrabLotId == lot.Id && a.Id != assignment.Id, ct);
+            foreach (var other in others)
+                other.RejectSummary(lot, context.Manager.Id, now);
         }
         catch (ArgumentException exception)
         {

@@ -30,16 +30,52 @@ public class CrabLotsController : ControllerBase
     public async Task<IActionResult> NextCode([FromQuery] DateTime? importDate, CancellationToken ct)
         => Ok(await _service.GetNextLotCodeAsync(importDate, ct));
 
+    [HttpGet("import-capacity")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> ImportCapacity([FromQuery] Guid[] areaIds, [FromQuery] Guid? lotId, CancellationToken ct)
+        => Ok(await _service.GetImportCapacityAsync(areaIds, lotId, ct));
+
+    [HttpGet("{id:guid}/stocking/capacity")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> StockingCapacity(Guid id, [FromQuery] Guid areaId, CancellationToken ct)
+        => Ok(await _service.GetStockingCapacityAsync(id, areaId, ct));
+
+    [HttpPut("{id:guid}/area-plan")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> AdjustAreaPlan(Guid id, [FromBody] AdjustCrabLotAreaPlanRequest req, CancellationToken ct)
+        => Ok(await _service.AdjustAreaPlanAsync(id, req, ct));
+
     /// <summary>[READ] Get crab lot by id</summary>
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
         => Ok(await _service.GetLotByIdAsync(id, ct));
 
+    [HttpPost("temporary-images")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    [RequestSizeLimit(11 * 1024 * 1024)]
+    public async Task<IActionResult> UploadTemporaryImage([FromForm] IFormFile file, CancellationToken ct)
+    {
+        if (file is null || file.Length is <= 0 or > 10485760)
+            throw AppException.BadRequest("Ảnh phải có dung lượng từ 1 byte đến 10 MiB.");
+        await using var stream = file.OpenReadStream();
+        return Ok(await _service.UploadTemporaryImageAsync(
+            new CrabSenseBE.Application.Interfaces.CrabImageFile(stream, file.FileName, file.ContentType), ct));
+    }
+
+    [HttpDelete("temporary-images/{id:guid}")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> RemoveTemporaryImage(Guid id, CancellationToken ct)
+        => Ok(await _service.RemoveTemporaryImageAsync(id, ct));
     /// <summary>[CREATE] Tạo lô cua — Farm Manager, trong khu được phân công.</summary>
     [HttpPost]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Create([FromBody] CreateCrabLotRequest req, CancellationToken ct)
-        => Ok(await _service.CreateLotAsync(req, ct));
+    {
+        var key = Request.Headers["Idempotency-Key"].ToString();
+        if (string.IsNullOrWhiteSpace(key))
+            throw AppException.BadRequest("Thiếu Idempotency-Key.");
+        return Ok(await _service.CreateLotIdempotentAsync(req, key, ct));
+    }
 
 
     /// <summary>
@@ -955,14 +991,15 @@ public async Task<IActionResult> RegisterStockingCrabs(
         StatusCodes.Status409Conflict)]
     public async Task<IActionResult> GetStockingDetails(
         [FromRoute] Guid id,
+        [FromQuery] Guid? areaId,
         [FromServices]
         ICrabLotStockingService stockingService,
         CancellationToken ct)
     {
         var response =
-            await stockingService.GetStockingDetailsAsync(
-                id,
-                ct);
+            areaId.HasValue
+                ? await stockingService.GetStockingDetailsAsync(id, areaId.Value, ct)
+                : await stockingService.GetStockingDetailsAsync(id, ct);
 
         return Ok(response);
     }

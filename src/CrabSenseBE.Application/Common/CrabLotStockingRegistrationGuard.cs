@@ -146,7 +146,9 @@ internal sealed class CrabLotStockingRegistrationGuard
         // or only currently living crabs.
         var registeredQuantity =
             await _uow.Crabs.CountAsync(
-                crab => crab.CrabLotId == lot.Id,
+                crab => crab.CrabLotId == lot.Id &&
+                    (crab.InitialStockingAssignmentId == assignment.Id ||
+                     crab.InitialStockingAssignmentId == null && stocking.Eligibility.AreaTargets == null),
                 ct);
 
         if (registeredQuantity < 0 ||

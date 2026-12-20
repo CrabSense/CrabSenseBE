@@ -49,15 +49,30 @@ public class LocalMediaStorageService : IInboundMediaStorage, IMediaStorageInven
         var full = ResolveInsideRoot(relative);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
 
-        await using var fs = new FileStream(
-            full,
-            FileMode.CreateNew,
-            FileAccess.Write,
-            FileShare.None,
-            81920,
-            FileOptions.Asynchronous);
-        await data.CopyToAsync(fs, ct);
-        var size = fs.Length;
+        long size;
+        var created = false;
+        try
+        {
+            await using var fs = new FileStream(
+                full, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                81920, FileOptions.Asynchronous);
+            created = true;
+            await data.CopyToAsync(fs, ct);
+            size = fs.Length;
+        }
+        catch
+        {
+            // A cancelled or failed copy must not leave a partial private object.
+            if (created)
+            {
+                try { System.IO.File.Delete(full); }
+                catch (Exception cleanupError)
+                {
+                    _logger.LogWarning(cleanupError, "Could not remove incomplete local media {Key}", relative);
+                }
+            }
+            throw;
+        }
 
         var key = relative.Replace('\\', '/');
         var link = publicRead ? $"file:///{full.Replace('\\', '/')}" : null;
