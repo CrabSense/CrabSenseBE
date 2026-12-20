@@ -33,7 +33,7 @@ public sealed class CrabLotTemporaryImageCleanupWorker(
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
         {
             var expired = await db.MediaAssets.Where(x => x.RelatedEntityType == "CrabLotTemporary"
-                && x.CreatedAt <= cutoff).Take(100).ToListAsync(ct);
+                && x.CreatedAt <= cutoff).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Take(100).ToListAsync(ct);
             foreach (var asset in expired)
             {
                 asset.RelatedEntityType = "CrabLotTemporaryDeleted";
@@ -44,7 +44,7 @@ public sealed class CrabLotTemporaryImageCleanupWorker(
         }
 
         var deleted = await db.MediaAssets.Where(x => x.RelatedEntityType == "CrabLotTemporaryDeleted"
-            && x.RelatedEntityId == null && x.Provider == storage.ProviderName).Take(100).ToListAsync(ct);
+            && x.RelatedEntityId == null && x.Provider == storage.ProviderName).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Take(100).ToListAsync(ct);
         foreach (var asset in deleted)
         {
             try
