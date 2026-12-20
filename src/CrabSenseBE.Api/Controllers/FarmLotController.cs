@@ -1091,7 +1091,13 @@ public async Task<IActionResult> RegisterStockingCrabs(
     public async Task<IActionResult> Close(Guid id, [FromBody] CloseCrabLotRequest? req, CancellationToken ct)
         => Ok(await _service.CloseLotAsync(id, req ?? new CloseCrabLotRequest(), ct));
 
-    /// <summary>[DELETE] Xóa hoặc hủy lô theo quy định — Farm Manager.</summary>
+    public sealed record SoftDeleteLotRequest(string Reason);
+
+    [HttpPost("{id:guid}/soft-delete")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> SoftDelete(Guid id, [FromBody] SoftDeleteLotRequest request, CancellationToken ct)
+        => Ok(await _service.SoftDeleteLotAsync(id, request.Reason, ct));
+
     [HttpDelete("{id:guid}")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken ct)

@@ -49,6 +49,16 @@ public FarmLotServiceTests()
 
 
     [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task SoftDeleteLot_RequiresReason(string? reason)
+    {
+        var action = () => Create().SoftDeleteLotAsync(Guid.NewGuid(), reason!);
+        (await action.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
+        _uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
     [InlineData(-1, 400)]
     [InlineData(999999999999, 400)]
     public async Task UpdateRejectsNegativeCostOrCalculatedOverflow(long cost, int expected)

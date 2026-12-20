@@ -768,85 +768,55 @@ return ApiResponse<CrabLotDto>.Ok(response);
     }
 
 
-public async Task<ApiResponse> DeleteLotAsync(
-    Guid id,
-    CancellationToken ct = default)
+public async Task<ApiResponse> SoftDeleteLotAsync(Guid id, string reason, CancellationToken ct = default)
 {
+    reason = reason?.Trim() ?? string.Empty;
+    if (reason.Length is < 1 or > 1000 || reason.Any(c => char.IsControl(c) && c != '\r' && c != '\n'))
+        throw AppException.BadRequest("Vui lòng nhập lý do xóa từ 1 đến 1000 ký tự.");
+
     try
     {
-        return await _uow.ExecuteSerializableAsync(
-            transactionCt => DeleteLotCoreAsync(
-                id,
-                transactionCt),
-            ct);
+        return await _uow.ExecuteSerializableAsync(async token =>
+        {
+            var lot = await _uow.CrabLots.GetByIdAsync(id, token)
+                ?? throw AppException.NotFound("CrabLot");
+            var actor = await _areas.CurrentUserAsync(token) ?? throw AppException.Unauthorized();
+            if (actor.Role != UserRole.FarmManager)
+                throw AppException.Forbidden("Chỉ quản lý được xóa mềm lô.");
+            await EnsureLotManageAsync(await LoadLinksAsync(token), id, token);
+            if (lot.Status != CrabLotStatuses.Pending || lot.ClosedAt.HasValue || lot.StockedAt.HasValue ||
+                await HasInspectionAssignmentAsync(id, token) ||
+                await _uow.Crabs.AnyAsync(c => c.CrabLotId == id, token))
+                throw AppException.Conflict("Chỉ xóa mềm lô đang chờ, chưa phân công kiểm tra và chưa thả cua.");
+
+            // Preserve the lot, area links, media and audit history.
+            lot.Status = CrabLotStatuses.Cancelled;
+            lot.UpdatedAt = DateTime.UtcNow;
+            lot.ConcurrencyVersion = checked(lot.ConcurrencyVersion + 1);
+            _uow.CrabLots.Update(lot);
+            await ConfigAudit.WriteAsync(_uow, actor.Id, "SoftDeleteCrabLot", "CrabLot", id,
+                $"LotCode={lot.LotCode}; Reason={reason}", token);
+            await _uow.SaveChangesAsync(token);
+            return ApiResponse.Ok("Đã xóa mềm lô cua.");
+        }, ct);
     }
     catch (DbUpdateConcurrencyException)
     {
-        throw AppException.Conflict(
-            "The crab lot was concurrently modified. " +
-            "Reload the current crab lot state before deleting it.");
+        throw AppException.Conflict("Lô đã thay đổi. Vui lòng tải lại.");
     }
 }
 
-    private async Task<ApiResponse> DeleteLotCoreAsync(
-        Guid id,
-        CancellationToken ct)
-    {
-        var lot = await _uow.CrabLots.GetByIdAsync(
-            id,
-            ct)
-            ?? throw AppException.NotFound("CrabLot");
-
-        await EnsureLotManageAsync(
-            await LoadLinksAsync(ct),
-            lot.Id,
-            ct);
-
-        if (lot.ClosedAt is not null)
-        {
-            throw AppException.Conflict(
-                "A closed crab lot must be preserved " +
-                "to protect its lifecycle history and reporting snapshot.");
-        }
-
-        if (lot.Status != CrabLotStatuses.Pending || lot.StockedAt.HasValue)
-            throw AppException.Conflict("Chỉ xóa lô đang chờ, chưa thả cua.");
-
-        if (await HasInspectionAssignmentAsync(lot.Id, ct))
-        {
-            throw AppException.Conflict(
-                "A crab lot with an inspection assignment " +
-                "cannot be deleted.");
-        }
-
-        var inUse = await _uow.Crabs.AnyAsync(
-            crab => crab.CrabLotId == id,
-            ct);
-
-        if (inUse)
-        {
-            throw AppException.Conflict(
-                $"Cannot delete crab lot '{lot.LotCode}' " +
-                "because crabs still reference it.");
-        }
-
-        _uow.CrabLots.Remove(lot);
-
-        await ConfigAudit.WriteAsync(
-            _uow,
-            (await _areas.CurrentUserAsync(ct))?.Id,
-            "DeleteCrabLot",
-            "CrabLot",
-            lot.Id,
-            lot.LotCode,
-            ct);
-
-        await _uow.SaveChangesAsync(ct);
-
-        return ApiResponse.Ok(
-            $"Crab lot '{lot.LotCode}' deleted.");
-    }
-
+// Legacy hard deletion is disabled. Call SoftDeleteLotAsync with a reason.
+public async Task<ApiResponse> DeleteLotAsync(Guid id, CancellationToken ct = default)
+{
+    var lot = await _uow.CrabLots.GetByIdAsync(id, ct)
+        ?? throw AppException.NotFound("CrabLot");
+    await EnsureLotManageAsync(await LoadLinksAsync(ct), id, ct);
+    if (lot.Status != CrabLotStatuses.Pending || lot.ClosedAt.HasValue || lot.StockedAt.HasValue ||
+        await HasInspectionAssignmentAsync(id, ct))
+        throw AppException.Conflict("Lô không còn đủ điều kiện xóa mềm.");
+    throw AppException.BadRequest("Vui lòng sử dụng xóa mềm và cung cấp lý do.");
+}
 
     public async Task<ApiResponse<CrabLotDto>> CloseLotAsync(
         Guid id, CloseCrabLotRequest req, CancellationToken ct = default)
