@@ -16,7 +16,8 @@ namespace CrabSenseBE.Application.Common;
 /// </summary>
 internal sealed record EligibleCrabLotStockingContext(
     CrabLot Lot,
-    AcceptedCrabLotInspectionContext AcceptedInspection)
+    AcceptedCrabLotInspectionContext AcceptedInspection,
+    IReadOnlyDictionary<Guid, int>? AreaTargets = null)
 {
     public Guid CrabLotId =>
         Lot.Id;
@@ -29,6 +30,11 @@ internal sealed record EligibleCrabLotStockingContext(
 
     public int TargetQuantity =>
         AcceptedInspection.TargetQuantity;
+
+    public int TargetForArea(Guid areaId) =>
+        AreaTargets is null ? TargetQuantity :
+        AreaTargets.TryGetValue(areaId, out var quantity) ? quantity :
+        throw AppException.Conflict("Khu chưa có số lượng phân bổ hợp lệ.");
 }
 
 /// <summary>
@@ -74,15 +80,11 @@ internal sealed class CrabLotStockingEligibilityGuard
 
         ct.ThrowIfCancellationRequested();
 
-        EnsurePreStartLotState(lot);
+        // Resolve the persisted plan before allowing another area to start.
 
         // Version advancement is validated by the mutation service.
         // An identical reassignment may complete without changing
         // the persisted lot concurrency version.
-
-        await EnsureNoExistingCrabsAsync(
-            lot.Id,
-            ct);
 
         var acceptedInspection =
             await _inspectionResolver.ResolveAsync(
@@ -104,9 +106,27 @@ internal sealed class CrabLotStockingEligibilityGuard
 
         ct.ThrowIfCancellationRequested();
 
-        return new EligibleCrabLotStockingContext(
-            lot,
-            acceptedInspection);
+        var targets = await ResolveAreaTargetsAsync(lot.Id, acceptedInspection.TargetQuantity, ct);
+        if (targets is not null && lot.StockedAt.HasValue)
+        {
+            if (lot.Id == Guid.Empty || lot.ClosedAt.HasValue ||
+                lot.Status != CrabLotStatuses.Allocating ||
+                lot.StockedAt.Value == default || lot.StockedAt.Value.Kind != DateTimeKind.Utc ||
+                lot.StockedAt.Value < acceptedInspection.Report.ReviewedAt)
+                throw AppException.Conflict("Lô không đủ điều kiện thực hiện khu tiếp theo.");
+            var assignments = (await _uow.CrabLotStockingAssignments.FindAsync(
+                a => a.CrabLotId == lot.Id, ct)).Select(a => a.Id).ToArray();
+            if (await _uow.Crabs.AnyAsync(c => c.CrabLotId == lot.Id &&
+                (!c.InitialStockingAssignmentId.HasValue ||
+                 !assignments.Contains(c.InitialStockingAssignmentId.Value)), ct))
+                throw AppException.Conflict("Cần đối chiếu cua cũ chưa xác định nhiệm vụ.");
+        }
+        else
+        {
+            EnsurePreStartLotState(lot);
+            await EnsureNoExistingCrabsAsync(lot.Id, ct);
+        }
+        return new EligibleCrabLotStockingContext(lot, acceptedInspection, targets);
     }
 
     /// <summary>
@@ -201,10 +221,23 @@ public async Task<EligibleCrabLotStockingContext>
     ct.ThrowIfCancellationRequested();
 
     return new EligibleCrabLotStockingContext(
-        lot,
-        acceptedInspection);
+        lot, acceptedInspection,
+        await ResolveAreaTargetsAsync(lot.Id, acceptedInspection.TargetQuantity, ct));
 }
 
+
+    internal async Task<IReadOnlyDictionary<Guid, int>?> ResolveAreaTargetsAsync(
+        Guid lotId, int acceptedQuantity, CancellationToken ct)
+    {
+        var links = (await _uow.CrabLotAreas.FindAsync(a => a.CrabLotId == lotId, ct)).ToList();
+        var planned = links.Where(a => a.PlannedQuantity is > 0).ToList();
+        // Historical and single-area lots retain the accepted inspection target.
+        if (planned.Count <= 1) return null;
+        if (planned.Select(a => a.FarmingAreaId).Distinct().Count() != planned.Count ||
+            planned.Sum(a => (long)a.PlannedQuantity!.Value) != acceptedQuantity)
+            throw AppException.Conflict("Số cua sau kiểm tra khác kế hoạch nhiều khu. Cần đối chiếu phân bổ trước khi giao nhiệm vụ.");
+        return planned.ToDictionary(a => a.FarmingAreaId, a => a.PlannedQuantity!.Value);
+    }
 
     /// <summary>
     /// Validates common pre-start lot lifecycle conditions.

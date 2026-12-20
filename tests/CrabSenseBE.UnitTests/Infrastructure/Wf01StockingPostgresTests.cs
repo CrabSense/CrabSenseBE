@@ -1,3 +1,7 @@
+using System.Net.Http.Json;
+using CrabSenseBE.UnitTests.Api;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Configuration;
 
 using System.Text.Json;
 using CrabSenseBE.Application.Common;
@@ -133,6 +137,695 @@ private const string LocalClusterDirectory =
 /// timestamp integrity and closure protection.
 /// </summary>
 [Wf06PostgresFact]
+    public async Task Phase2D_CreateMultiArea_PersistsOneLotAndReservations()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        await using (var db = CreateContext())
+        {
+            var old = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+            old.Status = CrabLotStatuses.Cancelled;
+            await db.SaveChangesAsync(ct);
+        }
+        await using var context = CreateContext();
+        var service = new FarmLotService(new UnitOfWork(context),
+            Mock.Of<IPublicImageStorage>(), CreateCurrentUser(scenario.ManagerId).Object);
+        var response = await service.CreateLotAsync(
+            new CreateCrabLotRequest(Name: "Phase 2D", Quantity: 14,
+                SupplierName: "Test supplier", TotalWeightKg: 2.813m,
+                WeightMinGram: 150.25m, WeightMaxGram: 250.75m,
+                FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId]), ct);
+        Assert.True(response.Success);
+        var id = Assert.IsType<CrabLotDto>(response.Data).Id;
+        var persisted = await context.Set<CrabLot>().AsNoTracking().SingleAsync(l => l.Id == id, ct);
+        Assert.Equal(2.813m, persisted.TotalWeightKg);
+        Assert.Equal(150.25m, persisted.WeightMinGram);
+        Assert.Equal(250.75m, persisted.WeightMaxGram);
+        var links = await context.Set<CrabLotArea>().AsNoTracking()
+            .Where(a => a.CrabLotId == id).ToListAsync(ct);
+        Assert.Equal(2, links.Count);
+        Assert.Equal(6, links.Single(a => a.FarmingAreaId == scenario.AreaAId).PlannedQuantity);
+        Assert.Equal(8, links.Single(a => a.FarmingAreaId == scenario.AreaBId).PlannedQuantity);
+        Assert.False(await context.Set<Crab>().AnyAsync(c => c.CrabLotId == id, ct));
+        Assert.False(await context.Set<CrabLotStockingAssignment>().AnyAsync(a => a.CrabLotId == id, ct));
+        Assert.False(await context.Set<Box>().AnyAsync(b =>
+            (scenario.AreaABoxIds.Contains(b.Id) || scenario.AreaBBoxIds.Contains(b.Id)) && b.IsOccupied, ct));
+        var capacity = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(context),
+            [scenario.AreaAId, scenario.AreaBId], null, ct);
+        Assert.All(capacity, c => Assert.Equal(0, c.AvailableQuantity));
+    }
+
+    [Wf06PostgresFact]
+    public async Task Phase2D_AdjustMultiArea_AtomicAndRejectsStaleVersion()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        await using (var db = CreateContext())
+        {
+            var old = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+            old.Status = CrabLotStatuses.Cancelled;
+            await db.SaveChangesAsync(ct);
+        }
+        await using var context = CreateContext();
+        var service = new FarmLotService(new UnitOfWork(context),
+            Mock.Of<IPublicImageStorage>(), CreateCurrentUser(scenario.ManagerId).Object);
+        var created = (await service.CreateLotAsync(
+            new CreateCrabLotRequest(Name: "Phase 2D adjustment", Quantity: 12,
+                SupplierName: "Test supplier", TotalWeightKg: 2.4m,
+                FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId]), ct)).Data!;
+        var request = new AdjustCrabLotAreaPlanRequest(created.ConcurrencyVersion,
+            [new(scenario.AreaAId, 4), new(scenario.AreaBId, 8)]);
+        var adjusted = await service.AdjustAreaPlanAsync(created.Id, request, ct);
+        Assert.True(adjusted.Success);
+        await Assert.ThrowsAsync<AppException>(() => service.AdjustAreaPlanAsync(created.Id, request, ct));
+        async Task<bool> ConcurrentAdjust(int a, int b)
+        {
+            await using var db = CreateContext();
+            var scoped = new FarmLotService(new UnitOfWork(db), Mock.Of<IPublicImageStorage>(),
+                CreateCurrentUser(scenario.ManagerId).Object);
+            try
+            {
+                return (await scoped.AdjustAreaPlanAsync(created.Id, new AdjustCrabLotAreaPlanRequest(
+                    adjusted.Data!.ConcurrencyVersion, [new(scenario.AreaAId, a), new(scenario.AreaBId, b)]), ct)).Success;
+            }
+            catch (AppException ex) when (ex.StatusCode == 409) { return false; }
+            catch (DbUpdateConcurrencyException) { return false; }
+        }
+        var outcomes = await Task.WhenAll(ConcurrentAdjust(5, 7), ConcurrentAdjust(6, 6));
+        Assert.Single(outcomes.Where(x => x));
+        await using var verify = CreateContext();
+        var links = await verify.Set<CrabLotArea>().AsNoTracking()
+            .Where(a => a.CrabLotId == created.Id).ToListAsync(ct);
+        var a = links.Single(x => x.FarmingAreaId == scenario.AreaAId).PlannedQuantity;
+        var b = links.Single(x => x.FarmingAreaId == scenario.AreaBId).PlannedQuantity;
+        Assert.Equal(12, a + b);
+        Assert.True((a == 5 && b == 7) || (a == 6 && b == 6));
+    }
+
+    [Wf06PostgresFact]
+    public async Task Phase2D_CreateFault_RollsBackLotReservationAndImage()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        var imageId = Guid.NewGuid();
+        await using var setup = CreateContext();
+        var old = await setup.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+        old.Status = CrabLotStatuses.Cancelled;
+        var manager = await setup.AppUsers.SingleAsync(u => u.Id == scenario.ManagerId, ct);
+        setup.Set<MediaAsset>().Add(new MediaAsset {
+            Id = imageId, Category = "image", UploadedBy = manager.Id,
+            RelatedEntityId = manager.OwningFarmAdministratorId ?? manager.Id,
+            RelatedEntityType = "CrabLotTemporary", CreatedAt = DateTime.UtcNow
+        });
+        await setup.SaveChangesAsync(ct);
+        var lotCount = await setup.Set<CrabLot>().CountAsync(ct);
+        await setup.Database.ExecuteSqlRawAsync("""
+            CREATE FUNCTION be.phase2d_fail_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'phase2d injected receipt failure'; END $$;
+            CREATE TRIGGER phase2d_fail_receipt BEFORE INSERT ON be."CrabLotCreateReceipts"
+            FOR EACH ROW EXECUTE FUNCTION be.phase2d_fail_receipt();
+            """, ct);
+        try
+        {
+            await using var db = CreateContext();
+            var service = new FarmLotService(new UnitOfWork(db), Mock.Of<IPublicImageStorage>(),
+                CreateCurrentUser(scenario.ManagerId).Object);
+            var request = new CreateCrabLotRequest(Name: "Phase 2D fault", Quantity: 10,
+                SupplierName: "Test supplier", TotalWeightKg: 2m,
+                FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId], TemporaryAttachmentIds: [imageId]);
+            await Assert.ThrowsAnyAsync<DbUpdateException>(() =>
+                service.CreateLotIdempotentAsync(request, Guid.NewGuid().ToString("D"), ct));
+            await using var verify = CreateContext();
+            Assert.Equal(lotCount, await verify.Set<CrabLot>().CountAsync(ct));
+            var image = await verify.Set<MediaAsset>().AsNoTracking().SingleAsync(x => x.Id == imageId, ct);
+            Assert.Equal("CrabLotTemporary", image.RelatedEntityType);
+            var capacity = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(verify),
+                [scenario.AreaAId, scenario.AreaBId], null, ct);
+            Assert.Equal(14, capacity.Sum(c => c.AvailableQuantity));
+        }
+        finally
+        {
+            await setup.Database.ExecuteSqlRawAsync("""
+                DROP TRIGGER IF EXISTS phase2d_fail_receipt ON be."CrabLotCreateReceipts";
+                DROP FUNCTION IF EXISTS be.phase2d_fail_receipt();
+                """, ct);
+        }
+    }
+
+    [Wf06PostgresFact]
+    public async Task Phase2D_IdempotentCreate_ConcurrentReplayConsumesImageOnce()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        var imageId = Guid.NewGuid();
+        await using (var db = CreateContext())
+        {
+            var old = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+            old.Status = CrabLotStatuses.Cancelled;
+            var manager = await db.AppUsers.SingleAsync(u => u.Id == scenario.ManagerId, ct);
+            db.Set<MediaAsset>().Add(new MediaAsset {
+                Id = imageId, Category = "image", UploadedBy = manager.Id,
+                RelatedEntityId = manager.OwningFarmAdministratorId ?? manager.Id,
+                RelatedEntityType = "CrabLotTemporary", CreatedAt = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync(ct);
+        }
+        var request = new CreateCrabLotRequest(Name: "Phase 2D replay", Quantity: 10,
+            SupplierName: "Test supplier", TotalWeightKg: 2m,
+            FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId],
+            TemporaryAttachmentIds: [imageId],
+            AreaPlan: [new(scenario.AreaAId, 4), new(scenario.AreaBId, 6)]);
+        var key = Guid.NewGuid().ToString("D");
+        async Task<Guid> Create(CreateCrabLotRequest payload)
+        {
+            await using var db = CreateContext();
+            var service = new FarmLotService(new UnitOfWork(db), Mock.Of<IPublicImageStorage>(),
+                CreateCurrentUser(scenario.ManagerId).Object);
+            return (await service.CreateLotIdempotentAsync(payload, key, ct)).Data!.Id;
+        }
+        async Task<Guid?> Concurrent()
+        {
+            try { return await Create(request); }
+            catch (DbUpdateConcurrencyException) { return null; }
+            catch (AppException ex) when (ex.StatusCode == 409) { return null; }
+        }
+        var results = await Task.WhenAll(Concurrent(), Concurrent());
+        var id = Assert.Single(results.Where(x => x.HasValue).Select(x => x!.Value).Distinct());
+        // The first response may be lost after commit. Replaying from a new
+        // context must return the same lot without consuming the image again.
+        Assert.Equal(id, await Create(request));
+        await Assert.ThrowsAsync<AppException>(() => Create(request with {
+            AreaPlan = [new(scenario.AreaAId, 5), new(scenario.AreaBId, 5)]
+        }));
+        await using var verify = CreateContext();
+        Assert.Equal(1, await verify.Set<CrabLotCreateReceipt>().CountAsync(r => r.OwnerId == scenario.ManagerId && r.RequestKey == key, ct));
+        var image = await verify.Set<MediaAsset>().AsNoTracking().SingleAsync(x => x.Id == imageId, ct);
+        Assert.Equal(id, image.RelatedEntityId);
+        Assert.Equal("CrabLot", image.RelatedEntityType);
+        var capacity = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(verify),
+            [scenario.AreaAId, scenario.AreaBId], null, ct);
+        Assert.Equal(4, capacity.Sum(c => c.AvailableQuantity));
+    }
+
+    [Wf06PostgresFact]
+    public async Task Phase2D_CreateFortyThirtyFiveTwentyFive_ReservesExactlyOneHundred()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        Guid areaCId;
+        await using (var db = CreateContext())
+        {
+            var old = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+            old.Status = CrabLotStatuses.Cancelled;
+            var manager = await db.AppUsers.SingleAsync(u => u.Id == scenario.ManagerId, ct);
+            var admin = await db.AppUsers.SingleAsync(u => u.Id == manager.OwningFarmAdministratorId, ct);
+            var rowA = await db.Set<FarmingRow>().SingleAsync(r => r.Id == scenario.RowAId, ct);
+            var rowB = await db.Set<FarmingRow>().SingleAsync(r => r.Id == scenario.RowBId, ct);
+            var areaC = CreateArea(admin);
+            areaCId = areaC.Id;
+            var rowC = CreateRow(areaC, 25);
+            rowA.Capacity = 40;
+            rowB.Capacity = 35;
+            db.FarmingAreas.Add(areaC);
+            db.Set<FarmingRow>().Add(rowC);
+            db.Set<Box>().AddRange(CreateBoxes(rowA, 34));
+            db.Set<Box>().AddRange(CreateBoxes(rowB, 27));
+            db.Set<Box>().AddRange(CreateBoxes(rowC, 25));
+            db.Set<FarmManagerAssignment>().Add(CreateManagerMembership(manager, areaC, admin));
+            await db.SaveChangesAsync(ct);
+        }
+        await using var context = CreateContext();
+        var service = new FarmLotService(new UnitOfWork(context), Mock.Of<IPublicImageStorage>(),
+            CreateCurrentUser(scenario.ManagerId).Object);
+        var created = (await service.CreateLotAsync(new CreateCrabLotRequest(Name: "Phase 2D 100",
+            Quantity: 100, SupplierName: "Test supplier", TotalWeightKg: 20m,
+            FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId, areaCId]), ct)).Data!;
+        var links = await context.Set<CrabLotArea>().AsNoTracking()
+            .Where(a => a.CrabLotId == created.Id).ToListAsync(ct);
+        Assert.Equal(40, links.Single(a => a.FarmingAreaId == scenario.AreaAId).PlannedQuantity);
+        Assert.Equal(35, links.Single(a => a.FarmingAreaId == scenario.AreaBId).PlannedQuantity);
+        Assert.Equal(25, links.Single(a => a.FarmingAreaId == areaCId).PlannedQuantity);
+        Assert.False(await context.Set<Crab>().AnyAsync(c => c.CrabLotId == created.Id, ct));
+        Assert.False(await context.Set<CrabLotStockingAssignment>().AnyAsync(a => a.CrabLotId == created.Id, ct));
+        var capacity = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(context),
+            [scenario.AreaAId, scenario.AreaBId, areaCId], null, ct);
+        Assert.All(capacity, c => Assert.Equal(0, c.AvailableQuantity));
+    }
+
+    [Wf06PostgresFact]
+    public async Task Phase2E_ThreeAreas_InspectionStockingApprovalAndClosure()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        Guid areaC, staffC;
+        Guid[] boxesA, boxesB, boxesC;
+        await using (var db = CreateContext())
+        {
+            var old = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+            old.Status = CrabLotStatuses.Cancelled;
+            var manager = await db.AppUsers.SingleAsync(u => u.Id == scenario.ManagerId, ct);
+            var admin = await db.AppUsers.SingleAsync(u => u.Id == scenario.AdministratorId, ct);
+            var area = CreateArea(admin);
+            areaC = area.Id;
+            var row = CreateRow(area, 25);
+            var rowA = await db.Set<FarmingRow>().SingleAsync(r => r.Id == scenario.RowAId, ct);
+            var rowB = await db.Set<FarmingRow>().SingleAsync(r => r.Id == scenario.RowBId, ct);
+            rowA.Capacity = 40;
+            rowB.Capacity = 35;
+            var a = CreateBoxes(rowA, 34);
+            var b = CreateBoxes(rowB, 27);
+            var c = CreateBoxes(row, 25);
+            // Include the original boxes as well as the newly created boxes.
+            boxesA = scenario.AreaABoxIds.Concat(a.Select(x => x.Id)).ToArray();
+            boxesB = scenario.AreaBBoxIds.Concat(b.Select(x => x.Id)).ToArray();
+            boxesC = c.Select(x => x.Id).ToArray();
+            var staff = CreateUser(UserRole.FarmStaff, admin.Id);
+            staffC = staff.Id;
+            db.FarmingAreas.Add(area);
+            db.Set<FarmingRow>().Add(row);
+            db.Set<Box>().AddRange(a.Concat(b).Concat(c));
+            db.AppUsers.Add(staff);
+            db.Set<FarmManagerAssignment>().Add(CreateManagerMembership(manager, area, admin));
+            db.Set<FarmStaffAssignment>().Add(CreateStaffMembership(staff, manager, area, admin));
+            await db.SaveChangesAsync(ct);
+        }
+        var root = Path.Combine(Path.GetTempPath(), "crabsense-e2e-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["MediaStorage:LocalRoot"] = root }).Build();
+            var storage = new CrabSenseBE.Infrastructure.Services.LocalMediaStorageService(config,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<CrabSenseBE.Infrastructure.Services.LocalMediaStorageService>.Instance);
+            await using var api = PermissionApiFactory.Create(services =>
+            {
+                services.AddDbContext<AppDbContext>(options => options.UseNpgsql(GetConnectionString(), pg =>
+                {
+                    pg.MigrationsAssembly(typeof(AppDbContext).Assembly.FullName);
+                    pg.MigrationsHistoryTable("__EFMigrationsHistory", "be");
+                }));
+                services.AddScoped<IUnitOfWork, UnitOfWork>();
+                services.AddSingleton(Mock.Of<IPublicImageStorage>());
+                services.AddSingleton<IInboundMediaStorage>(storage);
+                services.AddScoped<IFarmLotService, FarmLotService>();
+                services.AddScoped<ICrabLotInspectionService, CrabLotInspectionService>();
+                services.AddScoped<ICrabLotStockingService, CrabLotStockingService>();
+            });
+            async Task<T> Post<T>(Guid actor, string role, string path, object body, string? key = null)
+            {
+                using var response = await api.SendAsync(role, actor, HttpMethod.Post, path, JsonContent.Create(body), key);
+                var json = await response.Content.ReadAsStringAsync(ct);
+                Assert.True(response.IsSuccessStatusCode, $"HTTP {(int)response.StatusCode}: {json}");
+                return JsonSerializer.Deserialize<ApiResponse<T>>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Data!;
+            }
+            Guid upload;
+            using (var bitmap = new SkiaSharp.SKBitmap(2, 2))
+            using (var image = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100))
+            using (var form = new MultipartFormDataContent())
+            {
+                var content = new ByteArrayContent(image.ToArray());
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/png");
+                form.Add(content, "file", "lot.png");
+                using var response = await api.SendAsync("FarmManager", scenario.ManagerId, HttpMethod.Post,
+                    "/api/crab-lots/temporary-images", form);
+                Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(ct));
+                upload = JsonSerializer.Deserialize<ApiResponse<Guid>>(await response.Content.ReadAsStringAsync(ct),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Data;
+            }
+            var request = new CreateCrabLotRequest(Name: "Three area acceptance", Quantity: 100,
+                SupplierName: "Test supplier", TotalWeightKg: 20m,
+                FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId, areaC], TemporaryAttachmentIds: [upload]);
+            var key = Guid.NewGuid().ToString("D");
+            var lotId = (await Post<CrabLotDto>(scenario.ManagerId, "FarmManager", "/api/crab-lots", request, key)).Id;
+            Assert.Equal(lotId, (await Post<CrabLotDto>(scenario.ManagerId, "FarmManager", "/api/crab-lots", request, key)).Id);
+            await using (var db = CreateContext())
+            {
+                var links = await db.Set<CrabLotArea>().Where(x => x.CrabLotId == lotId).ToListAsync(ct);
+                Assert.Equal(40, links.Single(x => x.FarmingAreaId == scenario.AreaAId).PlannedQuantity);
+                Assert.Equal(35, links.Single(x => x.FarmingAreaId == scenario.AreaBId).PlannedQuantity);
+                Assert.Equal(25, links.Single(x => x.FarmingAreaId == areaC).PlannedQuantity);
+                var cap = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(db), [scenario.AreaAId, scenario.AreaBId, areaC], null, ct);
+                Assert.All(cap, x => Assert.Equal(0, x.AvailableQuantity));
+            }
+            await Post<CrabLotInspectionDto>(scenario.ManagerId, "FarmManager",
+                $"/api/crab-lots/{lotId}/inspections/direct",
+                new CreateDirectCrabLotInspectionRequest { ActualQuantity = 100, ActualDeadOnArrival = 0, Result = "Good" });
+            async Task<uint> Version()
+            {
+                await using var db = CreateContext();
+                return await db.Set<CrabLot>().Where(x => x.Id == lotId).Select(x => x.ConcurrencyVersion).SingleAsync(ct);
+            }
+            async Task<CrabLotStockingOperationDto> Assign(Guid staff, Guid area)
+            {
+                return await Post<CrabLotStockingOperationDto>(scenario.ManagerId, "FarmManager",
+                    $"/api/crab-lots/{lotId}/stocking/assign", new AssignCrabLotStockingRequest {
+                        StaffUserId = staff, FarmingAreaId = area, ExpectedLotVersion = await Version() });
+            }
+            async Task<System.Net.HttpStatusCode> TryAssign(Guid actor, string role, Guid area)
+            {
+                using var response = await api.SendAsync(role, actor, HttpMethod.Post,
+                    $"/api/crab-lots/{lotId}/stocking/assign",
+                    JsonContent.Create(new AssignCrabLotStockingRequest {
+                        StaffUserId = scenario.StaffAId, FarmingAreaId = area, ExpectedLotVersion = await Version() }));
+                return response.StatusCode;
+            }
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden,
+                await TryAssign(scenario.StaffAId, "FarmStaff", scenario.AreaAId));
+            Assert.Equal(System.Net.HttpStatusCode.Forbidden,
+                await TryAssign(scenario.OtherManagerId, "FarmManager", scenario.AreaAId));
+            Assert.False((int)await TryAssign(scenario.ManagerId, "FarmManager", Guid.NewGuid()) is >= 200 and < 300);
+            var assignments = new[] { await Assign(scenario.StaffAId, scenario.AreaAId),
+                await Assign(scenario.StaffBId, scenario.AreaBId), await Assign(staffC, areaC) };
+            Assert.Equal(System.Net.HttpStatusCode.Conflict,
+                await TryAssign(scenario.ManagerId, "FarmManager", scenario.AreaAId));
+            var staffIds = new[] { scenario.StaffAId, scenario.StaffBId, staffC };
+            var boxSets = new[] { boxesA, boxesB, boxesC };
+            for (var i = 0; i < 3; i++)
+            {
+                await using var db = CreateContext();
+                await CreateStockingService(db, staffIds[i]).StartStockingAsync(lotId,
+                    new StartCrabLotStockingRequest { ExpectedLotVersion = await Version(),
+                        ExpectedAssignmentVersion = assignments[i].Assignment.ConcurrencyVersion }, ct);
+            }
+            async Task<CrabLotStockingSummaryReviewDto> Read()
+            {
+                await using var db = CreateContext();
+                return (await CreateStockingService(db, scenario.StaffAId).GetStockingSummaryAsync(lotId, ct)).Data!;
+            }
+            for (var i = 0; i < 3; i++)
+            {
+                var id = assignments[i].Assignment.Id;
+                long av;
+                await using (var db = CreateContext())
+                    av = await db.Set<CrabLotStockingAssignment>().Where(x => x.Id == id).Select(x => x.ConcurrencyVersion).SingleAsync(ct);
+                var images = boxSets[i].Select(_ => new MediaAsset { Id = Guid.NewGuid(), Category = "image",
+                    RelatedEntityType = "crab-pending", UploadedBy = staffIds[i] }).ToArray();
+                await using (var db = CreateContext())
+                {
+                    db.Set<MediaAsset>().AddRange(images);
+                    await db.SaveChangesAsync(ct);
+                }
+                await using (var db = CreateContext())
+                {
+                    var result = await CreateStockingService(db, staffIds[i]).RegisterCrabsAsync(lotId,
+                        new RegisterCrabLotCrabsRequest { ExpectedLotVersion = await Version(), ExpectedAssignmentVersion = av,
+                            AllocationMode = "Manual", Items = boxSets[i].Select((box, n) => new CrabLotRegistrationItem {
+                                BoxId = box, ImageUrls = [$"/api/media/{images[n].Id:D}/content"],
+                                WeightGram = 120m, CarapaceWidthMm = 85m, CarapaceLengthMm = 65m, Gender = "Male"
+                            }).ToList() }, ct);
+                    Assert.True(result.Success);
+                }
+                if (i == 0)
+                {
+                    var partial = await Read();
+                    await using var db = CreateContext();
+                    await Assert.ThrowsAnyAsync<AppException>(() => CreateStockingService(db, scenario.StaffAId)
+                        .GenerateStockingSummaryAsync(lotId, new GenerateCrabLotStockingSummaryRequest {
+                            ExpectedLotVersion = partial.LotConcurrencyVersion, ExpectedAssignmentVersion = partial.AssignmentConcurrencyVersion,
+                            ExpectedSummaryVersion = partial.Summary?.SummaryConcurrencyVersion }, ct));
+                }
+            }
+            var ready = await Read();
+            await using (var db = CreateContext())
+            {
+                var service = CreateStockingService(db, scenario.StaffAId);
+                var draft = (await service.GenerateStockingSummaryAsync(lotId, new GenerateCrabLotStockingSummaryRequest {
+                    ExpectedLotVersion = ready.LotConcurrencyVersion, ExpectedAssignmentVersion = ready.AssignmentConcurrencyVersion,
+                    ExpectedSummaryVersion = ready.Summary?.SummaryConcurrencyVersion }, ct)).Data!;
+                Assert.Equal(100, draft.RegisteredCount);
+                var submitted = (await service.SubmitStockingSummaryAsync(lotId, draft.Id, new SubmitCrabLotStockingSummaryRequest {
+                    ExpectedLotVersion = draft.LotConcurrencyVersion, ExpectedAssignmentVersion = draft.AssignmentConcurrencyVersion,
+                    ExpectedSummaryVersion = draft.SummaryConcurrencyVersion }, ct)).Data!;
+                await using var reviewDb = CreateContext();
+                Assert.True((await CreateStockingService(reviewDb, scenario.ManagerId).ApproveStockingSummaryAsync(lotId, draft.Id, new ApproveCrabLotStockingSummaryRequest {
+                    ExpectedLotVersion = submitted.LotConcurrencyVersion, ExpectedAssignmentVersion = submitted.AssignmentConcurrencyVersion,
+                    ExpectedSummaryVersion = submitted.SummaryConcurrencyVersion }, ct)).Success);
+            }
+            await using (var db = CreateContext())
+            {
+                var crabs = await db.Set<Crab>().AsNoTracking().Where(x => x.CrabLotId == lotId).ToListAsync(ct);
+                Assert.Equal(100, crabs.Count);
+                Assert.Equal(100, crabs.Where(x => x.BoxId.HasValue).Select(x => x.BoxId).Distinct().Count());
+                var cap = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(db), [scenario.AreaAId, scenario.AreaBId, areaC], null, ct);
+                Assert.All(cap, x => Assert.Equal(0, x.AvailableQuantity));
+                var service = new FarmLotService(new UnitOfWork(db), Mock.Of<IPublicImageStorage>(), CreateCurrentUser(scenario.ManagerId).Object, storage);
+                Assert.True((await service.CloseLotAsync(lotId, new CloseCrabLotRequest("Test disposition"), ct)).Success);
+            }
+            // Exercise the real cleanup worker against isolated PostgreSQL and files.
+            Guid expiredId;
+            await using (var db = CreateContext())
+            {
+                var service = new FarmLotService(new UnitOfWork(db), Mock.Of<IPublicImageStorage>(),
+                    CreateCurrentUser(scenario.ManagerId).Object, storage);
+                using var bitmap = new SkiaSharp.SKBitmap(2, 2);
+                using var image = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                using var stream = new MemoryStream(image.ToArray());
+                expiredId = (await service.UploadTemporaryImageAsync(new CrabImageFile(stream, "expired.png", "image/png"), ct)).Data;
+            }
+            string expiredKey, consumedKey;
+            await using (var db = CreateContext())
+            {
+                var expired = await db.Set<MediaAsset>().SingleAsync(x => x.Id == expiredId, ct);
+                expired.CreatedAt = DateTime.UtcNow.AddDays(-8);
+                expiredKey = expired.StorageKey!;
+                consumedKey = (await db.Set<MediaAsset>().SingleAsync(x => x.Id == upload, ct)).StorageKey!;
+                await db.SaveChangesAsync(ct);
+            }
+            var flaky = new Mock<IInboundMediaStorage>();
+            flaky.SetupGet(x => x.ProviderName).Returns(storage.ProviderName);
+            var fail = true;
+            flaky.Setup(x => x.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns((string key, CancellationToken token) =>
+                {
+                    if (fail) throw new IOException("Isolated simulated delete failure");
+                    return storage.DeleteAsync(key, token);
+                });
+            var registrations = new ServiceCollection();
+            registrations.AddDbContext<AppDbContext>(options => options.UseNpgsql(GetConnectionString(), pg =>
+                pg.MigrationsHistoryTable("__EFMigrationsHistory", "be")));
+            registrations.AddSingleton<IInboundMediaStorage>(flaky.Object);
+            await using var provider = registrations.BuildServiceProvider();
+            using var worker = new CrabSenseBE.Api.Services.CrabLotTemporaryImageCleanupWorker(
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<CrabSenseBE.Api.Services.CrabLotTemporaryImageCleanupWorker>.Instance);
+            async Task Clean()
+            {
+                var method = typeof(CrabSenseBE.Api.Services.CrabLotTemporaryImageCleanupWorker)
+                    .GetMethod("CleanAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+                await (Task)method.Invoke(worker, [ct])!;
+            }
+            await Clean();
+            await using (var db = CreateContext())
+            {
+                Assert.Equal("CrabLotTemporaryDeleted", (await db.Set<MediaAsset>().SingleAsync(x => x.Id == expiredId, ct)).RelatedEntityType);
+                Assert.True(await db.Set<MediaAsset>().AnyAsync(x => x.Id == upload, ct));
+            }
+            await using (var file = await storage.DownloadAsync(expiredKey, ct)) Assert.True(file.Length > 0);
+            fail = false;
+            await Clean();
+            await Clean();
+            await using (var db = CreateContext())
+            {
+                Assert.False(await db.Set<MediaAsset>().AnyAsync(x => x.Id == expiredId, ct));
+                Assert.True(await db.Set<MediaAsset>().AnyAsync(x => x.Id == upload, ct));
+            }
+            await Assert.ThrowsAnyAsync<IOException>(() => storage.DownloadAsync(expiredKey, ct));
+            await using (var file = await storage.DownloadAsync(consumedKey, ct)) Assert.True(file.Length > 0);
+        }
+        finally
+        {
+            if (Directory.Exists(root) && Path.GetFileName(root).StartsWith("crabsense-e2e-", StringComparison.Ordinal))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Wf06PostgresFact]
+    public async Task Phase2D_ConcurrentCreate_RespectsSharedCapacity()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        await using (var db = CreateContext())
+        {
+            var old = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+            old.Status = CrabLotStatuses.Cancelled;
+            await db.SaveChangesAsync(ct);
+        }
+        async Task<bool> Create(string name)
+        {
+            await using var db = CreateContext();
+            var service = new FarmLotService(new UnitOfWork(db), Mock.Of<IPublicImageStorage>(),
+                CreateCurrentUser(scenario.ManagerId).Object);
+            try
+            {
+                var result = await service.CreateLotAsync(new CreateCrabLotRequest(Name: name,
+                    Quantity: 10, SupplierName: "Test supplier", TotalWeightKg: 2m,
+                    FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId]), ct);
+                return result.Success;
+            }
+            catch (AppException) { return false; }
+            catch (DbUpdateConcurrencyException) { return false; }
+        }
+        var results = await Task.WhenAll(Create("Concurrent A"), Create("Concurrent B"));
+        Assert.Single(results.Where(x => x));
+        await using var verify = CreateContext();
+        var capacity = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(verify),
+            [scenario.AreaAId, scenario.AreaBId], null, ct);
+        Assert.Equal(4, capacity.Sum(x => x.AvailableQuantity));
+    }
+
+    [Wf06PostgresFact]
+    public async Task Phase2D_AreasStartIndependently()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        await using (var db = CreateContext())
+        {
+            var links = await db.Set<CrabLotArea>().Where(a => a.CrabLotId == scenario.LotId).ToListAsync(ct);
+            foreach (var link in links) link.PlannedQuantity = 5;
+            await db.SaveChangesAsync(ct);
+        }
+        // Accepted inspection reduces the target from 10 planned to 6 live.
+        // Reconcile the plan before assignment and release only the surplus.
+        await using (var db = CreateContext())
+        {
+            var releaseLot = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+            var uow = new UnitOfWork(db);
+            var before = await CrabLotImportCapacity.ReadAsync(uow, [scenario.AreaAId, scenario.AreaBId], null, ct);
+            Assert.Equal(4, before.Sum(x => x.AvailableQuantity));
+            var releaseService = new FarmLotService(uow, Mock.Of<IPublicImageStorage>(),
+                CreateCurrentUser(scenario.ManagerId).Object);
+            await releaseService.AdjustAreaPlanAsync(scenario.LotId, new AdjustCrabLotAreaPlanRequest(
+                releaseLot.ConcurrencyVersion, [new(scenario.AreaAId, 3), new(scenario.AreaBId, 3)]), ct);
+        }
+        await using (var db = CreateContext())
+        {
+            var after = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(db),
+                [scenario.AreaAId, scenario.AreaBId], null, ct);
+            Assert.Equal(3, after.Single(x => x.FarmingAreaId == scenario.AreaAId).AvailableQuantity);
+            Assert.Equal(5, after.Single(x => x.FarmingAreaId == scenario.AreaBId).AvailableQuantity);
+        }
+        async Task<uint> Version()
+        {
+            await using var db = CreateContext();
+            return await db.Set<CrabLot>().Where(l => l.Id == scenario.LotId)
+                .Select(l => l.ConcurrencyVersion).SingleAsync(ct);
+        }
+        async Task<CrabLotStockingOperationDto> Assign(Guid staff, Guid area)
+        {
+            await using var db = CreateContext();
+            var response = await CreateStockingService(db, scenario.ManagerId).AssignStockingAsync(
+                scenario.LotId, new AssignCrabLotStockingRequest {
+                    StaffUserId = staff, FarmingAreaId = area, ExpectedLotVersion = await Version()
+                }, ct);
+            return response.Data!;
+        }
+        var a = await Assign(scenario.StaffAId, scenario.AreaAId);
+        var b = await Assign(scenario.StaffBId, scenario.AreaBId);
+        Assert.Equal(3, a.Assignment.TargetQuantity);
+        Assert.Equal(3, b.Assignment.TargetQuantity);
+        async Task Start(Guid staff, CrabLotStockingOperationDto assignment)
+        {
+            await using var db = CreateContext();
+            await CreateStockingService(db, staff).StartStockingAsync(scenario.LotId,
+                new StartCrabLotStockingRequest {
+                    ExpectedLotVersion = await Version(),
+                    ExpectedAssignmentVersion = assignment.Assignment.ConcurrencyVersion
+                }, ct);
+        }
+        await Start(scenario.StaffAId, a);
+        await Task.Delay(30, ct);
+        await Start(scenario.StaffBId, b);
+        await using var verify = CreateContext();
+        var assignments = await verify.Set<CrabLotStockingAssignment>().AsNoTracking()
+            .Where(x => x.CrabLotId == scenario.LotId).ToListAsync(ct);
+        var first = assignments.Single(x => x.FarmingAreaId == scenario.AreaAId);
+        var second = assignments.Single(x => x.FarmingAreaId == scenario.AreaBId);
+        var lot = await verify.Set<CrabLot>().AsNoTracking().SingleAsync(x => x.Id == scenario.LotId, ct);
+        Assert.Equal(first.StartedAt, lot.StockedAt);
+        Assert.True(second.StartedAt > first.StartedAt);
+        Assert.Equal(CrabLotStatuses.Allocating, lot.Status);
+
+        async Task<long> AssignmentVersion(Guid id)
+        {
+            await using var db = CreateContext();
+            return await db.Set<CrabLotStockingAssignment>().Where(x => x.Id == id)
+                .Select(x => x.ConcurrencyVersion).SingleAsync(ct);
+        }
+        async Task Register(Guid staff, Guid assignmentId, Guid[] boxes)
+        {
+            var images = boxes.Select(_ => new MediaAsset { Id = Guid.NewGuid(),
+                Category = "image", RelatedEntityType = "crab-pending", UploadedBy = staff }).ToArray();
+            await using (var db = CreateContext())
+            {
+                db.Set<MediaAsset>().AddRange(images);
+                await db.SaveChangesAsync(ct);
+            }
+            await using var serviceDb = CreateContext();
+            var result = await CreateStockingService(serviceDb, staff).RegisterCrabsAsync(
+                scenario.LotId, new RegisterCrabLotCrabsRequest {
+                    ExpectedLotVersion = await Version(),
+                    ExpectedAssignmentVersion = await AssignmentVersion(assignmentId),
+                    AllocationMode = "Manual",
+                    Items = boxes.Select((box, i) => new CrabLotRegistrationItem {
+                        BoxId = box, ImageUrls = [$"/api/media/{images[i].Id:D}/content"],
+                        WeightGram = 120m, CarapaceWidthMm = 85m, CarapaceLengthMm = 65m,
+                        Gender = "Male"
+                    }).ToList()
+                }, ct);
+            Assert.True(result.Success);
+        }
+        await Assert.ThrowsAnyAsync<AppException>(() => Register(scenario.StaffAId, a.Assignment.Id, [scenario.AreaBBoxIds[0]]));
+        await Register(scenario.StaffAId, a.Assignment.Id, scenario.AreaABoxIds.Take(3).ToArray());
+        async Task<CrabLotStockingSummaryReviewDto> Read()
+        {
+            await using var db = CreateContext();
+            return (await CreateStockingService(db, scenario.StaffAId)
+                .GetStockingSummaryAsync(scenario.LotId, ct)).Data!;
+        }
+        GenerateCrabLotStockingSummaryRequest Request(CrabLotStockingSummaryReviewDto r) => new() {
+            ExpectedLotVersion = r.LotConcurrencyVersion,
+            ExpectedAssignmentVersion = r.AssignmentConcurrencyVersion,
+            ExpectedSummaryVersion = r.Summary?.SummaryConcurrencyVersion
+        };
+        var partial = await Read();
+        await using (var db = CreateContext())
+            await Assert.ThrowsAsync<AppException>(() => CreateStockingService(db, scenario.StaffAId)
+                .GenerateStockingSummaryAsync(scenario.LotId, Request(partial), ct));
+        async Task<bool> RegisterB()
+        {
+            try { await Register(scenario.StaffBId, b.Assignment.Id, scenario.AreaBBoxIds.Take(3).ToArray()); return true; }
+            catch (AppException) { return false; }
+            catch (DbUpdateConcurrencyException) { return false; }
+        }
+        var concurrent = await Task.WhenAll(RegisterB(), RegisterB());
+        Assert.Single(concurrent.Where(x => x));
+        var ready = await Read();
+        await using var summaryDb = CreateContext();
+        var service = CreateStockingService(summaryDb, scenario.StaffAId);
+        var draft = (await service.GenerateStockingSummaryAsync(scenario.LotId, Request(ready), ct)).Data!;
+        Assert.Equal(6, draft.RegisteredCount);
+        var submitted = (await service.SubmitStockingSummaryAsync(scenario.LotId, draft.Id,
+            new SubmitCrabLotStockingSummaryRequest {
+                ExpectedLotVersion = draft.LotConcurrencyVersion,
+                ExpectedAssignmentVersion = draft.AssignmentConcurrencyVersion,
+                ExpectedSummaryVersion = draft.SummaryConcurrencyVersion
+            }, ct)).Data!;
+        await using var reviewDb = CreateContext();
+        var approved = await CreateStockingService(reviewDb, scenario.ManagerId)
+            .ApproveStockingSummaryAsync(scenario.LotId, draft.Id,
+                new ApproveCrabLotStockingSummaryRequest {
+                    ExpectedLotVersion = submitted.LotConcurrencyVersion,
+                    ExpectedAssignmentVersion = submitted.AssignmentConcurrencyVersion,
+                    ExpectedSummaryVersion = submitted.SummaryConcurrencyVersion
+                }, ct);
+        Assert.True(approved.Success);
+        await using var finalDb = CreateContext();
+        var crabs = await finalDb.Set<Crab>().AsNoTracking().Where(c => c.CrabLotId == scenario.LotId).ToListAsync(ct);
+        Assert.Equal(6, crabs.Count(c => c.BoxId.HasValue));
+        Assert.Equal(3, crabs.Count(c => c.InitialStockingAssignmentId == a.Assignment.Id));
+        Assert.Equal(3, crabs.Count(c => c.InitialStockingAssignmentId == b.Assignment.Id));
+    }
+
+    [Wf06PostgresFact]
 public async Task
     StartStocking_PersistsCanonicalTimestampsAndPreventsPrematureClosure()
 {
@@ -1424,7 +2117,7 @@ public async Task
                     lot,
                     inspection,
                     report,
-                    loser.FarmingAreaId,
+                    winner.FarmingAreaId,
                     concurrentScenario.ManagerId,
                     loser.StaffUserId,
                     DateTime.UtcNow,
@@ -1457,7 +2150,7 @@ public async Task
             postgresException.SchemaName);
 
         Assert.Equal(
-            "UX_CrabLotStockingAssignments_CrabLotId",
+            "UX_CrabLotStockingAssignments_Lot_Area",
             postgresException.ConstraintName);
     }
 

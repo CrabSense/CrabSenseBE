@@ -185,11 +185,19 @@ internal sealed class
             Guid crabLotId,
             CancellationToken ct)
     {
+        Guid? summaryArea = null;
+        if (actor.Role == UserRole.FarmManager)
+        {
+            summaryArea = (await _uow.CrabLotStockingSummaries.FindAsync(s => s.CrabLotId == crabLotId, ct))
+                .OrderByDescending(s => s.Revision).Select(s => (Guid?)s.FarmingAreaId).FirstOrDefault();
+            if (!summaryArea.HasValue)
+                summaryArea = (await _uow.CrabLotStockingAssignments.FindAsync(a => a.CrabLotId == crabLotId, ct))
+                    .Where(a => a.AssignedByUserId == actor.Id)
+                    .OrderBy(a => a.FarmingAreaId).Select(a => (Guid?)a.FarmingAreaId).FirstOrDefault();
+        }
         var context =
             await _stockingReadAuthorization
-                .RequireReadAccessAsync(
-                    crabLotId,
-                    ct);
+                .RequireReadAccessAsync(crabLotId, ct, summaryArea);
 
         if (context.Actor.Id != actor.Id ||
             context.Actor.Role != actor.Role ||
@@ -267,11 +275,13 @@ internal sealed class
             ?? throw AppException.NotFound(
                 "CrabLot");
 
+        var summaryArea = (await _uow.CrabLotStockingSummaries.FindAsync(s => s.CrabLotId == crabLotId, ct))
+            .OrderByDescending(s => s.Revision).Select(s => (Guid?)s.FarmingAreaId).FirstOrDefault();
         var assignment =
             await _stockingAuthorization
                 .LoadSingleAssignmentAsync(
                     crabLotId,
-                    ct)
+                    ct, summaryArea)
             ?? throw AppException.NotFound(
                 "CrabLotStockingAssignment");
 

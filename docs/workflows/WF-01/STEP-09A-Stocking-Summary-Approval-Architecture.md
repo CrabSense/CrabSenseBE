@@ -18,8 +18,8 @@ workflow boundaries.
 | Authorized Farm Administrator | Read summaries within the permitted ownership and area scope |
 | Other actors | Denied when the required role, ownership, assignment, or scope is missing |
 
-Submission requires the active Staff assigned to the canonical
-stocking execution.
+Submission requires active authorized Staff assigned to the canonical
+stocking workflow. All required area assignments must be complete.
 
 Approval and rejection require the active responsible Manager.
 General area membership does not grant review authority.
@@ -64,7 +64,7 @@ Submission requires:
 
 Submission records server-generated actor and timestamp metadata.
 
-The lot, assignment, summary, concurrency versions, and operation
+The lot, area assignments, summary, concurrency versions, and operation
 audit are persisted atomically through the existing mutation boundary.
 
 Repeated or stale submission attempts are rejected as conflicts.
@@ -166,3 +166,15 @@ must not bypass the closure invariant.
 - Preserve migration and deployment safeguards.
 - Limit new permanent critical tests to five.
 - Do not introduce a new STEP 09 migration.
+
+### Phase 2D — Duyệt và sức chứa
+MA07, MA08. Duyệt kiểm tra lại snapshot và tất cả phân công trong transaction. Hộp dự kiến chỉ thành hộp đang sử dụng khi duyệt. Lô hoàn tất không còn được tính vào phần giữ chỗ; hộp đã sử dụng vẫn được tính là không khả dụng. Nếu số lượng được chấp nhận thay đổi, điều chỉnh kế hoạch hợp lệ trước khi giao hoặc gửi tổng kết. Xem CrabLotStockingService.Review và phase2d-report.md về giới hạn kiểm thử đồng thời.
+
+### Phase 2E — Đóng lô nhiều khu
+Sau khi tổng kết cấp lô được duyệt, đóng lô vẫn là thao tác độc lập. Với nhiều
+assignment, dịch vụ kiểm tra từng khu đã hoàn thành, mục tiêu khớp kế hoạch và
+tổng lượng kiểm tra, thời điểm bắt đầu sớm nhất khớp StockedAt, và tổng kết
+đã duyệt có nguồn canonical. Hộp đã sử dụng được bảo toàn. Sức chứa được tính
+động; điều chỉnh kế hoạch hợp lệ có thể trả phần giữ dư, trong khi hoàn tất
+một khu không tự giảm mục tiêu hay giải phóng hộp đang sử dụng. WF-01 chưa
+quy định kết thúc sớm một khu với số lượng thiếu.

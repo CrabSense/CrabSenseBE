@@ -197,7 +197,7 @@ public class CrabLotStockingSummary : BaseEntity
         CrabLot lot,
         CrabLotStockingAssignment assignment,
         Guid staffUserId,
-        DateTime submittedAt)
+        DateTime submittedAt, int? lotTargetQuantity = null)
     {
         EnsureCanonicalLifecycleIdentity(
             lot,
@@ -232,7 +232,8 @@ public class CrabLotStockingSummary : BaseEntity
                 "before submission.");
         }
 
-        if (RegisteredCount != assignment.TargetQuantity)
+        if ((lotTargetQuantity ?? assignment.TargetQuantity) < assignment.TargetQuantity ||
+            RegisteredCount != (lotTargetQuantity ?? assignment.TargetQuantity))
         {
             throw new InvalidOperationException(
                 "Summary submission requires the complete " +
@@ -279,7 +280,7 @@ public class CrabLotStockingSummary : BaseEntity
         CrabLotStockingAssignment assignment,
         Guid managerUserId,
         DateTime reviewedAt,
-        string? reviewNotes)
+        string? reviewNotes, int? lotTargetQuantity = null)
     {
         EnsureCanonicalLifecycleIdentity(
             lot,
@@ -292,7 +293,8 @@ public class CrabLotStockingSummary : BaseEntity
             reviewedAt);
 
         if (InvalidatedAt.HasValue ||
-            RegisteredCount != assignment.TargetQuantity)
+            (lotTargetQuantity ?? assignment.TargetQuantity) < assignment.TargetQuantity ||
+            RegisteredCount != (lotTargetQuantity ?? assignment.TargetQuantity))
         {
             throw new InvalidOperationException(
                 "An invalidated or incomplete summary " +
@@ -377,7 +379,7 @@ public class CrabLotStockingSummary : BaseEntity
             assignment.StartedAt is not DateTime startedAt ||
             !IsValidLifecycleTimestamp(stockedAt) ||
             !IsValidLifecycleTimestamp(startedAt) ||
-            stockedAt != startedAt ||
+            startedAt < stockedAt ||
             !IsValidLifecycleTimestamp(CreatedAt) ||
             CreatedAt < startedAt)
         {

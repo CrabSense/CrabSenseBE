@@ -85,7 +85,7 @@ internal sealed record AuthorizedCrabLotStockingStaffContext(
         Eligibility.InspectionReportId;
 
     public int TargetQuantity =>
-        Eligibility.TargetQuantity;
+        Assignment.TargetQuantity;
 }
 
 /// <summary>
@@ -305,7 +305,8 @@ internal sealed class CrabLotStockingAuthorizationGuard
     public async Task<CrabLotStockingAssignment?>
         FindExistingAssignmentAsync(
             AuthorizedCrabLotStockingManagerContext context,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            Guid? areaId = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
@@ -314,7 +315,7 @@ internal sealed class CrabLotStockingAuthorizationGuard
         var assignment =
             await LoadSingleAssignmentAsync(
                 context.Lot.Id,
-                ct);
+                ct, context.Eligibility.AreaTargets is null ? null : areaId);
 
         if (assignment is null)
         {
@@ -342,7 +343,8 @@ internal sealed class CrabLotStockingAuthorizationGuard
     internal async Task<CrabLotStockingAssignment?>
     LoadSingleAssignmentAsync(
         Guid crabLotId,
-        CancellationToken ct)
+        CancellationToken ct,
+        Guid? areaId = null)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -354,7 +356,7 @@ internal sealed class CrabLotStockingAuthorizationGuard
 
         var assignments =
             (await _uow.CrabLotStockingAssignments.FindAsync(
-                item => item.CrabLotId == crabLotId,
+                item => item.CrabLotId == crabLotId && (!areaId.HasValue || item.FarmingAreaId == areaId.Value),
                 ct))
             .ToList();
 
@@ -466,7 +468,7 @@ internal sealed class CrabLotStockingAuthorizationGuard
         }
 
         if (assignment.TargetQuantity !=
-            eligibility.TargetQuantity)
+            eligibility.TargetForArea(assignment.FarmingAreaId))
         {
             throw AppException.Conflict(
                 "The stocking assignment target does not " +
@@ -603,8 +605,7 @@ internal sealed class CrabLotStockingAuthorizationGuard
         // the persisted inspection assignment.
         var assignment =
             await LoadSingleAssignmentAsync(
-                crabLotId,
-                ct);
+                crabLotId, ct, allowedAreaIds.Single());
 
         if (assignment is null ||
             assignment.AssignedStaffUserId != staff.Id)
@@ -771,7 +772,7 @@ private static void EnsureActiveAssignmentState(
         stockedAt == default ||
         startedAt.Kind != DateTimeKind.Utc ||
         stockedAt.Kind != DateTimeKind.Utc ||
-        startedAt != stockedAt ||
+        startedAt < stockedAt ||
         startedAt < assignment.AssignedAt)
     {
         throw AppException.Conflict(

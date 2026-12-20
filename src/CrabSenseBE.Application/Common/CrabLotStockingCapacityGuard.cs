@@ -193,27 +193,40 @@ internal sealed class CrabLotStockingCapacityGuard
             farmingAreaId,
             ct);
 
-        var availableBoxCount =
-            await CountAvailableBoxesAsync(
-                farmingAreaId,
-                ct);
+        var (availableBoxCount, placedCount) = await GetAreaCapacityAsync(
+            farmingAreaId, eligibility.CrabLotId, ct);
+        int remainingTarget = Math.Max(0, eligibility.TargetForArea(farmingAreaId) - placedCount);
 
-        var result =
-            new CrabLotStockingCapacityContext(
-                eligibility.CrabLotId,
-                farmingAreaId,
-                eligibility.TargetQuantity,
-                availableBoxCount);
+        var result = new CrabLotStockingCapacityContext(
+            eligibility.CrabLotId, farmingAreaId, remainingTarget, availableBoxCount);
 
-        if (result.AvailableBoxCount == 0)
+        if (availableBoxCount == 0 && remainingTarget > 0)
+            throw AppException.Conflict("Khu cần ít nhất một hộp trống sau khi trừ sức chứa đã giữ.");
+        if (!result.HasSufficientCapacity)
         {
             throw AppException.Conflict(
-                "Khu thực hiện cần ít nhất một hộp trống để thả cua.");
+                $"Khu còn {availableBoxCount} hộp khả dụng sau khi trừ sức chứa đã giữ, " +
+                $"cần {remainingTarget} hộp cho lô này.");
         }
 
         ct.ThrowIfCancellationRequested();
 
         return result;
+    }
+
+    internal async Task<(int Available, int Placed)> GetAreaCapacityAsync(
+        Guid farmingAreaId, Guid lotId, CancellationToken ct)
+    {
+        var capacity = await CrabLotImportCapacity.ReadAsync(
+            _uow, new[] { farmingAreaId }, lotId, ct);
+        var assignments = (await _uow.CrabLotStockingAssignments.FindAsync(
+            a => a.CrabLotId == lotId, ct)).ToList();
+        var assignment = assignments.SingleOrDefault(a => a.FarmingAreaId == farmingAreaId);
+        var placed = assignment is null ? 0 : await _uow.Crabs.CountAsync(
+            c => c.CrabLotId == lotId && c.BoxId.HasValue &&
+                 (c.InitialStockingAssignmentId == assignment.Id ||
+                  c.InitialStockingAssignmentId == null && assignments.Count == 1), ct);
+        return (capacity.Single().AvailableQuantity, placed);
     }
 
     /// <summary>
@@ -344,7 +357,8 @@ internal async Task<IReadOnlyList<Box>> GetAvailableBoxesAsync(
             (
                 crab.Status == CrabStatus.Alive ||
                 crab.Status == CrabStatus.Molting ||
-                crab.Status == CrabStatus.Quarantined
+                crab.Status == CrabStatus.Quarantined ||
+                crab.Status == CrabStatus.PendingDeath
             ))
         .Select(crab => crab.BoxId!.Value);
 

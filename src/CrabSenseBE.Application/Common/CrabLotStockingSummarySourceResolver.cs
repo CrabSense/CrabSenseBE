@@ -41,9 +41,59 @@ internal sealed class CrabLotStockingSummarySourceResolver
 
         ValidateAssignmentIdentity(lot, assignment);
 
+        var assignments = (await _uow.CrabLotStockingAssignments.FindAsync(
+            a => a.CrabLotId == lot.Id, ct)).OrderBy(a => a.FarmingAreaId).ToArray();
+        var planned = (await _uow.CrabLotAreas.FindAsync(
+            a => a.CrabLotId == lot.Id && a.PlannedQuantity.HasValue, ct)).ToArray();
+        if (planned.Length > 1 && (planned.Length != assignments.Length ||
+            planned.Any(p => !assignments.Any(a => a.FarmingAreaId == p.FarmingAreaId &&
+                a.TargetQuantity == p.PlannedQuantity))))
+            throw AppException.Conflict("Còn khu chưa được phân công theo kế hoạch.");
+        if (assignments.Length <= 1)
+            return await ResolveAreaAsync(lot, assignment, allowLegacy: true, ct);
+
+        if (!assignments.Any(a => a.Id == assignment.Id) ||
+            assignments.Select(a => a.FarmingAreaId).Distinct().Count() != assignments.Length ||
+            assignments.Any(a => a.InspectionReportId != assignment.InspectionReportId ||
+                a.AssignedByUserId != assignment.AssignedByUserId))
+            throw AppException.Conflict("Dữ liệu phân công theo khu không nhất quán.");
+
+        if (await _uow.Crabs.AnyAsync(c => c.CrabLotId == lot.Id && c.InitialStockingAssignmentId == null, ct))
+            throw AppException.Conflict("Có cua chưa xác định được khu phân công.");
+
+        var sources = new List<CrabLotStockingSummarySource>();
+        foreach (var areaAssignment in assignments)
+        {
+            if (areaAssignment.Status != CrabLotStockingAssignmentStatus.InProgress &&
+                areaAssignment.Status != CrabLotStockingAssignmentStatus.SummarySubmitted &&
+                areaAssignment.Status != CrabLotStockingAssignmentStatus.Completed)
+                throw AppException.Conflict("Còn khu chưa hoàn thành đăng ký cua.");
+            sources.Add(await ResolveAreaAsync(lot, areaAssignment, allowLegacy: false, ct));
+        }
+        var crabs = sources.SelectMany(s => s.Crabs).OrderBy(c => c.CrabId).ToArray();
+        if (crabs.Select(c => c.CrabId).Distinct().Count() != crabs.Length ||
+            crabs.Select(c => c.InitialBoxId).Distinct().Count() != crabs.Length)
+            throw AppException.Conflict("Dữ liệu cua hoặc hộp bị trùng giữa các khu.");
+        var anchor = sources.Single(s => s.StockingAssignmentId == assignment.Id);
+        return anchor with {
+            TargetQuantity = sources.Sum(s => s.TargetQuantity),
+            RegisteredQuantity = crabs.Length, RemainingQuantity = 0, Crabs = crabs,
+            Areas = sources.Select(s => new CrabLotStockingAreaSummarySource(
+                s.StockingAssignmentId, s.FarmingAreaId, s.AssignedStaffUserId,
+                assignments.Single(a => a.Id == s.StockingAssignmentId).StartedAt!.Value,
+                s.TargetQuantity, s.RegisteredQuantity)).ToArray()
+        };
+    }
+
+    private async Task<CrabLotStockingSummarySource> ResolveAreaAsync(
+        CrabLot lot, CrabLotStockingAssignment assignment, bool allowLegacy, CancellationToken ct)
+    {
+        ValidateAssignmentIdentity(lot, assignment);
         var crabs = (
             await _uow.Crabs.FindAsync(
-                crab => crab.CrabLotId == lot.Id,
+                crab => crab.CrabLotId == lot.Id &&
+                    (crab.InitialStockingAssignmentId == assignment.Id ||
+                     (allowLegacy && crab.InitialStockingAssignmentId == null)),
                 ct))
             .OrderBy(crab => crab.Id)
             .ToArray();
@@ -254,7 +304,7 @@ internal sealed class CrabLotStockingSummarySourceResolver
             stockedAt == default ||
             stockedAt.Kind != DateTimeKind.Utc ||
             startedAt.Kind != DateTimeKind.Utc ||
-            stockedAt != startedAt)
+            stockedAt > startedAt)
         {
             throw AppException.Conflict(
                 "The stocking start timestamps " +

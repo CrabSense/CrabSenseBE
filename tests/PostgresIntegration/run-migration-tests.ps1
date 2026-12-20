@@ -220,6 +220,35 @@ WHERE "Id" = '60000000-0000-0000-0000-000000000004';
     if ($legacyRow -ne "legacy-key|NULL||processed") { throw "Legacy inbox history changed: $legacyRow" }
     $finalLegacyLabel = Invoke-Psql "legacy_migration" 'SELECT "FoodResponse" FROM be."TrainingLabels" WHERE "Id" = ''60000000-0000-0000-0000-000000000002'';'
     if ($finalLegacyLabel -ne "legacy-label") { throw "Legacy training annotation changed after full upgrade: $finalLegacyLabel" }
+    # Synthetic receipt constraints only in the disposable migration cluster.
+    Invoke-Psql "clean_migration" @'
+BEGIN;
+INSERT INTO be."CrabLotCreateReceipts"
+ ("Id","OwnerId","RequestKey","Fingerprint","ResponseJson","CrabLotId","CreatedAt")
+ VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000011','test-key',repeat('a',64),'{}','00000000-0000-0000-0000-000000000021',now());
+DO $$
+BEGIN
+  BEGIN
+    INSERT INTO be."CrabLotCreateReceipts"
+      ("Id","OwnerId","RequestKey","Fingerprint","ResponseJson","CrabLotId","CreatedAt")
+      VALUES ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000011','test-key',repeat('b',64),'{}','00000000-0000-0000-0000-000000000022',now());
+    RAISE EXCEPTION 'Duplicate owner/key accepted';
+  EXCEPTION WHEN unique_violation THEN NULL;
+  END;
+  INSERT INTO be."CrabLotCreateReceipts"
+    ("Id","OwnerId","RequestKey","Fingerprint","ResponseJson","CrabLotId","CreatedAt")
+    VALUES ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000012','test-key',repeat('c',64),'{}','00000000-0000-0000-0000-000000000023',now());
+END $$;
+ROLLBACK;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM be."CrabLotCreateReceipts" WHERE "RequestKey" = 'test-key') THEN
+    RAISE EXCEPTION 'Receipt rollback failed';
+  END IF;
+END $$;
+'@ | Out-Null
+    Write-Output "CRAB_LOT_RECEIPT_CONSTRAINT_ROLLBACK_PASSED=1"
+
     $cleanHistory = Invoke-Psql "clean_migration" 'SELECT "MigrationId" FROM be."__EFMigrationsHistory" ORDER BY "MigrationId";'
     $legacyHistory = Invoke-Psql "legacy_migration" 'SELECT "MigrationId" FROM be."__EFMigrationsHistory" ORDER BY "MigrationId";'
     if ($cleanHistory -ne $legacyHistory) { throw "Clean and upgraded migration history differ." }
@@ -611,13 +640,13 @@ SELECT current_database() || '|' ||
         }
 
         if (
-            [int] $wf06Counters.GetAttribute("total") -ne 2 -or
-            [int] $wf06Counters.GetAttribute("executed") -ne 2 -or
-            [int] $wf06Counters.GetAttribute("passed") -ne 2 -or
+            [int] $wf06Counters.GetAttribute("total") -ne 10 -or
+            [int] $wf06Counters.GetAttribute("executed") -ne 10 -or
+            [int] $wf06Counters.GetAttribute("passed") -ne 10 -or
             [int] $wf06Counters.GetAttribute("failed") -ne 0 -or
             [int] $wf06Counters.GetAttribute("notExecuted") -ne 0
         ) {
-            throw "WF-06 requires exactly two executed and passed tests."
+            throw "WF-06 requires exactly ten executed and passed tests."
         }
 
         $wf06TestResults = @(
@@ -627,11 +656,19 @@ SELECT current_database() || '|' ||
         )
 
         $wf06ExpectedTests = @(
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2E_ThreeAreas_InspectionStockingApprovalAndClosure",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_CreateFault_RollsBackLotReservationAndImage",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_CreateFortyThirtyFiveTwentyFive_ReservesExactlyOneHundred",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_ConcurrentCreate_RespectsSharedCapacity",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_IdempotentCreate_ConcurrentReplayConsumesImageOnce",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_CreateMultiArea_PersistsOneLotAndReservations",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_AdjustMultiArea_AtomicAndRejectsStaleVersion",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_AreasStartIndependently",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.StartStocking_PersistsCanonicalTimestampsAndPreventsPrematureClosure",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.AssignStocking_ConcurrentRequestsAndPersistenceFailureRemainAtomic"
         )
 
-        if ($wf06TestResults.Count -ne 2) {
+        if ($wf06TestResults.Count -ne 10) {
             throw "Unexpected WF-06 test result count."
         }
 
@@ -651,7 +688,7 @@ SELECT current_database() || '|' ||
             Write-Host "WF06 PASS: $expectedTest"
         }
 
-        Write-Output "WF06_STOCKING_POSTGRES_TESTS_PASSED=2"
+        Write-Output "WF06_STOCKING_POSTGRES_TESTS_PASSED=10"
     }
     finally {
         foreach ($name in $wf06EnvironmentNames) {

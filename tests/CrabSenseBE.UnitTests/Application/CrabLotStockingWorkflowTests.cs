@@ -193,7 +193,7 @@ public async Task
         .Should().Be(409);
 
     capacityException.Message
-        .Should().Contain("ít nhất một hộp trống");
+        .Should().Contain("sức chứa đã giữ");
 
     // All rejected operations must leave the
     // application's mutation state unchanged.
@@ -220,17 +220,23 @@ public async Task
     lot.Status.Should().Be(
         CrabLotStatuses.Allocating);
 
-    // A single box is enough to assign the full lot.
+    // One box cannot cover the accepted target of six.
     var blockedBox = areaABoxes.First();
     blockedBox.IsOccupied = false;
-
     blockedBox.Status = "Empty";
 
-    // ========================================
-    // CT-01.5
-    // Valid assignment with one available box.
-    // ========================================
+    var insufficient = await Assert.ThrowsAsync<AppException>(
+        () => fixture.Service.AssignStockingAsync(
+            lot.Id, fixture.CreateAssignRequest(fixture.StaffA, fixture.AreaA)));
+    insufficient.StatusCode.Should().Be(409);
 
+    foreach (var box in areaABoxes)
+    {
+        box.IsOccupied = false;
+        box.Status = "Empty";
+    }
+
+    // CT-01.5: the full target fits in the assigned area.
     var request =
         fixture.CreateAssignRequest(
             fixture.StaffA,
@@ -396,16 +402,16 @@ public async Task
         .Should().Be(6);
 
     result.Capacity.AvailableBoxCount
-        .Should().Be(1);
+        .Should().Be(6);
 
     result.Capacity.RemainingCapacity
         .Should().Be(0);
 
     result.Capacity.ShortageQuantity
-        .Should().Be(5);
+        .Should().Be(0);
 
     result.Capacity.HasSufficientCapacity
-        .Should().BeFalse();
+        .Should().BeTrue();
 
     result.Capacity.IsReservation
         .Should().BeFalse();
@@ -419,9 +425,9 @@ public async Task
     fixture.Boxes.Should().HaveCount(14);
 
     fixture.Boxes.Count(box => !box.IsOccupied && box.Status == "Empty")
-        .Should().Be(9);
+        .Should().Be(14);
     fixture.Boxes.Count(box => box.IsOccupied && box.Status == "Occupied")
-        .Should().Be(5);
+        .Should().Be(0);
 
     fixture.Crabs.Should().BeEmpty();
 
@@ -543,9 +549,9 @@ public async Task
     fixture.Allocations.Should().BeEmpty();
 
     fixture.Boxes.Count(box => !box.IsOccupied && box.Status == "Empty")
-        .Should().Be(9);
+        .Should().Be(14);
     fixture.Boxes.Count(box => box.IsOccupied && box.Status == "Occupied")
-        .Should().Be(5);
+        .Should().Be(0);
 
     fixture.UnitOfWork.Verify(
         x => x.SaveChangesAsync(
@@ -1696,10 +1702,12 @@ public async Task
     assignment.ConcurrencyVersion
         .Should().Be(originalAssignmentVersion);
 
-    // Free one box to start stocking a portion of the lot.
-    var firstAvailableBox = areaBoxes.First();
-    firstAvailableBox.Status = "Empty";
-    firstAvailableBox.IsOccupied = false;
+    // The entire target must fit before stocking can start.
+    foreach (var box in areaBoxes)
+    {
+        box.Status = "Empty";
+        box.IsOccupied = false;
+    }
 
     // ========================================
     // CT-04.9
@@ -1721,8 +1729,8 @@ public async Task
     startResponse.Data!.Changed
         .Should().BeTrue();
 
-    startResponse.Data.Capacity.AvailableBoxCount.Should().Be(1);
-    startResponse.Data.Capacity.ShortageQuantity.Should().Be(5);
+    startResponse.Data.Capacity.AvailableBoxCount.Should().Be(6);
+    startResponse.Data.Capacity.ShortageQuantity.Should().Be(0);
 
     assignment.Status.Should().Be(
         CrabLotStockingAssignmentStatus.InProgress);

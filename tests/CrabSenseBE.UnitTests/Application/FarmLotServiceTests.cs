@@ -62,6 +62,35 @@ public FarmLotServiceTests()
         _uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Theory]
+    [InlineData("Không hợp lệ", null)]
+    [InlineData("Khác", " ")]
+    public async Task CreateLot_RejectsInvalidTransportation(string method, string? other)
+    {
+        var request = new CreateCrabLotRequest(Name: "Lô", SupplierName: "Nhà cung cấp",
+            Quantity: 5, TotalWeightKg: 1m, TransportationMethod: method,
+            OtherTransportationMethod: other);
+        var action = () => Create().CreateLotAsync(request);
+        (await action.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
+        _uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("12.5004", null, null)]
+    [InlineData("12.5", "150.123", null)]
+    [InlineData("12.5", null, "200.001")]
+    public async Task CreateLot_RejectsExcessWeightPrecision(string total, string? min, string? max)
+    {
+        var request = new CreateCrabLotRequest(
+            Name: "Lô kiểm tra", SupplierName: "Nhà cung cấp", Quantity: 100,
+            TotalWeightKg: decimal.Parse(total, System.Globalization.CultureInfo.InvariantCulture),
+            WeightMinGram: min is null ? null : decimal.Parse(min, System.Globalization.CultureInfo.InvariantCulture),
+            WeightMaxGram: max is null ? null : decimal.Parse(max, System.Globalization.CultureInfo.InvariantCulture));
+        var action = () => Create().CreateLotAsync(request);
+        (await action.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
+        _uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task CreateLot_StoresDeclaredQuantity_AndComputesAvgAndCost()
     {
@@ -89,7 +118,10 @@ public FarmLotServiceTests()
             Quantity: 100,
             LotCode: "LOT-20260905-001",
             SupplierName: "Nhà cung cấp A",
-            TotalWeightKg: 12.5004m,
+            TotalWeightKg: 12.500m,
+            TransportationMethod: "Khác",
+            OtherTransportationMethod: "  Xe tải  ",
+            Notes: "  Ghi chú  ",
             UnitPriceVndPerKg: 180000,
             ShippingCostVnd: 100000,
             Condition: "medium",
@@ -97,7 +129,7 @@ public FarmLotServiceTests()
             OtherCostVnd: 0));
 
         result.Success.Should().BeTrue();
-        result.Data!.LotCode.Should().Be("LOT-20260905-001");
+        result.Data!.LotCode.Should().Be($"LOT-{DateTime.UtcNow:yyyyMMdd}-001");
         result.Data.Name.Should().Be("Lô cua tháng 9");
         result.Data.Quantity.Should().Be(100);
         result.Data.PlacedCount.Should().Be(0);
@@ -119,14 +151,14 @@ public FarmLotServiceTests()
         result.Data.TotalCostVnd.Should().Be(2_350_000m);
         result.Data.TotalWeightKg.Should().Be(12.500m);
 
+        result.Data.TransportationMethod.Should().Be("Khác");
+        result.Data.OtherTransportationMethod.Should().Be("Xe tải");
+        result.Data.Notes.Should().Be("Ghi chú");
         result.Data.Condition.Should().Be("Average");
 
         result.Data.DeadOnArrival.Should().Be(5);
 
-        result.Data.ImportDate.Should().Be(
-            new DateTime(
-                2026, 12, 1, 8, 30, 0,
-                DateTimeKind.Utc));
+        result.Data.ImportDate.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
 
         result.Data.ImportDate.Kind.Should()
             .Be(DateTimeKind.Utc);
@@ -334,7 +366,9 @@ public async Task CreateLot_DuplicateCode_ThrowsConflict()
                 "https://drive.google.com/uc?export=view&id=drive-file",
                 12));
 
-        await using var stream = new MemoryStream(new byte[] { 1, 2, 3 });
+        using var bitmap = new SkiaSharp.SKBitmap(1, 1);
+        using var encoded = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 90);
+        await using var stream = new MemoryStream(encoded.ToArray());
         var result = await Create().UploadImagesAsync(
             lotId,
             new[] { new CrabImageFile(stream, "a.jpg", "image/jpeg") },
@@ -619,6 +653,8 @@ public async Task CreateLot_InvalidInboundData_IsRejectedWithoutPersistence()
             Name = " "
         },
 
+        validRequest with { Name = "Lô\nA" },
+        validRequest with { SupplierName = "Nhà\tA" },
         validRequest with
         {
             Name = new string('A', 129)
@@ -641,7 +677,7 @@ public async Task CreateLot_InvalidInboundData_IsRejectedWithoutPersistence()
 
         validRequest with
         {
-            LotCode = new string('L', 33)
+            TotalWeightKg = 1.2345m
         },
 
         validRequest with

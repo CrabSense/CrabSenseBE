@@ -101,10 +101,9 @@ public sealed partial class CrabLotStockingService
 
         // 3. Load the existing canonical stocking assignment.
         var assignment =
-            await _authorizationGuard
-                .RequireExistingAssignmentAsync(
-                    managerContext,
-                    ct);
+            await _authorizationGuard.FindExistingAssignmentAsync(managerContext, ct,
+                managerContext.Eligibility.AreaTargets is null ? null : farmingAreaId)
+            ?? throw AppException.NotFound("CrabLotStockingAssignment");
 
         // 4. Reassignment is permitted only before
         // stocking has actually started.
@@ -218,7 +217,7 @@ public sealed partial class CrabLotStockingService
                 replacementFarmingAreaId:
                     replacementStaff.FarmingAreaId,
                 reassignedAt: now,
-                notes: notes);
+                notes: notes, allowStartedLot: managerContext.Eligibility.AreaTargets is not null);
         }
         catch (ArgumentException ex)
         {

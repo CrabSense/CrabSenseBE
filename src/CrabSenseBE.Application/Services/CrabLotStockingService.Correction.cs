@@ -131,11 +131,21 @@ public sealed partial class CrabLotStockingService
                 ct))
             .ToArray();
 
+        var summaryAssignment = assignment;
+        if (existingSummaries.Length > 0)
+        {
+            var latest = existingSummaries.OrderByDescending(x => x.Revision).First();
+            summaryAssignment = await _uow.CrabLotStockingAssignments.GetByIdAsync(
+                latest.StockingAssignmentId, ct)
+                ?? throw AppException.Conflict("Không tìm thấy phân công của tổng kết.");
+            if (summaryAssignment.CrabLotId != lot.Id)
+                throw AppException.Conflict("Tổng kết không thuộc lô hiện tại.");
+        }
         var summary =
             ResolveWorkingSummaryForGeneration(
                 existingSummaries,
                 lot,
-                assignment,
+                summaryAssignment,
                 request.ExpectedSummaryVersion);
 
         var changed =

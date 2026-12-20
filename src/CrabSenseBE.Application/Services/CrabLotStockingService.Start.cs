@@ -173,6 +173,7 @@ public sealed partial class CrabLotStockingService
 
         // 8. Generate a single UTC timestamp for
         // both assignment start and actual lot stocking.
+        var previousStockedAt = lot.StockedAt;
         var now = DateTime.UtcNow;
 
         ct.ThrowIfCancellationRequested();
@@ -188,7 +189,8 @@ public sealed partial class CrabLotStockingService
                 lot: lot,
                 staffUserId:
                     staffContext.Staff.Id,
-                startedAt: now);
+                startedAt: now,
+                allowStartedLot: staffContext.Eligibility.AreaTargets is not null);
         }
         catch (ArgumentException ex)
         {
@@ -252,7 +254,7 @@ public sealed partial class CrabLotStockingService
         // 12. Confirm the lot has not already been stocked
         // and the domain assignment transition did not
         // unexpectedly modify the lot.
-        if (lot.StockedAt.HasValue ||
+        if (lot.StockedAt != previousStockedAt ||
             lot.ConcurrencyVersion !=
                 previousLotVersion ||
             !string.Equals(
@@ -272,7 +274,7 @@ public sealed partial class CrabLotStockingService
         //
         // This must use exactly the same UTC timestamp
         // as the assignment's StartedAt.
-        lot.StockedAt = now;
+        lot.StockedAt ??= now;
 
         // 14. Track the stocking assignment mutation.
         _uow.CrabLotStockingAssignments.Update(
@@ -286,8 +288,8 @@ public sealed partial class CrabLotStockingService
 
         // 16. Verify final cross-entity integrity
         // before tracking the audit record.
-        if (lot.StockedAt != assignment.StartedAt ||
-            lot.StockedAt != now ||
+        if (assignment.StartedAt != now ||
+            lot.StockedAt != (previousStockedAt ?? now) ||
             lot.UpdatedAt != now ||
             lot.ConcurrencyVersion !=
                 checked(previousLotVersion + 1u) ||
@@ -314,7 +316,7 @@ public sealed partial class CrabLotStockingService
             assignment: assignment,
             details:
                 $"StartedAt={now:O}; " +
-                $"StockedAt={now:O}; " +
+                 $"StockedAt={lot.StockedAt:O}; " +
                 $"PreviousAssignmentVersion={previousAssignmentVersion}; " +
                 $"PreviousLotVersion={previousLotVersion}; " +
                 $"AvailableBoxCount={capacity.AvailableBoxCount}; " +

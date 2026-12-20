@@ -75,65 +75,45 @@ Responsible Inspection Manager.
 The Manager must remain active, correctly owned,
 and authorized over every area associated with the lot.
 
-### BR-06-04 — One Lot, One Assignment, One Execution Area
+### BR-06-04 — One Assignment per Lot and Execution Area
 
-Each lot has at most one canonical stocking assignment.
-
-The assigned Staff must be active, owned by the same
-Farm Administrator, and have exactly one valid current
-membership under the Responsible Manager.
-
-The execution area must belong to the lot.
-
-Stocking authorization must not expand the Staff's
-general operational area permissions.
+A lot may have one canonical stocking assignment per planned area.
+Each assignment has one active, authorized Staff member under the
+responsible Manager. Different areas may have different Staff members.
+The execution area must belong to the lot. Assignment authorization
+does not expand general operational area permissions.
 
 ### BR-06-05 — Registration Target
 
-TargetQuantity equals:
-
-    AcceptedReport.ActualQuantity
-    - AcceptedReport.ActualDeadOnArrival
-
-The accepted report identity must remain associated
-with the stocking assignment.
-
-Declared inbound quantities must remain unchanged.
+TargetQuantity is the planned quantity for the assignment's area.
+The sum of area targets must equal the accepted inspection's actual
+live quantity before stocking. Reconcile the plan when the accepted
+quantity differs from the original declaration. Preserve the declared
+quantity and accepted report identity.
 
 ### BR-06-06 — Capacity Check Only
 
-The execution area must have sufficient available
-physical boxes for the entire target quantity.
-
-Capacity must be validated during assignment creation,
-reassignment, and Start Stocking.
-
-Capacity validation does not reserve boxes or
-change box occupancy.
-
-Future registration operations must independently
-validate actual box availability.
+The execution area must have sufficient capacity for its target.
+Lot creation reserves capacity per area. Assignment, start and
+registration validate the applicable area and current capacity.
+Reservation does not occupy physical boxes. Approval activates
+the planned boxes and completed lots no longer reserve surplus.
 
 ### BR-06-07 — Authorized Start Stocking
 
 Only the currently authorized assigned Staff may
 start stocking.
 
-Start Stocking transitions the assignment from
-Assigned to InProgress.
-
-Assignment.StartedAt and CrabLot.StockedAt must use
-the same server-generated UTC timestamp.
-
-The lot remains Allocating.
-
-Duplicate and stale Start Stocking requests must
-be rejected.
+Start Stocking transitions the selected assignment from Assigned
+to InProgress using a server-generated UTC timestamp. Different
+areas may start at different times. CrabLot.StockedAt retains the
+first start time. The lot remains Allocating. Duplicate or stale
+requests are rejected.
 
 ### BR-06-08 — Reassignment Before Start Only
 
 Stocking reassignment is permitted only while
-the assignment is Assigned and stocking has
+the selected assignment is Assigned and its stocking has
 not started.
 
 Reassignment preserves assignment identity,
@@ -376,3 +356,17 @@ No migration was created.
 No database mutation was performed.
 
 No new executable tests were introduced.
+
+
+## Phase 2C – phạm vi hiện tại
+
+Mô hình dữ liệu cho phép một lô có một nhiệm vụ trên mỗi khu thông qua
+khóa duy nhất (CrabLotId, FarmingAreaId). Các lô cũ được giữ nguyên.
+Số lượng nhiệm vụ phải khớp PlannedQuantity của khu khi có kế hoạch nhiều khu.
+Không tạo thêm nhiệm vụ cho khu có phân bổ bằng 0.
+
+Luồng tạo lô vẫn giới hạn một khu thực hiện. Chưa bật nhiều khu cho đến khi
+luồng bắt đầu, tổng kết chung, duyệt và giải phóng được triển khai và kiểm thử.
+
+### Phase 2D — Nhiệm vụ theo khu
+MA01–MA05, BR-06-01 và các quy tắc phân quyền hiện hành. Mỗi phân công có khóa lô và khu, nhân viên và chỉ tiêu riêng. StartStocking cho phép các khu bắt đầu độc lập. CrabLotStockingAuthorizationGuard kiểm tra phạm vi khu. Desktop hiển thị nhiệm vụ và tiến độ theo khu. Xem Wf01StockingPostgresTests.Phase2D_AreasStartIndependently và phase2d-report.md.

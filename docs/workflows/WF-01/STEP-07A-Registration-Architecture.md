@@ -237,3 +237,14 @@ Exact EF migration reconciliation and runtime database
 constraint verification remain pending in STEP 07C.
 
 Shared Supabase deployment remains NO-GO.
+
+
+## Phase 2C – liên kết đăng ký
+
+Cua mới ghi InitialStockingAssignmentId để xác định nhiệm vụ và khu gốc.
+Cột cho phép null để bảo toàn lịch sử chưa có liên kết đáng tin cậy.
+Không tự gán khu cho dữ liệu cũ. Việc dùng dữ liệu cũ trong luồng nhiều khu
+cần đối chiếu trước khi cho phép thao tác.
+
+### Phase 2D — Đăng ký theo khu
+MA02, MA03, MA05. Đăng ký mới gắn InitialStockingAssignmentId và kiểm tra hộp thuộc khu của phân công. Không tự gán bản ghi lịch sử thiếu căn cứ. Các giao dịch đăng ký tiếp tục kiểm tra phiên bản và sức chứa. Xem Wf01StockingPostgresTests.Phase2D_AreasStartIndependently và runner WF07.

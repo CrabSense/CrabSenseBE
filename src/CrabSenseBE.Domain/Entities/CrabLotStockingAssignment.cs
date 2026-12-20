@@ -131,7 +131,8 @@ public class CrabLotStockingAssignment : BaseEntity
         Guid managerUserId,
         Guid staffUserId,
         DateTime assignedAt,
-        string? notes = null)
+        string? notes = null,
+        int? targetQuantity = null)
     {
         ArgumentNullException.ThrowIfNull(lot);
 
@@ -157,7 +158,8 @@ public class CrabLotStockingAssignment : BaseEntity
             assignedAt,
             nameof(assignedAt));
 
-        EnsurePreStartLotState(lot);
+        EnsurePreStartLotState(lot, allowStartedLot: targetQuantity.HasValue &&
+            targetQuantity.Value < acceptedReport.ActualLiveQuantity);
 
         EnsureAcceptedInspection(
             lot,
@@ -172,6 +174,10 @@ public class CrabLotStockingAssignment : BaseEntity
                 "Stocking cannot be assigned before " +
                 "the inspection report is accepted.");
         }
+
+        var quantity = targetQuantity ?? acceptedReport.ActualLiveQuantity;
+        if (quantity <= 0 || quantity > acceptedReport.ActualLiveQuantity)
+            throw new ArgumentOutOfRangeException(nameof(targetQuantity));
 
         var normalizedNotes = NormalizeNotes(notes);
 
@@ -189,8 +195,7 @@ public class CrabLotStockingAssignment : BaseEntity
 
             AssignedStaffUserId = staffUserId,
 
-            TargetQuantity =
-                acceptedReport.ActualLiveQuantity,
+            TargetQuantity = quantity,
 
             Status =
                 CrabLotStockingAssignmentStatus.Assigned,
@@ -205,6 +210,18 @@ public class CrabLotStockingAssignment : BaseEntity
 
             CreatedAt = assignedAt
         };
+    }
+
+    public void AdjustTargetQuantity(int quantity, int registered, DateTime now)
+    {
+        if (Status is not (CrabLotStockingAssignmentStatus.Assigned or CrabLotStockingAssignmentStatus.InProgress) ||
+            quantity <= 0 || registered < 0 || quantity < registered)
+            throw new InvalidOperationException("Không thể điều chỉnh số lượng nhiệm vụ hiện tại.");
+        ValidateMutationTimestamp(now, nameof(now));
+        var nextVersion = GetNextConcurrencyVersion();
+        TargetQuantity = quantity;
+        UpdatedAt = now;
+        ConcurrencyVersion = nextVersion;
     }
 
     /// <summary>
@@ -226,7 +243,8 @@ public class CrabLotStockingAssignment : BaseEntity
         Guid replacementStaffUserId,
         Guid replacementFarmingAreaId,
         DateTime reassignedAt,
-        string? notes = null)
+        string? notes = null,
+        bool allowStartedLot = false)
     {
         ArgumentNullException.ThrowIfNull(lot);
 
@@ -234,7 +252,7 @@ public class CrabLotStockingAssignment : BaseEntity
 
         EnsureMatchingLot(lot);
 
-        EnsurePreStartLotState(lot);
+        EnsurePreStartLotState(lot, allowStartedLot);
 
         EnsureResponsibleManager(
             responsibleManagerUserId);
@@ -301,7 +319,8 @@ public class CrabLotStockingAssignment : BaseEntity
     public void StartStocking(
         CrabLot lot,
         Guid staffUserId,
-        DateTime startedAt)
+        DateTime startedAt,
+        bool allowStartedLot = false)
     {
         ArgumentNullException.ThrowIfNull(lot);
 
@@ -309,7 +328,7 @@ public class CrabLotStockingAssignment : BaseEntity
 
         EnsureMatchingLot(lot);
 
-        EnsurePreStartLotState(lot);
+        EnsurePreStartLotState(lot, allowStartedLot);
 
         ValidateRequiredIdentifier(
             staffUserId,
@@ -324,6 +343,8 @@ public class CrabLotStockingAssignment : BaseEntity
         ValidateMutationTimestamp(
             startedAt,
             nameof(startedAt));
+        if (lot.StockedAt is DateTime firstStart && startedAt < firstStart)
+            throw new InvalidOperationException("Assignment cannot start before the lot.");
 
         var nextVersion = GetNextConcurrencyVersion();
 
@@ -523,11 +544,12 @@ public void RecordRegistration(
     /// Allocating workflow state.
     /// </summary>
     private static void EnsurePreStartLotState(
-        CrabLot lot)
+        CrabLot lot, bool allowStartedLot = false)
     {
         if (lot.Id == Guid.Empty ||
             lot.ClosedAt.HasValue ||
-            lot.StockedAt.HasValue ||
+            (lot.StockedAt.HasValue && (!allowStartedLot ||
+                !IsValidUtcTimestamp(lot.StockedAt.Value))) ||
             !string.Equals(
                 lot.Status,
                 CrabLotStatuses.Allocating,
@@ -647,7 +669,7 @@ private void EnsureActiveRegistrationState(CrabLot lot)
         lot.StockedAt is not DateTime stockedAt ||
         !IsValidUtcTimestamp(startedAt) ||
         !IsValidUtcTimestamp(stockedAt) ||
-        startedAt != stockedAt ||
+        startedAt < stockedAt ||
         startedAt < AssignedAt)
     {
         throw new InvalidOperationException(
@@ -955,7 +977,7 @@ private void EnsureActiveRegistrationState(CrabLot lot)
             lot.StockedAt is not DateTime stockedAt ||
             !IsValidUtcTimestamp(startedAt) ||
             !IsValidUtcTimestamp(stockedAt) ||
-            startedAt != stockedAt ||
+            startedAt < stockedAt ||
             startedAt < AssignedAt)
         {
             throw new InvalidOperationException(

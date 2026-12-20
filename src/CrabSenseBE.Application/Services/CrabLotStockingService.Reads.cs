@@ -37,8 +37,15 @@ public sealed partial class CrabLotStockingService
             transactionCt =>
                 GetStockingDetailsCoreAsync(
                     crabLotId,
-                    transactionCt),
+                    transactionCt, null),
             ct);
+    }
+
+    public Task<ApiResponse<CrabLotStockingDetailDto>> GetStockingDetailsAsync(
+        Guid crabLotId, Guid areaId, CancellationToken ct = default)
+    {
+        if (areaId == Guid.Empty) throw AppException.BadRequest("Khu vực không hợp lệ.");
+        return ExecuteStockingReadAsync(token => GetStockingDetailsCoreAsync(crabLotId, token, areaId), ct);
     }
 
     /// <summary>
@@ -48,7 +55,7 @@ public sealed partial class CrabLotStockingService
     private async Task<ApiResponse<CrabLotStockingDetailDto>>
         GetStockingDetailsCoreAsync(
             Guid crabLotId,
-            CancellationToken ct)
+            CancellationToken ct, Guid? areaId)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -56,7 +63,7 @@ public sealed partial class CrabLotStockingService
             await _readAuthorizationGuard
                 .RequireReadAccessAsync(
                     crabLotId,
-                    ct);
+                    ct, areaId);
 
         var progress =
     await LoadRegistrationProgressAsync(
@@ -79,7 +86,9 @@ var response =
         if (progress.RemainingQuantity == 0 && context.Assignment.StartedAt is DateTime startedAt)
         {
             var timestamps = _uow.Crabs.Query()
-                .Where(crab => crab.CrabLotId == crabLotId && crab.StockedAt >= startedAt)
+                .Where(crab => crab.CrabLotId == crabLotId &&
+                    (crab.InitialStockingAssignmentId == context.Assignment.Id ||
+                     crab.InitialStockingAssignmentId == null) && crab.StockedAt >= startedAt)
                 .Select(crab => (DateTime?)crab.StockedAt);
             response.RegistrationCompletedAt = timestamps.Provider is IAsyncQueryProvider
                 ? await timestamps.MaxAsync(ct)
@@ -183,7 +192,8 @@ var response =
                 .Select(assignment => new
                 {
                     assignment.Id,
-                    assignment.CrabLotId
+                    assignment.CrabLotId,
+                    assignment.FarmingAreaId
                 });
 
         var candidates =
@@ -202,14 +212,8 @@ var response =
                 "persisted assignment identifiers.");
         }
 
-        if (candidates
-                .GroupBy(candidate => candidate.CrabLotId)
-                .Any(group => group.Count() != 1))
-        {
-            throw AppException.Conflict(
-                "The stocking task list contains " +
-                "conflicting canonical assignments.");
-        }
+        if (candidates.GroupBy(c => (c.CrabLotId, c.FarmingAreaId)).Any(g => g.Count() != 1))
+            throw AppException.Conflict("Duplicate stocking assignment for the same area.");
 
         var tasks =
             new List<CrabLotStockingTaskDto>(
@@ -233,7 +237,7 @@ var response =
                     await _readAuthorizationGuard
                         .RequireReadAccessAsync(
                             candidate.CrabLotId,
-                            ct);
+                            ct, candidate.FarmingAreaId);
             }
             catch (AppException ex)
                 when (ex.StatusCode is 403 or 404)
@@ -340,7 +344,7 @@ private Task<CrabLotRegistrationProgress>
     return LoadRegistrationProgressAsync(
         context.Lot.Id,
         context.Assignment.TargetQuantity,
-        ct);
+        ct, context.Assignment.Id);
 }
 
 /// <summary>
@@ -357,7 +361,8 @@ private async Task<CrabLotRegistrationProgress>
     LoadRegistrationProgressAsync(
         Guid crabLotId,
         int targetQuantity,
-        CancellationToken ct)
+        CancellationToken ct,
+        Guid? assignmentId = null)
 {
     ct.ThrowIfCancellationRequested();
 
@@ -368,9 +373,13 @@ private async Task<CrabLotRegistrationProgress>
             nameof(crabLotId));
     }
 
+    var allowLegacy = !assignmentId.HasValue || await _uow.CrabLotStockingAssignments.CountAsync(
+        a => a.CrabLotId == crabLotId, ct) <= 1;
     var registeredQuantity =
         await _uow.Crabs.CountAsync(
-            crab => crab.CrabLotId == crabLotId,
+            crab => crab.CrabLotId == crabLotId &&
+                (!assignmentId.HasValue || crab.InitialStockingAssignmentId == assignmentId ||
+                 (allowLegacy && crab.InitialStockingAssignmentId == null)),
             ct);
 
     return CrabLotRegistrationProgress.CreateCanonical(

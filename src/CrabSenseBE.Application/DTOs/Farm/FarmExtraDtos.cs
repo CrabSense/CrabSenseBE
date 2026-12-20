@@ -40,8 +40,12 @@ public record CrabLotDto(
     int? RegistrationTargetQuantity = null,
     int? RegisteredQuantity = null,
     int? RemainingQuantity = null,
-    IReadOnlyList<CrabLotAreaPlanDto>? AreaPlan = null);
+    IReadOnlyList<CrabLotAreaPlanDto>? AreaPlan = null,
+    string? TransportationMethod = null,
+    string? OtherTransportationMethod = null,
+    uint? ConcurrencyVersion = null);
 
+public record AdjustCrabLotAreaPlanRequest(uint? ExpectedLotVersion, IReadOnlyList<CrabLotAreaPlanDto> AreaPlan);
 
 public record CrabLotAreaPlanDto(Guid FarmingAreaId, int Quantity);
 
@@ -69,7 +73,10 @@ public record CreateCrabLotRequest(
     DateTime? StockedAt = null,
     Guid? FarmingAreaId = null,
     IReadOnlyList<Guid>? FarmingAreaIds = null,
-    IReadOnlyList<CrabLotAreaPlanDto>? AreaPlan = null);
+    IReadOnlyList<CrabLotAreaPlanDto>? AreaPlan = null,
+    string? TransportationMethod = null,
+    string? OtherTransportationMethod = null,
+    IReadOnlyList<Guid>? TemporaryAttachmentIds = null);
 
 public record UpdateCrabLotRequest(
     string? Name = null,
@@ -87,7 +94,9 @@ public record UpdateCrabLotRequest(
     string? Notes = null,
     string? Status = null,
     DateTime? StockedAt = null,
-    IReadOnlyList<Guid>? FarmingAreaIds = null);
+    IReadOnlyList<Guid>? FarmingAreaIds = null,
+    string? TransportationMethod = null,
+    string? OtherTransportationMethod = null);
 
 public record CloseCrabLotRequest(string? Disposition = null, DateTime? ClosedAt = null);
 
