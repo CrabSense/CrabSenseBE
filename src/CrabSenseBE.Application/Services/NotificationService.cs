@@ -335,7 +335,9 @@ public partial class NotificationService : INotificationService
         var title = tokens is not null && tokens.TryGetValue("targetType", out var targetKind)
             && targetKind == "crab_lot_stocking"
             ? "Phân công thả cua vào hộp"
-            : Render(defaults?.TitleTemplate ?? "CrabSense Alert", values);
+            : tokens?.GetValueOrDefault("targetType") == "crab_lot_area_inspection"
+                ? "Yêu cầu kiểm tra lô cua"
+                : Render(defaults?.TitleTemplate ?? "CrabSense Alert", values);
         if (harvestReminder)
             title = tokens?.GetValueOrDefault("taskExpired") == "true"
                 ? "Nhiệm vụ thu hoạch đã hết hạn" : "Hạn thu hoạch cua lột";
