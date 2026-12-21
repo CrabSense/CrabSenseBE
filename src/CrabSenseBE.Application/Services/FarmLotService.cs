@@ -1914,13 +1914,13 @@ return assignment.TargetQuantity;
         int quantity, decimal? totalKg, decimal? minimum, decimal? maximum,
         bool requireTotal)
     {
-        const decimal maxGramPerCrab = 5000m;
+        const decimal maxGramPerCrab = 1000m;
         if (requireTotal && totalKg is not > 0m)
             throw AppException.BadRequest("Tổng trọng lượng phải lớn hơn 0.");
 
         if (minimum > maxGramPerCrab || maximum > maxGramPerCrab)
             throw AppException.BadRequest(
-                "Trọng lượng mỗi cua không được vượt 5.000 g.");
+                "Trọng lượng mỗi cua không được vượt 1.000 g.");
 
         if (minimum is > 0m && maximum is > 0m && minimum > maximum)
             throw AppException.BadRequest(
@@ -1931,7 +1931,7 @@ return assignment.TargetQuantity;
         var totalGram = totalKg.Value * 1000m;
         if (totalGram > quantity * maxGramPerCrab)
             throw AppException.BadRequest(
-                "Tổng trọng lượng không được vượt 5.000 g × số lượng cua.");
+                "Tổng trọng lượng không được vượt 1.000 g × số lượng cua.");
         if (minimum is > 0m && totalGram < quantity * minimum.Value)
             throw AppException.BadRequest(
                 "Trọng lượng trung bình thấp hơn mức tối thiểu.");
