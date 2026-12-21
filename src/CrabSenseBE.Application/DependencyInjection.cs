@@ -96,6 +96,8 @@ public static class DependencyInjection
         services.AddHttpClient("fcm");
         services.AddHostedService<DisconnectCheckHostedService>();
         services.AddHostedService<WaterAnalysisProgressHostedService>();
+        services.AddScoped<AreaInspectionReminderService>();
+        services.AddHostedService<AreaInspectionReminderWorker>();
         return services;
     }
 }
