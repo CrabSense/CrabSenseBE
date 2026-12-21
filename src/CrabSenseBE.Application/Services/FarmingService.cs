@@ -2213,6 +2213,13 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                 && a.IncidentType == "crab_molting" && a.Status == AlertStatus.Resolved
                 && a.ResolutionReason == "Molt confirmed" && a.ResolvedAt != null, ct);
         var aiConfirmations = confirmedMolts.ToLookup(a => a.CreatedAt);
+        var assignmentMoltTimes = molts.Where(m => m.Source is "harvest-assignment" or "mortality-observation")
+            .Select(m => m.MoltTime).Distinct().ToArray();
+        var moltChecks = assignmentMoltTimes.Length == 0 ? Array.Empty<HarvestAssignmentLine>() :
+            await _uow.HarvestAssignmentLines.FindAsync(line => line.CrabId == crabId
+                && line.PendingMoltConfirmed && line.CheckedByUserId != null
+                && line.CheckedAt.HasValue && assignmentMoltTimes.Contains(line.CheckedAt.Value), ct);
+        var moltChecksByTime = moltChecks.ToLookup(line => line.CheckedAt);
         var moltNo = 0;
         foreach (var m in molts)
         {
@@ -2226,6 +2233,20 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                     .OrderByDescending(a => a.ResolvedAt).FirstOrDefault()
                 : null;
             var shellExitUnknown = successful && observedDuringHarvest && aiConfirmation is null;
+            Guid? staffConfirmedBy = null;
+            if (aiConfirmation is null && m.Source is ("harvest-assignment" or "mortality-observation"))
+            {
+                // Bản ghi lột trong nhiệm vụ lưu giờ kiểm tra, dùng giờ và hộp để tìm đúng người ghi nhận.
+                var checkers = moltChecksByTime[m.MoltTime]
+                    .Where(line => m.BoxId is null || line.BoxId == m.BoxId)
+                    .Select(line => line.CheckedByUserId).Distinct().Take(2).ToArray();
+                if (checkers.Length == 1)
+                    staffConfirmedBy = checkers[0];
+            }
+            var moltActorId = aiConfirmation?.ResolvedBy ?? staffConfirmedBy;
+            var moltActor = moltActorId.HasValue || m.Source != "ai"
+                ? new CrabLifecycleActorDto("USER", moltActorId, ActorName(moltActorId))
+                : Actor("AI", null, "AI System");
             var completedAt = aiConfirmation?.CreatedAt ?? m.CompletedAt ?? m.MoltTime;
             var startedAt = m.StartedAt;
             var duration = !shellExitUnknown && startedAt is DateTime st ? completedAt - st : (TimeSpan?)null;
@@ -2264,9 +2285,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                     : "Ghi nhận lột xác chưa thành công",
                 string.Join(" • ", parts),
                 Loc(m.BoxId) ?? LocAt(completedAt),
-                aiConfirmation is not null
-                    ? Actor("USER", aiConfirmation.ResolvedBy, FirstNonEmpty(ActorName(aiConfirmation.ResolvedBy), "Người dùng")!)
-                    : Actor(m.Source == "ai" ? "AI" : "USER", null, m.Source == "ai" ? "AI System" : "Người dùng"),
+                moltActor,
                 MapSource(m.Source, !string.IsNullOrWhiteSpace(m.CameraId)),
                 m.CameraId,
                 Changes(
@@ -2441,7 +2460,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                 $"TRF-{a.Id:N}",
                 crab.Id, crabCode, "BOX_TRANSFER", a.StartTime,
                 "Chuyển hộp",
-                $"{fromBox?.Code ?? "—"} → {toBox?.Code ?? "—"}",
+                string.Join(" → ", new[] { fromBox?.Code, toBox?.Code }.Where(code => !string.IsNullOrWhiteSpace(code))),
                 Loc(a.BoxId),
                 Actor("USER", null, "Người dùng"),
                 "MANUAL",
@@ -2643,13 +2662,13 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
 
     private static string FmtNum(decimal? v)
     {
-        if (v is null) return "—";
+        if (v is null) return "";
         return v.Value == decimal.Truncate(v.Value) ? v.Value.ToString("0") : v.Value.ToString("0.#");
     }
 
     private static string FmtSigned(decimal? v)
     {
-        if (v is null) return "—";
+        if (v is null) return "";
         var n = FmtNum(v);
         return v >= 0 ? $"+{n}" : n;
     }
@@ -2657,7 +2676,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
     private static string? SizePair(decimal? w, decimal? l)
     {
         if (w is null && l is null) return null;
-        return $"{FmtNum(w)} × {FmtNum(l)} mm";
+        return $"{string.Join(" × ", new[] { w, l }.Where(value => value.HasValue).Select(FmtNum))} mm";
     }
 
     private static string FmtDuration(TimeSpan d)
