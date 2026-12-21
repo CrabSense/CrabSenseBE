@@ -86,6 +86,21 @@ public FarmLotServiceTests()
     }
 
     [Theory]
+    [InlineData("5.001", null, null)]
+    [InlineData("1", "1000.01", null)]
+    [InlineData("1", null, "1000.01")]
+    public async Task CreateLot_RejectsWeightAboveOneKilogramPerCrab(string total, string? min, string? max)
+    {
+        var request = new CreateCrabLotRequest(Name: "Lô kiểm tra", SupplierName: "Nhà cung cấp", Quantity: 5,
+            TotalWeightKg: decimal.Parse(total, System.Globalization.CultureInfo.InvariantCulture),
+            WeightMinGram: min is null ? null : decimal.Parse(min, System.Globalization.CultureInfo.InvariantCulture),
+            WeightMaxGram: max is null ? null : decimal.Parse(max, System.Globalization.CultureInfo.InvariantCulture));
+        var action = () => Create().CreateLotAsync(request);
+        (await action.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
+        _uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
     [InlineData("12.5004", null, null)]
     [InlineData("12.5", "150.123", null)]
     [InlineData("12.5", null, "200.001")]
@@ -750,7 +765,7 @@ public async Task CreateLot_DerivedCostExceedsPrecision_IsRejectedWithoutPersist
 
     var request = new CreateCrabLotRequest(
         Name: "Derived cost overflow",
-        Quantity: 999,
+        Quantity: 2000,
         SupplierName: "Supplier A",
         LotCode: "LOT-COST-OVERFLOW",
         TotalWeightKg: 2000m,
