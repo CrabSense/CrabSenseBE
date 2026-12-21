@@ -122,6 +122,9 @@ internal static class AuthorizationFixtureExtensions
         IEnumerable<FarmManagerAssignment> managers,
         IEnumerable<FarmStaffAssignment> staff)
     {
+        uow.Setup(x => x.CrabLotAreaInspections)
+            .Returns(AuthorizationRepository(() => Array.Empty<CrabLotAreaInspection>()).Object);
+
         uow.Setup(x => x.Users)
             .Returns(AuthorizationRepository(() => users).Object);
 

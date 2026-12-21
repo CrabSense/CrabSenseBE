@@ -124,6 +124,9 @@ public sealed partial class CrabLotInspectionService
 
         // A rejected Staff report may be taken over by its responsible
         // Manager. Reuse that assignment so its report history stays intact.
+        if (await _uow.CrabLotAreaInspections.AnyAsync(x => x.CrabLotId == lot.Id, ct))
+            throw AppException.Conflict("Lô đang được kiểm tra theo khu.");
+
         var assignments = (await _uow.CrabLotInspectionAssignments.FindAsync(
                 item => item.CrabLotId == lot.Id,
                 ct))
@@ -354,7 +357,7 @@ public sealed partial class CrabLotInspectionService
                     assignment.CrabLotId == crabLotId,
                 ct);
 
-        if (inspectionExists)
+        if (inspectionExists || await _uow.CrabLotAreaInspections.AnyAsync(x => x.CrabLotId == crabLotId, ct))
         {
             throw AppException.Conflict(
                 "An inspection assignment already exists for this crab lot. " +

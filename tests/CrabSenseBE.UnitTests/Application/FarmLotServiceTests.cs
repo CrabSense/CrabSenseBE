@@ -20,6 +20,8 @@ public class FarmLotServiceTests
 
 public FarmLotServiceTests()
 {
+    _uow.Setup(x => x.CrabLotAreaInspections)
+            .Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() => Array.Empty<CrabLotAreaInspection>()).Object);
     _uow.SetupSerializableExecution<
         ApiResponse<CrabLotDto>>();
 
