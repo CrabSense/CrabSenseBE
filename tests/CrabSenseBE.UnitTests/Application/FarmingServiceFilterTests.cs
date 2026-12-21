@@ -20,6 +20,53 @@ public class FarmingServiceFilterTests
     private readonly Mock<CrabSenseBE.Application.Interfaces.IBoxQrService> _qr = new();
     private readonly Mock<IPublicImageStorage> _images = new();
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task CrabLifecycle_DistinguishesVerifiedMoltTimeAndHistoricalWeight(
+        bool aiConfirmed, bool hasWeightHistory)
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var detectedAt = new DateTime(2026, 12, 19, 7, 9, 0, DateTimeKind.Utc);
+        var recordedAt = detectedAt.AddMinutes(3);
+        var crab = new Crab { Code = "CRAB-TEST", StockedAt = detectedAt.AddDays(-2),
+            InitialWeightGram = 90, WeightGram = 123 };
+        var manager = new AppUser { Username = "manager-test", FullName = "Manager kiểm thử" };
+        db.AddRange(crab, manager, new MoltingRecord
+        {
+            CrabId = crab.Id, Source = "harvest-assignment", MoltTime = detectedAt,
+            CompletedAt = aiConfirmed ? recordedAt : null, WeightAfterGram = 123
+        }, new Alert
+        {
+            ReviewCrabId = crab.Id, IncidentType = "crab_molting", CreatedAt = detectedAt,
+            Status = AlertStatus.Resolved, ResolvedBy = manager.Id, ResolvedAt = recordedAt,
+            ResolutionReason = aiConfirmed ? "Molt confirmed" : "AI false positive"
+        }, new CrabWeightHistory
+        {
+            CrabId = crab.Id, MeasuredAt = detectedAt.AddMinutes(1), WeightGram = 123
+        });
+        if (hasWeightHistory)
+            db.Add(new CrabWeightHistory
+            {
+                CrabId = crab.Id, MeasuredAt = detectedAt.AddDays(-1), WeightGram = 100
+            });
+        await db.SaveChangesAsync();
+
+        var service = new FarmingService(new UnitOfWork(db), _qr.Object, _images.Object);
+        var timeline = (await service.GetCrabLifecycleEventsAsync(crab.Id, eventType: "MOLT_COMPLETE")).Data!;
+        var molt = Assert.Single(timeline.Items);
+        Assert.Equal(detectedAt, molt.OccurredAt);
+        Assert.Equal(aiConfirmed ? "Hoàn tất lột xác" : "Xác nhận cua đã lột", molt.Title);
+        var metadata = molt.Metadata!;
+        Assert.Equal(aiConfirmed ? "ai_confirmed" : "unknown", metadata["shellExitStatus"]);
+        Assert.Equal(hasWeightHistory ? 100m : 90m, metadata["weightBefore"]);
+        Assert.Equal(hasWeightHistory ? "history" : "stocking", metadata["weightBeforeSource"]);
+        if (aiConfirmed)
+            Assert.Equal(manager.Id, molt.Actor.Id);
+    }
+
     [Fact]
     public async Task CrabLifecycle_MergesHarvestStatusAndReturnsOnlyTheCrabsPhotos()
     {
