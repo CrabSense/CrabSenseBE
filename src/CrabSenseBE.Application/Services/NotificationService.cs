@@ -306,7 +306,8 @@ public partial class NotificationService : INotificationService
             .Distinct()
             .ToArray();
         if (critical) roles = [UserRole.FarmAdministrator, UserRole.FarmManager, UserRole.FarmStaff];
-        if (code == NotificationTypeCodes.CrabMolting) roles = [UserRole.FarmManager];
+        if (code == NotificationTypeCodes.CrabMolting ||
+            code == NotificationTypeCodes.CrabLotAreaInspectionOverdue) roles = [UserRole.FarmManager];
         var equipmentDisconnect = NotificationTypeCodes.EquipmentDisconnectTypes.Contains(code);
         if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
         if (code is NotificationTypeCodes.RailCaptureFailed or NotificationTypeCodes.RailAiFailed)
@@ -332,7 +333,9 @@ public partial class NotificationService : INotificationService
         }
 
         var values = BuildTokens(code, message, severity, tokens);
-        var title = tokens is not null && tokens.TryGetValue("targetType", out var targetKind)
+        var title = code == NotificationTypeCodes.CrabLotAreaInspectionOverdue
+            ? "Nhắc kiểm tra lô cua quá 10 phút"
+            : tokens is not null && tokens.TryGetValue("targetType", out var targetKind)
             && targetKind == "crab_lot_stocking"
             ? "Phân công thả cua vào hộp"
             : tokens?.GetValueOrDefault("targetType") == "crab_lot_area_inspection"
