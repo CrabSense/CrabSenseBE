@@ -2034,4 +2034,37 @@ private void VerifyStaffInspectionPreservedInboundData()
         _createdReports.Single().ActualDeadOnArrival.Should().Be(1);
     }
 
+    [Fact]
+    public async Task AreaReassignment_NotifiesPreviousAndNewStaff_AndSkipsManagerRecipient()
+    {
+        SetupStaffInspectionAuthorization();
+        _lotAreas.Single(x => x.FarmingAreaId == _areaA).PlannedQuantity = 40;
+        _lotAreas.Single(x => x.FarmingAreaId == _areaB).PlannedQuantity = 60;
+        var tasks = new List<CrabLotAreaInspection>();
+        var repo = AuthorizationRepository(() => tasks);
+        repo.Setup(x => x.AddAsync(It.IsAny<CrabLotAreaInspection>(), It.IsAny<CancellationToken>()))
+            .Callback<CrabLotAreaInspection, CancellationToken>((task, _) => tasks.Add(task))
+            .Returns(Task.CompletedTask);
+        _uow.Setup(x => x.CrabLotAreaInspections).Returns(repo.Object);
+        _uow.SetupSerializableExecution<CrabLotAreaInspection>();
+        var notifications = new Mock<INotificationService>();
+        notifications.Setup(x => x.NotifyAsync(It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string?>(),
+            It.IsAny<IReadOnlyDictionary<string, string?>?>(), It.IsAny<CancellationToken>(),
+            It.IsAny<IReadOnlyCollection<Guid>?>())).Returns(Task.CompletedTask);
+        var service = new CrabLotInspectionService(_uow.Object, _currentUser.Object, notifications.Object);
+        var task = await service.AssignAreaInspectionAsync(_lot.Id, _areaA, new(_staffAId, null), default);
+        await service.AssignAreaInspectionAsync(_lot.Id, _areaA, new(_managerId, task.Version), default);
+        notifications.Verify(x => x.NotifyAsync(NotificationTypeCodes.AssignmentChanged, It.IsAny<string>(),
+            null, _areaA, null,
+            It.Is<IReadOnlyDictionary<string, string?>?>(t => t != null &&
+                t["targetType"] == "crab_lot_area_inspection_revoked"),
+            It.IsAny<CancellationToken>(),
+            It.Is<IReadOnlyCollection<Guid>?>(ids => ids != null && ids.Count == 1 && ids.Contains(_staffAId))),
+            Times.Once);
+        notifications.Verify(x => x.NotifyAsync(NotificationTypeCodes.AssignmentAssigned, It.IsAny<string>(),
+            null, _areaA, null, It.IsAny<IReadOnlyDictionary<string, string?>?>(),
+            It.IsAny<CancellationToken>(), It.Is<IReadOnlyCollection<Guid>?>(ids =>
+                ids != null && ids.Count == 1 && ids.Contains(_managerId))), Times.Never);
+    }
 }

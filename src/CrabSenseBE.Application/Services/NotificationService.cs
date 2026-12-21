@@ -333,7 +333,9 @@ public partial class NotificationService : INotificationService
         }
 
         var values = BuildTokens(code, message, severity, tokens);
-        var title = code == NotificationTypeCodes.CrabLotAreaInspectionOverdue
+        var title = tokens?.GetValueOrDefault("targetType") == "crab_lot_area_inspection_revoked"
+            ? "Thu hồi phân công kiểm tra lô cua"
+            : code == NotificationTypeCodes.CrabLotAreaInspectionOverdue
             ? "Nhắc kiểm tra lô cua quá 10 phút"
             : tokens is not null && tokens.TryGetValue("targetType", out var targetKind)
             && targetKind == "crab_lot_stocking"

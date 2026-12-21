@@ -67,6 +67,8 @@ public sealed partial class CrabLotInspectionService
     {
         string? lotCode = null;
         var notify = false;
+        Guid? revokedStaff = null;
+        string? areaName = null;
         var assigned = await _uow.ExecuteSerializableAsync(async token =>
         {
             var (context, areas) = await AreaContextAsync(lotId, token);
@@ -84,6 +86,10 @@ public sealed partial class CrabLotInspectionService
             var tasks = (await _uow.CrabLotAreaInspections.FindAsync(x => x.CrabLotId == lotId, token)).ToList();
             var task = tasks.SingleOrDefault(x => x.FarmingAreaId == areaId);
             var previousStaff = task?.StaffUserId;
+            revokedStaff = previousStaff != request.StaffUserId && previousStaff != context.Manager.Id
+                ? previousStaff : null;
+            if (revokedStaff.HasValue)
+                areaName = (await _uow.FarmingAreas.GetByIdAsync(areaId, token))?.Name;
             if (task is null)
             {
                 if (request.ExpectedVersion.HasValue) throw AppException.Conflict("Phân công đã thay đổi.");
@@ -117,6 +123,28 @@ public sealed partial class CrabLotInspectionService
             notify = previousStaff != request.StaffUserId;
             return task;
         }, ct);
+
+        if (revokedStaff is Guid previous && _notifications is not null)
+        {
+            try
+            {
+                await _notifications.NotifyAsync(
+                    NotificationTypeCodes.AssignmentChanged,
+                    $"Quyền kiểm tra lô {lotCode} tại {areaName ?? "khu đã giao"} đã được quản lý thu hồi. Nhiệm vụ không còn được giao cho bạn.",
+                    areaId: assigned.FarmingAreaId,
+                    tokens: new Dictionary<string, string?>
+                    {
+                        ["targetType"] = "crab_lot_area_inspection_revoked",
+                        ["targetId"] = assigned.Id.ToString()
+                    },
+                    ct: CancellationToken.None, recipientUserIds: [previous]);
+            }
+            catch (Exception exception)
+            {
+                _logger?.LogError(exception, "Failed to notify previous staff {StaffId} of revoked inspection {TaskId}.",
+                    previous, assigned.Id);
+            }
+        }
 
         if (notify && assigned.StaffUserId != assigned.ManagerUserId && _notifications is not null)
         {
