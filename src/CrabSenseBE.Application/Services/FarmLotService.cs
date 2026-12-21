@@ -1625,8 +1625,8 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
         CancellationToken ct)
     {
         return await _uow.CrabLotInspectionAssignments.AnyAsync(
-            assignment => assignment.CrabLotId == crabLotId,
-            ct);
+            assignment => assignment.CrabLotId == crabLotId, ct)
+            || await _uow.CrabLotAreaInspections.AnyAsync(x => x.CrabLotId == crabLotId, ct);
     }
 
 

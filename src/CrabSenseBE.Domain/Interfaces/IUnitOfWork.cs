@@ -14,6 +14,7 @@ public interface IUnitOfWork : IDisposable
     IRepository<CrabLot> CrabLots { get; }
     IRepository<CrabLotCreateReceipt> CrabLotCreateReceipts { get; }
     IRepository<CrabLotArea> CrabLotAreas { get; }
+    IRepository<CrabLotAreaInspection> CrabLotAreaInspections { get; }
     IRepository<CrabLotAreaReviewItem> CrabLotAreaReviewItems { get; }
 
     /// <summary>

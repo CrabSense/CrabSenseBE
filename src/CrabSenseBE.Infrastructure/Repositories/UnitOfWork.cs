@@ -43,6 +43,10 @@ public class UnitOfWork : IUnitOfWork
     private IRepository<CrabLotArea>? _crabLotAreas;
     public IRepository<CrabLotArea> CrabLotAreas => _crabLotAreas ??= new GenericRepository<CrabLotArea>(_context);
 
+    private IRepository<CrabLotAreaInspection>? _crabLotAreaInspections;
+    public IRepository<CrabLotAreaInspection> CrabLotAreaInspections =>
+        _crabLotAreaInspections ??= new GenericRepository<CrabLotAreaInspection>(_context);
+
     private IRepository<CrabLotAreaReviewItem>? _crabLotAreaReviewItems;
     public IRepository<CrabLotAreaReviewItem> CrabLotAreaReviewItems =>
         _crabLotAreaReviewItems ??= new GenericRepository<CrabLotAreaReviewItem>(_context);

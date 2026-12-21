@@ -262,6 +262,8 @@ public sealed class CrabLotCloseSnapshotTests
         crabs ??= new List<Crab>();
         moltingRecords ??= Array.Empty<MoltingRecord>();
         var uow = new Mock<IUnitOfWork>();
+        uow.Setup(x => x.CrabLotAreaInspections)
+            .Returns(AuthorizationFixtureExtensions.AuthorizationRepository(() => Array.Empty<CrabLotAreaInspection>()).Object);
         uow.SetupSerializableExecution<
     ApiResponse<CrabLotDto>>();
 

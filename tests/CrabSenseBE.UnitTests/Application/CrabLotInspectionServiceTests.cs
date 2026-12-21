@@ -1994,4 +1994,44 @@ private void VerifyStaffInspectionPreservedInboundData()
 
     _lot.ClosedAt.Should().BeNull();
 }
+    [Fact]
+    public async Task AreaInspections_RequireEachAreaApproval_AndRevokeFormerStaff()
+    {
+        SetupStaffInspectionAuthorization();
+        _lotAreas.Single(x => x.FarmingAreaId == _areaA).PlannedQuantity = 40;
+        _lotAreas.Single(x => x.FarmingAreaId == _areaB).PlannedQuantity = 60;
+        var tasks = new List<CrabLotAreaInspection>();
+        var repo = AuthorizationRepository(() => tasks);
+        repo.Setup(x => x.AddAsync(It.IsAny<CrabLotAreaInspection>(), It.IsAny<CancellationToken>()))
+            .Callback<CrabLotAreaInspection, CancellationToken>((task, _) =>
+            {
+                task.Id = Guid.NewGuid();
+                tasks.Add(task);
+            }).Returns(Task.CompletedTask);
+        _uow.Setup(x => x.CrabLotAreaInspections).Returns(repo.Object);
+        _uow.SetupSerializableExecution<CrabLotAreaInspection>();
+
+        var first = await _service.AssignAreaInspectionAsync(_lot.Id, _areaA,
+            new(_staffAId, null), default);
+        var second = await _service.AssignAreaInspectionAsync(_lot.Id, _areaB,
+            new(_staffBId, null), default);
+        SetInspectionActor(_staffAId);
+        await _service.SubmitAreaInspectionAsync(first.Id, new(first.Version, 40, 1, "Good", null), default);
+        SetInspectionActor(_managerId);
+        await _service.ReviewAreaInspectionAsync(_lot.Id, _areaA, new(first.Version, true, null), default);
+        _lot.Status.Should().Be(CrabLotStatuses.Pending);
+        await _service.AssignAreaInspectionAsync(_lot.Id, _areaB, new(_managerId, second.Version), default);
+        SetInspectionActor(_staffBId);
+        var formerStaff = () => _service.SubmitAreaInspectionAsync(second.Id,
+            new(second.Version, 60, 0, "Good", null), default);
+        (await formerStaff.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(403);
+        SetInspectionActor(_managerId);
+        await _service.SubmitManagerAreaInspectionAsync(_lot.Id, _areaB,
+            new(second.Version, 60, 0, "Good", null), default);
+        await _service.ReviewAreaInspectionAsync(_lot.Id, _areaB, new(second.Version, true, null), default);
+        _lot.Status.Should().Be(CrabLotStatuses.Allocating);
+        _createdReports.Should().ContainSingle().Which.ActualQuantity.Should().Be(100);
+        _createdReports.Single().ActualDeadOnArrival.Should().Be(1);
+    }
+
 }
