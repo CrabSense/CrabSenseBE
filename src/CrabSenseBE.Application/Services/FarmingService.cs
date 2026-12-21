@@ -2208,14 +2208,37 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
         var molts = (await _uow.MoltingRecords.FindAsync(m => m.CrabId == crabId, ct))
             .OrderBy(m => m.MoltTime)
             .ToList();
+        var confirmedMolts = molts.Count == 0 ? Array.Empty<Alert>() :
+            await _uow.Alerts.FindAsync(a => a.ReviewCrabId == crabId
+                && a.IncidentType == "crab_molting" && a.Status == AlertStatus.Resolved
+                && a.ResolutionReason == "Molt confirmed" && a.ResolvedAt != null, ct);
+        var aiConfirmations = confirmedMolts.ToLookup(a => a.CreatedAt);
         var moltNo = 0;
         foreach (var m in molts)
         {
             moltNo++;
             var resultLabel = MoltResultVi(m.Result);
-            var completedAt = m.CompletedAt ?? m.MoltTime;
+            var successful = string.Equals(m.Result, "success", StringComparison.OrdinalIgnoreCase);
+            var observedDuringHarvest = m.Source is "harvest-assignment" or "harvest-direct" or "mortality-observation";
+            var aiConfirmation = successful && !m.IsVoided
+                ? aiConfirmations[m.MoltTime].Where(a => m.BoxId == null ||
+                    Guid.TryParse(a.SourceId, out var alertBoxId) && alertBoxId == m.BoxId)
+                    .OrderByDescending(a => a.ResolvedAt).FirstOrDefault()
+                : null;
+            var shellExitUnknown = successful && observedDuringHarvest && aiConfirmation is null;
+            var completedAt = aiConfirmation?.CreatedAt ?? m.CompletedAt ?? m.MoltTime;
             var startedAt = m.StartedAt;
-            var duration = startedAt is DateTime st ? completedAt - st : (TimeSpan?)null;
+            var duration = !shellExitUnknown && startedAt is DateTime st ? completedAt - st : (TimeSpan?)null;
+            // Dữ liệu cũ có thể thiếu số đo trước lột. Chỉ dùng số cân đã ghi trước mốc sự kiện.
+            var previousWeight = m.WeightBeforeGram is null && observedDuringHarvest
+                ? weights.LastOrDefault(w => w.MeasuredAt < (startedAt ?? completedAt) && w.WeightGram > 0)
+                : null;
+            var initialWeight = m.WeightBeforeGram is null && observedDuringHarvest && previousWeight is null
+                && crab.StockedAt < (startedAt ?? completedAt) && crab.InitialWeightGram > 0
+                ? crab.InitialWeightGram
+                : null;
+            var weightBefore = m.WeightBeforeGram ?? previousWeight?.WeightGram ?? initialWeight;
+            var weightBeforeSource = previousWeight is not null ? "history" : initialWeight is not null ? "stocking" : null;
             if (startedAt is DateTime start && start < completedAt.AddMinutes(-1))
             {
                 events.Add(new CrabLifecycleEventDto(
@@ -2237,11 +2260,13 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             events.Add(new CrabLifecycleEventDto(
                 $"MLC-{m.Id:N}",
                 crab.Id, crabCode, "MOLT_COMPLETE", completedAt,
-                string.Equals(m.Result, "success", StringComparison.OrdinalIgnoreCase)
-                    ? "Hoàn tất lột xác" : "Ghi nhận lột xác chưa thành công",
+                successful ? (shellExitUnknown ? "Xác nhận cua đã lột" : "Hoàn tất lột xác")
+                    : "Ghi nhận lột xác chưa thành công",
                 string.Join(" • ", parts),
                 Loc(m.BoxId) ?? LocAt(completedAt),
-                Actor(m.Source == "ai" ? "AI" : "USER", null, m.Source == "ai" ? "AI System" : "Người dùng"),
+                aiConfirmation is not null
+                    ? Actor("USER", aiConfirmation.ResolvedBy, FirstNonEmpty(ActorName(aiConfirmation.ResolvedBy), "Người dùng")!)
+                    : Actor(m.Source == "ai" ? "AI" : "USER", null, m.Source == "ai" ? "AI System" : "Người dùng"),
                 MapSource(m.Source, !string.IsNullOrWhiteSpace(m.CameraId)),
                 m.CameraId,
                 Changes(
@@ -2253,7 +2278,11 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                     ("result", m.Result),
                     ("resultLabel", resultLabel),
                     ("durationMinutes", duration is TimeSpan td ? (int)td.TotalMinutes : null),
-                    ("weightBefore", m.WeightBeforeGram),
+                    ("shellExitStatus", shellExitUnknown ? "unknown" : aiConfirmation is not null ? "ai_confirmed" : null),
+                    ("aiDetectedAt", aiConfirmation?.CreatedAt),
+                    ("confirmedAt", aiConfirmation?.ResolvedAt),
+                    ("weightBefore", weightBefore),
+                    ("weightBeforeSource", weightBeforeSource),
                     ("weightAfter", m.WeightAfterGram),
                     ("widthBefore", m.ShellWidthBeforeMm),
                     ("widthAfter", m.ShellWidthAfterMm),
