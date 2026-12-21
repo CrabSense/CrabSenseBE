@@ -117,14 +117,14 @@ public partial class FrozenStorageService
         _uow.FrozenLots.Update(lot);
 
         var notes = NormalizeOptionalText(request.Notes);
-        if (notes?.Contains("[FC snapshot]", StringComparison.OrdinalIgnoreCase) == true)
-            throw AppException.BadRequest("Reserved barcode marker in notes.");
+        if (ContainsFrozenSnapshotMarker(notes))
+            throw AppException.BadRequest("Ghi chú chứa ký hiệu dành riêng của hệ thống.");
         if (type == FrozenStorageTransactionType.Outbound)
         {
             var items = await _uow.FrozenCrabItems.FindAsync(x => x.FrozenLotId == lot.Id && x.StockState == "Available", ct);
-            var codes = items.Select(x => x.BarcodeValue).OrderBy(x => x).ToArray();
-            if (codes.Length > 0)
-                notes = $"{notes}\n[FC snapshot] {string.Join(",", codes)}".Trim();
+            var ids = items.Select(x => x.Id).Order().ToArray();
+            if (ids.Length > 0)
+                notes = $"{notes}\n{FrozenItemSnapshotPrefix}{string.Join(",", ids)}".Trim();
         }
         var transaction = new FrozenStorageTransaction
         {
@@ -326,14 +326,14 @@ public partial class FrozenStorageService
 
             if (pendingItems.Count > 0)
             {
-                // Mỗi barcode chỉ được nhận một lần trong cùng phiếu nhập.
+                // Mỗi con cua chỉ được nhận một lần trong cùng phiếu nhập.
                 if (selectedIds.Count != selectedIds.Distinct().Count())
                     throw AppException.BadRequest(
-                        "Danh sách barcode nhập kho bị trùng.");
+                        "Danh sách cua nhập kho bị trùng.");
 
                 if (selectedIds.Count != request.ActualQuantity)
                     throw AppException.Conflict(
-                        "Số barcode nhập kho phải khớp số lượng thực nhập.");
+                        "Số cua trong danh sách phải khớp số lượng thực nhập.");
 
                 var selectedItems = pendingItems
                     .Where(item => selectedIds.Contains(item.Id))
@@ -341,7 +341,7 @@ public partial class FrozenStorageService
 
                 if (selectedItems.Count != selectedIds.Count)
                     throw AppException.Conflict(
-                        "Có barcode không thuộc lot này hoặc không còn PendingInbound.");
+                        "Có cua không thuộc lô này hoặc không còn chờ nhập.");
 
                 var selectedWeightKg = decimal.Round(
                     selectedItems.Sum(item => item.WeightGram) / 1000m,
@@ -350,9 +350,9 @@ public partial class FrozenStorageService
 
                 if (selectedWeightKg != actualWeight)
                     throw AppException.Conflict(
-                        "Tổng trọng lượng barcode không khớp trọng lượng thực nhập.");
+                        "Tổng trọng lượng cua không khớp trọng lượng thực nhập.");
 
-                // Chỉ tại bước thực thi phiếu nhập đã duyệt mới tính barcode là tồn kho.
+                // Chỉ tính cua vào tồn kho khi thực thi phiếu nhập đã duyệt.
                 foreach (var item in selectedItems)
                     ConfirmFrozenItem(item, lot, DateTime.UtcNow);
             }
@@ -360,38 +360,42 @@ public partial class FrozenStorageService
             {
                 if (selectedIds.Count != 0)
                     throw AppException.Conflict(
-                        "Lô không còn barcode PendingInbound để nhập.");
+                        "Lô không còn cua chờ nhập.");
 
-                // Giữ nguyên luồng nhập tồn tổng hợp cũ cho lot chưa dùng barcode.
+                // Giữ luồng nhập tồn tổng hợp cho lô chưa theo dõi từng con.
                 if (trackedItems.Count != 0)
                     throw AppException.Conflict(
-                        "Lô đã đăng ký barcode; không thể nhập tồn tổng hợp.");
+                        "Lô đã theo dõi từng con; không thể nhập tồn tổng hợp.");
             }
         }
         else if (trackedItems.Count != 0 || lot.HarvestVoucherId.HasValue)
         {
             if (trackedItems.Count == 0)
-                throw AppException.Conflict("Cần đăng ký barcode cho lô có nguồn thu hoạch trước khi xuất.");
+                throw AppException.Conflict("Cần có danh sách cua của lô có nguồn thu hoạch trước khi xuất.");
             if (trackedItems.Any(
         x => x.StockState is not ("Available" or "Dispatched" or "PendingInbound")))
                 throw AppException.Conflict(
-                    "Cần đối soát barcode legacy trước khi xuất kho.");
+                    "Cần đối soát danh sách cua của lô cũ trước khi xuất kho.");
             var available = trackedItems.Where(x => x.StockState == "Available").ToList();
             var snapshot = transaction.Notes?.Split('\n').LastOrDefault();
-            const string prefix = "[FC snapshot] ";
-            if (snapshot?.StartsWith(prefix, StringComparison.Ordinal) == true &&
-                snapshot[prefix.Length..] != string.Join(",", available.Select(x => x.BarcodeValue).OrderBy(x => x)))
-                throw AppException.Conflict("Danh sách barcode đã thay đổi, cần đối soát lại phiếu.");
+            var snapshotChanged =
+                snapshot?.StartsWith(FrozenItemSnapshotPrefix, StringComparison.Ordinal) == true
+                    ? snapshot[FrozenItemSnapshotPrefix.Length..] != string.Join(",", available.Select(x => x.Id).Order())
+                    // Phiếu đã lập ở phiên bản cũ vẫn kiểm tra được snapshot cũ.
+                    : snapshot?.StartsWith(LegacyFrozenSnapshotPrefix, StringComparison.Ordinal) == true &&
+                        snapshot[LegacyFrozenSnapshotPrefix.Length..] != string.Join(",", available.Select(x => x.BarcodeValue).OrderBy(x => x));
+            if (snapshotChanged)
+                throw AppException.Conflict("Danh sách cua đã thay đổi, cần đối soát lại phiếu.");
             if (available.Count != lot.Quantity || decimal.Round(available.Sum(x => x.WeightGram) / 1000m, 3, MidpointRounding.AwayFromZero) != lot.WeightKg)
-                throw AppException.Conflict("Tồn barcode không khớp tồn lô; cần đối soát.");
+                throw AppException.Conflict("Danh sách cua không khớp tồn lô; cần đối soát.");
             if (selectedIds.Count != request.ActualQuantity || selectedIds.Distinct().Count() != selectedIds.Count)
-                throw AppException.BadRequest("Chọn đúng số barcode thực tế xuất kho, không trùng.");
+                throw AppException.BadRequest("Danh sách cua xuất kho phải đủ số lượng và không trùng.");
             var selected = available.Where(x => selectedIds.Contains(x.Id)).ToList();
             if (selected.Count != selectedIds.Count || decimal.Round(selected.Sum(x => x.WeightGram) / 1000m, 3, MidpointRounding.AwayFromZero) != actualWeight)
-                throw AppException.Conflict("Barcode không khả dụng, sai lô hoặc không khớp trọng lượng xuất.");
+                throw AppException.Conflict("Có cua không khả dụng, sai lô hoặc không khớp trọng lượng xuất.");
             var remaining = available.Where(x => !selectedIds.Contains(x.Id)).ToList();
             if (decimal.Round(remaining.Sum(x => x.WeightGram) / 1000m, 3, MidpointRounding.AwayFromZero) != weightAfter)
-                throw AppException.Conflict("Trọng lượng còn lại không khớp barcode; cần đối soát làm tròn.");
+                throw AppException.Conflict("Trọng lượng còn lại không khớp danh sách cua.");
             foreach (var item in selected)
             {
                 item.StockState = "Dispatched";
@@ -401,7 +405,7 @@ public partial class FrozenStorageService
             }
         }
         else if (selectedIds.Count != 0)
-            throw AppException.BadRequest("Lô nhập tổng hợp không có barcode đã đăng ký.");
+            throw AppException.BadRequest("Lô tồn tổng hợp chưa có danh sách theo từng con.");
 
         var adjustment = new FrozenInventoryAdjustment
         {
@@ -436,10 +440,10 @@ public partial class FrozenStorageService
         transaction.Status = FrozenStorageTransactionStatus.Completed;
         if (NormalizeOptionalText(request.Notes) is { } executionNotes)
         {
-            if (executionNotes.Contains("[FC snapshot]", StringComparison.OrdinalIgnoreCase))
-                throw AppException.BadRequest("Reserved barcode marker in notes.");
+            if (ContainsFrozenSnapshotMarker(executionNotes))
+                throw AppException.BadRequest("Ghi chú chứa ký hiệu dành riêng của hệ thống.");
             var original = transaction.Notes?.Split('\n').LastOrDefault();
-            transaction.Notes = original?.StartsWith("[FC snapshot] ", StringComparison.Ordinal) == true
+            transaction.Notes = original is not null && IsFrozenSnapshotLine(original)
                 ? $"{executionNotes}\n{original}" : executionNotes;
         }
         lot.ConcurrencyVersion++;
@@ -588,14 +592,88 @@ public partial class FrozenStorageService
             await EnsureLotAreaAsync(lot, ct);
         }
         var allowed = await _areas.AreaIdsAsync(ct);
-        var rows = (await _uow.FrozenInventoryAdjustments.GetAllAsync(ct))
+        var adjustments = (await _uow.FrozenInventoryAdjustments.GetAllAsync(ct))
             .Where(item => (frozenLotId is null || item.FrozenLotId == frozenLotId)
                 && (allowed is null || allowed.Contains(item.FarmingAreaId)))
             .OrderByDescending(item => item.CreatedAt)
-            .Select(MapAdjustment)
             .ToList();
+        var rows = adjustments.Select(MapAdjustment).ToList();
+        if (frozenLotId is Guid scopedLotId && adjustments.Count != 0)
+        {
+            var transactionIds = adjustments.Select(row => row.FrozenStorageTransactionId).Distinct().ToArray();
+            var transactions = (await _uow.FrozenStorageTransactions.FindAsync(
+                tx => tx.FrozenLotId == scopedLotId && transactionIds.Contains(tx.Id), ct))
+                .ToDictionary(tx => tx.Id);
+            var voucherIds = transactions.Values.Where(tx => tx.Type == FrozenStorageTransactionType.Inbound
+                && tx.HarvestVoucherId.HasValue).Select(tx => tx.HarvestVoucherId!.Value).Distinct().ToArray();
+            var harvestLines = voucherIds.Length == 0 ? Array.Empty<HarvestLine>() :
+                await _uow.HarvestLines.FindAsync(line => voucherIds.Contains(line.HarvestVoucherId), ct);
+            var vouchersByLine = harvestLines.ToDictionary(line => line.Id, line => line.HarvestVoucherId);
+            var vouchers = voucherIds.Length == 0 ? Array.Empty<HarvestVoucher>() :
+                await _uow.HarvestVouchers.FindAsync(voucher => voucherIds.Contains(voucher.Id), ct);
+            var voucherCodes = vouchers.ToDictionary(voucher => voucher.Id, voucher => voucher.VoucherCode);
+            var items = (await _uow.FrozenCrabItems.FindAsync(item => item.FrozenLotId == scopedLotId, ct)).ToList();
+
+            rows = adjustments.Select(row =>
+            {
+                var dto = MapAdjustment(row);
+                if (!transactions.TryGetValue(row.FrozenStorageTransactionId, out var tx) ||
+                    tx.Status != FrozenStorageTransactionStatus.Completed || tx.FarmingAreaId != row.FarmingAreaId)
+                    return dto;
+                var matching = items.Where(item => tx.Type == FrozenStorageTransactionType.Outbound
+                    ? item.OutboundTransactionId == tx.Id
+                    : tx.HarvestVoucherId is Guid voucherId &&
+                        (vouchersByLine.TryGetValue(item.HarvestLineId, out var linkedVoucher)
+                            ? linkedVoucher == voucherId
+                            : voucherCodes.TryGetValue(voucherId, out var code) &&
+                                !string.IsNullOrWhiteSpace(code) && string.Equals(item.HarvestVoucherCode, code, StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+                var matchedByTime = false;
+                if (matching.Length == 0 && tx.Type == FrozenStorageTransactionType.Inbound
+                    && row.QuantityDelta > 0 && tx.PerformedAt is DateTime performedAt)
+                {
+                    // Phiếu cũ có thể thiếu liên kết nguồn. Chỉ nhận các cua được ghi cấp đông
+                    // cùng lần thực thi và bỏ qua trường hợp hai phiếu có thời điểm chồng lấn.
+                    var nearbyTransactions = transactions.Values.Count(other =>
+                        other.Type == FrozenStorageTransactionType.Inbound &&
+                        other.Status == FrozenStorageTransactionStatus.Completed &&
+                        other.PerformedAt is DateTime otherAt && Math.Abs((otherAt - performedAt).TotalSeconds) <= 10);
+                    if (nearbyTransactions == 1)
+                    {
+                        matchedByTime = true;
+                        matching = items.Where(item => item.StockState is ("Available" or "Dispatched")
+                            && Math.Abs((item.FrozenDate - performedAt).TotalSeconds) <= 5
+                            && (!vouchersByLine.TryGetValue(item.HarvestLineId, out var itemVoucherId) ||
+                                tx.HarvestVoucherId == null || itemVoucherId == tx.HarvestVoucherId)
+                            && (tx.HarvestVoucherId is not Guid knownVoucherId ||
+                                !voucherCodes.TryGetValue(knownVoucherId, out var knownCode) ||
+                                string.IsNullOrWhiteSpace(item.HarvestVoucherCode) ||
+                                string.Equals(item.HarvestVoucherCode, knownCode, StringComparison.OrdinalIgnoreCase)))
+                            .ToArray();
+                    }
+                }
+                // Chỉ hiển thị danh sách khớp với biến động đã ghi. Tồn tổng hợp cũ có thể thiếu liên kết.
+                if (matching.Length == 0 || matching.Length != Math.Abs(row.QuantityDelta) ||
+                    decimal.Round(matching.Sum(item => item.WeightGram) / 1000m, 3, MidpointRounding.AwayFromZero)
+                        != Math.Abs(row.WeightDeltaKg))
+                    return dto;
+                return dto with { MatchedByInventoryTime = matchedByTime, Crabs = matching.OrderBy(item => item.CrabCode)
+                    .Select(item => new FrozenInventoryCrabDto(item.CrabCode, item.WeightGram, item.HarvestVoucherCode)).ToArray() };
+            }).ToList();
+        }
         return ApiResponse<IEnumerable<FrozenInventoryAdjustmentDto>>.Ok(rows);
     }
+
+    private const string FrozenItemSnapshotPrefix = "[Frozen item snapshot] ";
+    private const string LegacyFrozenSnapshotPrefix = "[FC snapshot] ";
+
+    private static bool IsFrozenSnapshotLine(string line) =>
+        line.StartsWith(FrozenItemSnapshotPrefix, StringComparison.Ordinal) ||
+        line.StartsWith(LegacyFrozenSnapshotPrefix, StringComparison.Ordinal);
+
+    private static bool ContainsFrozenSnapshotMarker(string? notes) =>
+        notes?.Contains(FrozenItemSnapshotPrefix.TrimEnd(), StringComparison.OrdinalIgnoreCase) == true ||
+        notes?.Contains(LegacyFrozenSnapshotPrefix.TrimEnd(), StringComparison.OrdinalIgnoreCase) == true;
 
     public async Task<ApiResponse<IEnumerable<FrozenInventoryOpeningBalanceDto>>>
         GetOpeningBalancesAsync(CancellationToken ct = default)

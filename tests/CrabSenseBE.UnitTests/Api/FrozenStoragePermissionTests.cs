@@ -326,6 +326,52 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Inbound_history_only_matches_legacy_crabs_when_inventory_time_is_unambiguous(bool overlaps)
+    {
+        var performedAt = new DateTime(2026, 12, 19, 7, 30, 0, DateTimeKind.Utc);
+        var transaction = new FrozenStorageTransaction
+        {
+            FrozenLotId = LotA, FarmingAreaId = AreaA, Type = FrozenStorageTransactionType.Inbound,
+            Status = FrozenStorageTransactionStatus.Completed, PerformedAt = performedAt
+        };
+        _transactions.Add(transaction);
+        _adjustments.Add(new FrozenInventoryAdjustment
+        {
+            FrozenLotId = LotA, FarmingAreaId = AreaA, FrozenStorageTransactionId = transaction.Id,
+            QuantityDelta = 1, WeightDeltaKg = 0.123m
+        });
+        if (overlaps)
+        {
+            var other = new FrozenStorageTransaction
+            {
+                FrozenLotId = LotA, FarmingAreaId = AreaA, Type = FrozenStorageTransactionType.Inbound,
+                Status = FrozenStorageTransactionStatus.Completed, PerformedAt = performedAt.AddSeconds(3)
+            };
+            _transactions.Add(other);
+            _adjustments.Add(new FrozenInventoryAdjustment
+            {
+                FrozenLotId = LotA, FarmingAreaId = AreaA, FrozenStorageTransactionId = other.Id,
+                QuantityDelta = 1, WeightDeltaKg = 0.123m
+            });
+        }
+        _items.AddRange([
+            new FrozenCrabItem { FrozenLotId = LotA, CrabCode = "CRAB-LEGACY-MATCH",
+                FrozenDate = performedAt.AddMilliseconds(150), StockState = "Dispatched", WeightGram = 123 },
+            new FrozenCrabItem { FrozenLotId = LotA, CrabCode = "CRAB-OLDER",
+                FrozenDate = performedAt.AddDays(-1), StockState = "Available", WeightGram = 123 }
+        ]);
+
+        using var response = await _api.SendAsync(AppRoles.FarmManager, ManagerA, HttpMethod.Get,
+            $"/api/frozen-inventory-adjustments?frozenLotId={LotA}");
+        Assert.Equal(200, (int)response.StatusCode);
+        var json = await response.Content.ReadAsStringAsync();
+        Assert.Equal(!overlaps, json.Contains("CRAB-LEGACY-MATCH", StringComparison.Ordinal));
+        Assert.DoesNotContain("CRAB-OLDER", json);
+    }
+
+    [Theory]
     [InlineData(1, 200)]
     [InlineData(2, 500)]
     public async Task Outbound_rejects_partial_dispatch_even_with_reason(
@@ -415,6 +461,7 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             Id = Guid.NewGuid(),
             FrozenLotId = LotA,
             BarcodeValue = "FC-A",
+            CrabCode = "CRAB-OUT-A",
             WeightGram = 200,
             StockState = "Available"
         };
@@ -423,6 +470,7 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             Id = Guid.NewGuid(),
             FrozenLotId = LotA,
             BarcodeValue = "FC-B",
+            CrabCode = "CRAB-OUT-B",
             WeightGram = 300,
             StockState = "Available"
         };
@@ -446,7 +494,7 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         Assert.Equal(200, (int)created.StatusCode);
         Assert.Single(_transactions);
         var transaction = Assert.Single(_transactions);
-        Assert.EndsWith("[FC snapshot] FC-A,FC-B", transaction.Notes);
+        Assert.EndsWith($"[Frozen item snapshot] {string.Join(",", new[] { a.Id, b.Id }.Order())}", transaction.Notes);
         Assert.Equal(FrozenStorageTransactionStatus.PendingApproval, transaction.Status);
         Assert.False(_lotA.IsOpenForInbound);
         Assert.Equal(2, _lotA.Quantity);
@@ -477,12 +525,14 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         Assert.Equal(2, _lotA.Quantity);
         Assert.Empty(_adjustments);
 
-        b.BarcodeValue = "FC-CHANGED";
+        var originalSnapshot = transaction.Notes;
+        transaction.Notes = $"[Frozen item snapshot] {Guid.NewGuid()}";
         using (var stale = await _api.SendAsync(AppRoles.FarmStaff, StaffA, HttpMethod.Post,
             $"/api/frozen-storage-transactions/{transaction.Id}/execute",
             new StringContent(executeJson, Encoding.UTF8, "application/json")))
             Assert.Equal(409, (int)stale.StatusCode);
-        b.BarcodeValue = "FC-B";
+        transaction.Notes = originalSnapshot;
+        b.BarcodeValue = "FC-CHANGED";
         using var executed = await _api.SendAsync(
             AppRoles.FarmStaff,
             StaffA,
@@ -506,6 +556,14 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             new StringContent(executeJson, Encoding.UTF8, "application/json"));
         Assert.Equal(409, (int)replay.StatusCode);
         Assert.Single(_adjustments);
+        using var history = await _api.SendAsync(AppRoles.FarmManager, ManagerA, HttpMethod.Get,
+            $"/api/frozen-inventory-adjustments?frozenLotId={LotA}");
+        Assert.Equal(200, (int)history.StatusCode);
+        var historyJson = await history.Content.ReadAsStringAsync();
+        Assert.Contains("CRAB-OUT-A", historyJson);
+        Assert.Contains("CRAB-OUT-B", historyJson);
+        Assert.DoesNotContain("FC-CHANGED", historyJson);
+        Assert.DoesNotContain("Frozen item snapshot", historyJson);
     }
 
     [Theory]
