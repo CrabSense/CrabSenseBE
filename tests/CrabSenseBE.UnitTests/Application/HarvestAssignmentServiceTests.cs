@@ -2559,6 +2559,10 @@ public sealed class HarvestAssignmentServiceTests
 
             UnitOfWork.Setup(x => x.Users)
                 .Returns(CreateRepository(authorizationUsers).Object);
+            UnitOfWork.Setup(x => x.CrabWeightHistories)
+                .Returns(CreateRepository(new List<CrabWeightHistory>()).Object);
+            UnitOfWork.Setup(x => x.HarvestWeightReviews)
+                .Returns(CreateRepository(new List<HarvestWeightReview>()).Object);
 
             var managerAssignments =
                 new List<FarmManagerAssignment>

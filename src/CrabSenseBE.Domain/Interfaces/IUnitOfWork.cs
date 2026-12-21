@@ -110,6 +110,7 @@ public interface IUnitOfWork : IDisposable
     IRepository<FarmHarvestSizeVersion> FarmHarvestSizeVersions { get; }
     IRepository<HarvestAssignment> HarvestAssignments { get; }
     IRepository<HarvestAssignmentLine> HarvestAssignmentLines { get; }
+    IRepository<HarvestWeightReview> HarvestWeightReviews { get; }
     // 2026-12-01 10:03 (+07): việc kiểm tra hộp.
     IRepository<BoxInspectionAssignment> BoxInspectionAssignments { get; }
     Task<int> SaveChangesAsync(CancellationToken ct = default);

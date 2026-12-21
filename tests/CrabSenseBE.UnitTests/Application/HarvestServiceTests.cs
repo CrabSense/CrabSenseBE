@@ -278,6 +278,17 @@ public class HarvestServiceTests
             configuration = new HarvestSizeConfiguration(_uow.Object);
         }
         var service = Create(currentUser, notifications.Object, configuration);
+        var weightHistory = new Mock<IRepository<CrabWeightHistory>>();
+        weightHistory.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<CrabWeightHistory, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new CrabWeightHistory { CrabId = crabId,
+                WeightGram = sizeChanged ? 125 : 200, MeasuredAt = now.AddMinutes(-1) } });
+        _uow.Setup(x => x.CrabWeightHistories).Returns(weightHistory.Object);
+        var weightReviews = new Mock<IRepository<HarvestWeightReview>>();
+        weightReviews.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<HarvestWeightReview, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<HarvestWeightReview>());
+        _uow.Setup(x => x.HarvestWeightReviews).Returns(weightReviews.Object);
         if (newVersion is not null)
         {
             var failure = await Assert.ThrowsAsync<AppException>(
@@ -294,9 +305,17 @@ public class HarvestServiceTests
         }
 
         if (asStaff)
+        {
             notifications.Setup(n => n.NotifyAsync(NotificationTypeCodes.DirectHarvestRecorded,
                 It.IsAny<string>(), null, areaId, null, null, It.IsAny<CancellationToken>(), null))
                 .ThrowsAsync(new InvalidOperationException("Notification offline"));
+            var outlier = request with { Lines = request.Lines.Select(l => l with { WeightGram = 11 }).ToArray() };
+            var error = await Assert.ThrowsAsync<AppException>(() => service.CreateAsync(outlier));
+            Assert.Equal(409, error.StatusCode);
+            Assert.Contains("Manager duyệt", error.Message);
+            Assert.Null(committed);
+            Assert.Empty(frozenItems);
+        }
         var expires = openLot.ExpiryDate;
         openLot.ExpiryDate = now.Date.AddDays(-2);
         (await Assert.ThrowsAsync<AppException>(() => service.CreateAsync(request))).StatusCode.Should().Be(409);

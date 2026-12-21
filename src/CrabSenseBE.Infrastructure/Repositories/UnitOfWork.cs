@@ -350,6 +350,9 @@ public IRepository<CrabLotStockingSummary>
         _harvestAssignments ??= new GenericRepository<HarvestAssignment>(_context);
 
     private IRepository<HarvestAssignmentLine>? _harvestAssignmentLines;
+    private IRepository<HarvestWeightReview>? _harvestWeightReviews;
+    public IRepository<HarvestWeightReview> HarvestWeightReviews =>
+        _harvestWeightReviews ??= new GenericRepository<HarvestWeightReview>(_context);
     private IRepository<FarmHarvestSizeVersion>? _farmHarvestSizeVersions;
     public IRepository<FarmHarvestSizeVersion> FarmHarvestSizeVersions =>
         _farmHarvestSizeVersions ??= new GenericRepository<FarmHarvestSizeVersion>(_context);
