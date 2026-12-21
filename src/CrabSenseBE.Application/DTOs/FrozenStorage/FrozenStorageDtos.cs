@@ -202,6 +202,8 @@ public record FrozenStorageTransactionDto(
     DateTime? CancelledAt = null,
     string? CancellationReason = null);
 
+public record FrozenInventoryCrabDto(string CrabCode, decimal WeightGram, string? HarvestVoucherCode);
+
 public record FrozenInventoryAdjustmentDto(
     Guid Id,
     Guid FrozenLotId,
@@ -215,7 +217,9 @@ public record FrozenInventoryAdjustmentDto(
     decimal WeightAfterKg,
     Guid PerformedByUserId,
     string? Reason,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    IReadOnlyList<FrozenInventoryCrabDto>? Crabs = null,
+    bool MatchedByInventoryTime = false);
 
 public record VerifyFrozenOpeningBalanceRequest(
     int OpeningQuantity,

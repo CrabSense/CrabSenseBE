@@ -141,7 +141,8 @@ public partial class FrozenStorageService
         adjustment.WeightBeforeKg,
         adjustment.WeightAfterKg,
         adjustment.PerformedByUserId,
-        adjustment.Reason,
+        adjustment.Reason is null ? null : NormalizeOptionalText(string.Join("\n",
+            adjustment.Reason.Split('\n').Where(line => !IsFrozenSnapshotLine(line)))),
         adjustment.CreatedAt);
 
     private async Task<FrozenInventoryOpeningBalanceDto> MapOpeningBalanceAsync(
@@ -351,7 +352,7 @@ public partial class FrozenStorageService
 
         if (pendingItems.Count != lines.Count)
             throw AppException.Conflict(
-                "Số barcode PendingInbound không khớp với Harvest Lines.");
+                "Số cua chờ nhập không khớp với chi tiết phiếu thu hoạch.");
 
         var quantity = pendingItems.Count;
         var weightKg = decimal.Round(
