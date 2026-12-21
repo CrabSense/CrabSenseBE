@@ -245,6 +245,7 @@ public class AppDbContext : DbContext
 
     public DbSet<HarvestAssignmentLine> HarvestAssignmentLines
         => Set<HarvestAssignmentLine>();
+    public DbSet<HarvestWeightReview> HarvestWeightReviews => Set<HarvestWeightReview>();
     // 2026-12-01 10:03 (+07): việc kiểm tra hộp.
     public DbSet<BoxInspectionAssignment> BoxInspectionAssignments => Set<BoxInspectionAssignment>();
 
@@ -301,6 +302,15 @@ public class AppDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+        modelBuilder.Entity<HarvestWeightReview>(entity =>
+        {
+            entity.Property(x => x.CrabCode).HasMaxLength(100);
+            entity.Property(x => x.Status).HasMaxLength(20);
+            entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.Property(x => x.ReviewNote).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.FarmingAreaId, x.Status });
+            entity.HasIndex(x => new { x.CrabId, x.AssignmentLineId, x.SubmittedByUserId, x.CreatedAt });
+        });
 
         // Schema riêng — không đụng bảng Cap_Ras snake_case trong public
         modelBuilder.HasDefaultSchema("be");

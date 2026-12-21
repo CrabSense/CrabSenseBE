@@ -16,6 +16,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
     private readonly ICurrentUserService _currentUser;
     private readonly FarmAreaScope _areas;
     private readonly HarvestRecorder _harvestRecorder;
+    private readonly HarvestWeightReviewService _weightReviews;
     private readonly INotificationService _notifications;
     private readonly HarvestSizeConfiguration? _sizeConfiguration;
     private readonly IMediaStorageService? _mediaStorage;
@@ -34,6 +35,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         _uow = uow;
         _currentUser = currentUser;
         _harvestRecorder = harvestRecorder;
+        _weightReviews = new HarvestWeightReviewService(uow, currentUser);
         _areas = new FarmAreaScope(uow, currentUser);
         _notifications = notifications;
         _sizeConfiguration = sizeConfiguration;
@@ -306,6 +308,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
 
             if (result.Outcome == HarvestAssignmentOutcome.Harvested)
             {
+                if (result.WeightGram is > 10_000)
+                    throw AppException.BadRequest("Cân nặng phải lớn hơn 0 và không quá 10.000 g.");
                 if (!HarvestRecorder.IsValidCarapaceMeasurement(result.CarapaceLengthMm))
                     throw AppException.BadRequest("Chiều dài mai phải lớn hơn 0 và không quá 1.000 mm.");
 
@@ -381,7 +385,12 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
 
             EnsureAssignmentLocation(assignmentLine, crab);
             if (result.Outcome == HarvestAssignmentOutcome.Harvested)
+            {
                 EnsureHarvestTime(crab, result.HarvestedAt!.Value.UtcDateTime, now);
+                if (staffRequiresPhotos)
+                    await _weightReviews.RequireApprovedAsync(assignment.FarmingAreaId, crab,
+                        assignmentLine.Id, assignment.AssignedToUserId, result.WeightGram!.Value, ct);
+            }
 
             var hasMolted = result.MoltConfirmed || crab.MoltedAt.HasValue;
 

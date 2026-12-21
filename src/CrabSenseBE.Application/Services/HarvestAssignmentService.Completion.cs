@@ -89,7 +89,13 @@ public sealed partial class HarvestAssignmentService
             await ValidateCompletionAsync(assignment, now, ct);
         if (caller.Role == UserRole.FarmStaff)
             foreach (var line in harvestedLines)
+            {
+                var crab = await _uow.Crabs.GetByIdAsync(line.CrabId, ct)
+                    ?? throw AppException.NotFound("Crab");
+                await _weightReviews.RequireApprovedAsync(assignment.FarmingAreaId, crab,
+                    line.Id, caller.Id, line.HarvestWeightGram!.Value, ct);
                 await ValidateStaffHarvestPhotosAsync(line, null, completing: true, ct);
+            }
         //Gán cua vào lot cấp đông nếu có cua được thu hoạch
         FrozenLot? openLot = null;
         var createdCrabItems = new List<FrozenCrabItem>();

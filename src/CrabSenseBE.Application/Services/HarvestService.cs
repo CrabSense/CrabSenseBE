@@ -18,6 +18,7 @@ public partial class HarvestService : IHarvestService
     private readonly FarmAreaScope _areas;
 
     private readonly HarvestRecorder _harvestRecorder;
+    private readonly HarvestWeightReviewService _weightReviews;
     private readonly INotificationService? _notifications;
     private readonly HarvestSizeConfiguration? _sizeConfiguration;
 
@@ -32,6 +33,7 @@ public partial class HarvestService : IHarvestService
         _currentUser = currentUser;
         _areas = new FarmAreaScope(uow, currentUser);
         _harvestRecorder = harvestRecorder;
+        _weightReviews = new HarvestWeightReviewService(uow, currentUser);
         _notifications = notifications;
         _sizeConfiguration = sizeConfiguration;
     }
@@ -271,14 +273,16 @@ public partial class HarvestService : IHarvestService
         await _harvestRecorder.ValidateCrabsAsync(
             suppliedCrabIds, assignedAreaId, checkAlreadyHarvested: true,
             currentVoucherId: null, ct: ct);
-        foreach (var crabId in suppliedCrabIds)
+        foreach (var input in requestLines)
         {
-            var crab = await _uow.Crabs.GetByIdAsync(crabId, ct)
+            var crab = await _uow.Crabs.GetByIdAsync(input.CrabId!.Value, ct)
                 ?? throw AppException.NotFound("Crab");
 
             if (harvestAt < crab.StockedAt)
                 throw AppException.BadRequest(
                     $"Thời điểm thu hoạch cua {crab.Code} phải sau ngày thả.");
+            if (actor.Role == UserRole.FarmStaff)
+                await _weightReviews.RequireApprovedAsync(assignedAreaId, crab, null, actor.Id, input.WeightGram, ct);
         }
         var openLot = await HarvestPolicy.OpenLotAsync(_uow, assignedAreaId, ct);
         var performer = await ResolveUserNameAsync(ct);

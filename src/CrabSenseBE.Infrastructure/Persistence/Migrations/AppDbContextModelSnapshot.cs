@@ -4376,6 +4376,79 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.ToTable("HarvestVouchers", "be");
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.HarvestWeightReview", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AssignmentLineId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BoxId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CrabCode")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("CrabId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("FarmingAreaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("FirstWeightGram")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("Note")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid?>("ReferenceMeasurementId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ReferenceWeightGram")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("ReviewNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReviewedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("ReweighedGram")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<Guid>("SubmittedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FarmingAreaId", "Status");
+
+                    b.HasIndex("CrabId", "AssignmentLineId", "SubmittedByUserId", "CreatedAt");
+
+                    b.ToTable("HarvestWeightReviews", "be");
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.Hdf5Upload", b =>
                 {
                     b.Property<Guid>("Id")
