@@ -21,11 +21,11 @@ public class FarmingServiceFilterTests
     private readonly Mock<IPublicImageStorage> _images = new();
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    [InlineData(false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
     public async Task CrabLifecycle_DistinguishesVerifiedMoltTimeAndHistoricalWeight(
-        bool aiConfirmed, bool hasWeightHistory)
+        bool aiConfirmed, bool hasWeightHistory, bool hasMatchingChecker)
     {
         using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
@@ -34,6 +34,14 @@ public class FarmingServiceFilterTests
         var crab = new Crab { Code = "CRAB-TEST", StockedAt = detectedAt.AddDays(-2),
             InitialWeightGram = 90, WeightGram = 123 };
         var manager = new AppUser { Username = "manager-test", FullName = "Manager kiểm thử" };
+        var staff = new AppUser { Username = "staff-test", FullName = "Staff kiểm thử" };
+        var assignment = new HarvestAssignment { AssignmentCode = "HA-TEST", AssignedToUserId = manager.Id };
+        assignment.Lines.Add(new HarvestAssignmentLine
+        {
+            CrabId = crab.Id, CheckedByUserId = staff.Id, PendingMoltConfirmed = true,
+            CheckedAt = hasMatchingChecker ? detectedAt : recordedAt
+        });
+        db.AddRange(staff, assignment);
         db.AddRange(crab, manager, new MoltingRecord
         {
             CrabId = crab.Id, Source = "harvest-assignment", MoltTime = detectedAt,
@@ -63,8 +71,8 @@ public class FarmingServiceFilterTests
         Assert.Equal(aiConfirmed ? "ai_confirmed" : "unknown", metadata["shellExitStatus"]);
         Assert.Equal(hasWeightHistory ? 100m : 90m, metadata["weightBefore"]);
         Assert.Equal(hasWeightHistory ? "history" : "stocking", metadata["weightBeforeSource"]);
-        if (aiConfirmed)
-            Assert.Equal(manager.Id, molt.Actor.Id);
+        Assert.Equal(aiConfirmed ? manager.Id : hasMatchingChecker ? staff.Id : (Guid?)null, molt.Actor.Id);
+        Assert.Equal(aiConfirmed ? manager.FullName : hasMatchingChecker ? staff.FullName : "", molt.Actor.Name);
     }
 
     [Fact]
