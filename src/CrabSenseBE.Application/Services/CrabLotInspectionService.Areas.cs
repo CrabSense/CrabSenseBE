@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Text.Json;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Farm;
@@ -61,9 +62,12 @@ public sealed partial class CrabLotInspectionService
         }
     }
 
-    public Task<CrabLotAreaInspection> AssignAreaInspectionAsync(Guid lotId, Guid areaId,
-        AreaInspectionAssignmentRequest request, CancellationToken ct) =>
-        _uow.ExecuteSerializableAsync(async token =>
+    public async Task<CrabLotAreaInspection> AssignAreaInspectionAsync(Guid lotId, Guid areaId,
+        AreaInspectionAssignmentRequest request, CancellationToken ct)
+    {
+        string? lotCode = null;
+        var notify = false;
+        var assigned = await _uow.ExecuteSerializableAsync(async token =>
         {
             var (context, areas) = await AreaContextAsync(lotId, token);
             AreaPending(context.Lot);
@@ -79,6 +83,7 @@ public sealed partial class CrabLotInspectionService
             }
             var tasks = (await _uow.CrabLotAreaInspections.FindAsync(x => x.CrabLotId == lotId, token)).ToList();
             var task = tasks.SingleOrDefault(x => x.FarmingAreaId == areaId);
+            var previousStaff = task?.StaffUserId;
             if (task is null)
             {
                 if (request.ExpectedVersion.HasValue) throw AppException.Conflict("Phân công đã thay đổi.");
@@ -108,8 +113,36 @@ public sealed partial class CrabLotInspectionService
             context.Lot.UpdatedAt = DateTime.UtcNow;
             _uow.CrabLots.Update(context.Lot);
             await _uow.SaveChangesAsync(token);
+            lotCode = context.Lot.LotCode;
+            notify = previousStaff != request.StaffUserId;
             return task;
         }, ct);
+
+        if (notify && assigned.StaffUserId != assigned.ManagerUserId && _notifications is not null)
+        {
+            try
+            {
+                await _notifications.NotifyAsync(
+                    NotificationTypeCodes.AssignmentAssigned,
+                    $"Bạn được phân công kiểm tra lô cua {lotCode} tại khu được giao.",
+                    areaId: assigned.FarmingAreaId,
+                    tokens: new Dictionary<string, string?>
+                    {
+                        ["targetType"] = "crab_lot_area_inspection",
+                        ["targetId"] = assigned.Id.ToString(),
+                        ["lotCode"] = lotCode
+                    },
+                    ct: CancellationToken.None,
+                    recipientUserIds: [assigned.StaffUserId]);
+            }
+            catch (Exception exception)
+            {
+                _logger?.LogError(exception, "Failed to notify staff {StaffId} of area inspection {TaskId}.",
+                    assigned.StaffUserId, assigned.Id);
+            }
+        }
+        return assigned;
+    }
 
     private async Task<CrabLotAreaInspection> RequireAreaStaffTaskAsync(Guid taskId, CancellationToken ct)
     {
