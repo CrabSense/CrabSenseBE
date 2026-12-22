@@ -20,6 +20,70 @@ public class FarmingServiceFilterTests
     private readonly Mock<CrabSenseBE.Application.Interfaces.IBoxQrService> _qr = new();
     private readonly Mock<IPublicImageStorage> _images = new();
 
+    [Fact]
+    public async Task BoxesShowOnlyCurrentMoltForLiveOccupantAndClearAfterHarvest()
+    {
+        using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var now = DateTime.UtcNow;
+        var area = new FarmingArea { Code = "A", Name = "Area" };
+        var row = new FarmingRow { FarmingAreaId = area.Id, Code = "D", Name = "Row" };
+        var box = new Box { FarmingRowId = row.Id, Code = "01", TierNumber = 2, ColumnNumber = 3 };
+        var crab = new Crab { BoxId = box.Id, StockedAt = now.AddDays(-1), Status = CrabStatus.Alive };
+        var alert = new Alert { SourceType = "Box", SourceId = box.Id.ToString(), FarmingAreaId = area.Id,
+            ReviewCrabId = crab.Id, IncidentType = "crab_molting", CreatedAt = now.AddMinutes(-20) };
+        var admin = new AppUser { Role = UserRole.FarmAdministrator, IsActive = true };
+        area.Administrators.Add(admin);
+        db.AddRange(area, row, box, crab, alert);
+        await db.SaveChangesAsync();
+        var current = Mock.Of<CrabSenseBE.Application.Interfaces.ICurrentUserService>(
+            u => u.UserId == admin.Id && u.IsAuthenticated);
+        var preview = new RailPreviewStore();
+        var service = new FarmingService(new UnitOfWork(db), _qr.Object, _images.Object, current, railPreviews: preview);
+        async Task<BoxDto> Read()
+        {
+            await db.SaveChangesAsync();
+            return (await service.GetBoxesAsync(new BoxFilter())).Data!.Items.Single();
+        }
+
+        Assert.True((await Read()).HasMoltAlert);
+        alert.Status = AlertStatus.Acknowledged;
+        Assert.True((await Read()).HasMoltAlert);
+        alert.ReviewCrabId = Guid.NewGuid();
+        Assert.False((await Read()).HasMoltAlert);
+        alert.ReviewCrabId = crab.Id;
+        alert.CreatedAt = now.AddHours(-4);
+        Assert.False((await Read()).HasMoltAlert);
+        alert.CreatedAt = now.AddMinutes(-5);
+        alert.IncidentType = "tank_overflow";
+        Assert.False((await Read()).HasMoltAlert);
+
+        var rail = Guid.NewGuid();
+        var target = new RailPreviewTarget(box.Id, 1, 2, 400, 600, now.AddHours(-2), 15);
+        var pair = new RailPreviewPair(box.Id, Guid.NewGuid(), Guid.NewGuid(), target.LastHomedAt, [1], [2]);
+        preview.MarkDelivered(rail, admin.Id, pair.PreviousRunId, target, pair.Previous, crab.Id, now.AddMinutes(-10));
+        preview.MarkDelivered(rail, admin.Id, pair.CurrentRunId, target, pair.Current, crab.Id, now.AddMinutes(-5));
+        preview.RecordComparison(rail, admin.Id, pair, new("newMolt", new("normal", .99m, 1), new("molt", .99m, 2), "test"));
+        Assert.True((await Read()).HasMoltAlert);
+        box.ColumnNumber = 4;
+        Assert.False((await Read()).HasMoltAlert);
+        box.ColumnNumber = 3;
+        alert.IncidentType = "crab_molting";
+        alert.Status = AlertStatus.Resolved;
+        alert.ResolvedAt = now;
+        alert.ResolutionReason = "AI false positive";
+        Assert.False((await Read()).HasMoltAlert);
+        alert.ResolutionReason = "Molt confirmed";
+        Assert.True((await Read()).HasMoltAlert);
+        crab.BoxId = null;
+        crab.Status = CrabStatus.Harvested;
+        var empty = await Read();
+        Assert.False(empty.HasMoltAlert);
+        Assert.Equal(0, empty.CrabCount);
+        db.Add(new Crab { BoxId = box.Id, StockedAt = now, Status = CrabStatus.Alive });
+        Assert.False((await Read()).HasMoltAlert);
+    }
+
     [Theory]
     [InlineData(true, true, true)]
     [InlineData(false, true, true)]

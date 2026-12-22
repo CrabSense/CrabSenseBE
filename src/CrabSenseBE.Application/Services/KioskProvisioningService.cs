@@ -211,9 +211,10 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         var recent = new Dictionary<(string Code, string Mac), DateTime>();
         foreach (var report in reports.Take(64))
         {
-            if (report is null || report.DeviceCode is not { Length: > 0 and <= 48 } code ||
-                !System.Text.RegularExpressions.Regex.IsMatch(code, @"\A(?:RailCam-[0-9a-f]{4}(?:-[0-9]+)?|CTRL-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\z",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            // The Kiosk resolves the factory code to a registered rail profile.
+            // Named profiles still require the approved board, MAC, area and Kiosk.
+            if (report is null || report.DeviceCode is not { Length: > 0 and <= 100 } code || code is "." or ".." ||
+                !System.Text.RegularExpressions.Regex.IsMatch(code, @"\A[A-Za-z0-9_.:-]+\z"))
                 continue;
 
             var seen = report.ReceivedAt.UtcDateTime;
@@ -231,12 +232,13 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         var codes = recent.Keys.Select(key => key.Code).Distinct().ToArray();
         var devices = await _uow.Devices.FindAsync(device =>
             device.KioskId == kiosk.Id && device.FarmingAreaId == kiosk.FarmingAreaId &&
-            device.DeviceType == "esp32-rail" && device.Status != DeviceStatus.Maintenance &&
+            device.Status != DeviceStatus.Maintenance &&
             (device.EdgeState == "Approved" || device.EdgeState == "Online") &&
             codes.Contains(device.DeviceCode.ToLower()), ct);
 
         foreach (var device in devices)
         {
+            if (!RailDesk.IsRailHardware(device)) continue;
             var mac = RailCamMacKey(device.MacAddress);
             if (mac is null || !recent.TryGetValue((device.DeviceCode.ToLowerInvariant(), mac), out var seen))
                 continue;
@@ -250,7 +252,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         }
     }
 
-    private static string? RailCamMacKey(string? mac) =>
+    internal static string? RailCamMacKey(string? mac) =>
         mac?.Trim().Replace(":", "").Replace("-", "").ToLowerInvariant();
 
     private static bool IsWaterBenchHardwareId(string? value) =>
@@ -397,7 +399,8 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             device = matches.SingleOrDefault();
             if (device is null)
                 return ApiResponse<RegisterControllerDto>.Ok(new RegisterControllerDto(Guid.Empty, code, "Unprovisioned", null));
-            if (!IsRailProfileCode(device) || device.KioskId != kiosk.Id || device.FarmingAreaId != kiosk.FarmingAreaId)
+            if ((!IsRailProfileCode(device) && !RailDesk.IsRailHardware(device)) ||
+                device.KioskId != kiosk.Id || device.FarmingAreaId != kiosk.FarmingAreaId)
                 throw AppException.Conflict("Mạch đã thuộc hồ sơ hoặc Kiosk khác. Chuyển hoặc gán lại mạch trên Web.");
             code = device.DeviceCode;
         }

@@ -693,6 +693,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<int?>("ColumnNumber")
+                        .HasColumnType("integer");
+
                     b.Property<long>("ConcurrencyVersion")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
@@ -719,6 +722,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("Status")
                         .HasColumnType("text");
 
+                    b.Property<int?>("TierNumber")
+                        .HasColumnType("integer");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -726,7 +732,14 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("FarmingRowId");
 
-                    b.ToTable("Boxes", "be");
+                    b.HasIndex("FarmingRowId", "TierNumber", "ColumnNumber")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Boxes_RackPosition");
+
+                    b.ToTable("Boxes", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_Boxes_RackPosition", "(\"TierNumber\" IS NULL AND \"ColumnNumber\" IS NULL) OR (\"TierNumber\" IS NOT NULL AND \"ColumnNumber\" IS NOT NULL AND \"TierNumber\" > 0 AND \"ColumnNumber\" > 0)");
+                        });
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.BoxInspectionAssignment", b =>
@@ -854,6 +867,13 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("CalibrationStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasDefaultValue("Unverified");
+
                     b.Property<Guid?>("CameraDeviceId")
                         .HasColumnType("uuid");
 
@@ -947,6 +967,31 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<bool>("MotorsReleased")
                         .HasColumnType("boolean");
 
+                    b.Property<decimal>("OffsetXmm")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)")
+                        .HasDefaultValue(0m);
+
+                    b.Property<decimal>("OffsetYmm")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)")
+                        .HasDefaultValue(0m);
+
+                    b.Property<decimal>("OffsetZmm")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)")
+                        .HasDefaultValue(0m);
+
+                    b.Property<string>("OperationMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("Hardware");
+
                     b.Property<decimal?>("PositionXmm")
                         .HasPrecision(8, 2)
                         .HasColumnType("numeric(8,2)");
@@ -1006,7 +1051,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasIndex("FarmingAreaId", "Code")
                         .IsUnique();
 
-                    b.ToTable("CameraRails", "be");
+                    b.ToTable("CameraRails", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_CameraRails_Mode", "(\"OperationMode\" = 'Hardware' OR (\"OperationMode\" = 'Simulation' AND \"FarmingRowId\" IS NOT NULL AND \"ControllerDeviceId\" IS NULL AND \"CameraDeviceId\" IS NULL AND \"KioskId\" IS NULL))");
+                        });
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.CameraRecordingAgent", b =>
@@ -3506,6 +3554,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("CommuneCode")
+                        .HasMaxLength(5)
+                        .HasColumnType("character varying(5)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3515,11 +3567,19 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("EstablishedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("HeightMeters")
+                        .HasPrecision(8, 3)
+                        .HasColumnType("numeric(8,3)");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
                     b.Property<double?>("Latitude")
                         .HasColumnType("double precision");
+
+                    b.Property<decimal?>("LengthMeters")
+                        .HasPrecision(8, 3)
+                        .HasColumnType("numeric(8,3)");
 
                     b.Property<string>("Location")
                         .HasMaxLength(256)
@@ -3561,6 +3621,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<decimal?>("WidthMeters")
+                        .HasPrecision(8, 3)
+                        .HasColumnType("numeric(8,3)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
@@ -3582,6 +3646,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<int?>("ColumnCount")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -3617,6 +3684,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int?>("TierCount")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -5938,6 +6008,50 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasIndex("WaterSystemId", "Position");
 
                     b.ToTable("RasComponents", "be");
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.RasEquipment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<Guid>("RasComponentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("SpeedLevels")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RasComponentId", "Code")
+                        .IsUnique();
+
+                    b.ToTable("RasEquipment", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_RasEquipment_SpeedLevels", "\"SpeedLevels\" IS NULL OR \"SpeedLevels\" > 0");
+                        });
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.SaleTransaction", b =>
@@ -9177,6 +9291,15 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Navigation("RelayDevice");
 
                     b.Navigation("WaterSystem");
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.RasEquipment", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.RasComponent", null)
+                        .WithMany()
+                        .HasForeignKey("RasComponentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.SalesOrder", b =>

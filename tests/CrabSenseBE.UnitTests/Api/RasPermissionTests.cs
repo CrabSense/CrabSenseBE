@@ -132,6 +132,7 @@ public sealed class RasPermissionTests : IAsyncLifetime
 
         uow.Setup(u => u.WaterSystems).Returns(systems.Object);
         uow.Setup(u => u.RasComponents).Returns(nodes.Object);
+        uow.Setup(u => u.RasEquipment).Returns(AuthorizationRepository<RasEquipment>(() => []).Object);
         uow.Setup(u => u.WaterFlows).Returns(flows.Object);
         uow.Setup(u => u.Sensors).Returns(sensors.Object);
         uow.Setup(u => u.OperationLogs).Returns(logs.Object);
@@ -177,6 +178,12 @@ public sealed class RasPermissionTests : IAsyncLifetime
                 $"/api/areas/{AreaA}/ras-flow/reorder", "{\"nodeIds\":[\"" + NodeId + "\"]}", 200),
             ("FM thêm node", AppRoles.FarmManager, ManagerA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/nodes", "{\"nodeCode\":\"bio\",\"displayLabel\":\"Lọc\"}", 403),
+            ("FM tạo mẫu", AppRoles.FarmManager, ManagerA, HttpMethod.Post,
+                $"/api/areas/{AreaA}/ras-flow/template", null, 403),
+            ("FS thêm thiết bị", AppRoles.FarmStaff, StaffA, HttpMethod.Post,
+                $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/equipment", "{\"code\":\"B1\",\"name\":\"Bơm\",\"type\":\"PUMP\"}", 403),
+            ("FM xóa thiết bị", AppRoles.FarmManager, ManagerA, HttpMethod.Delete,
+                $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/equipment/{DeviceA}", null, 403),
             ("FS xóa đường nước", AppRoles.FarmStaff, StaffA, HttpMethod.Delete,
                 $"/api/areas/{AreaA}/ras-flow/flows/{FlowId}", null, 403),
             ("SA gắn relay khu khác", AppRoles.SystemAdministrator, SystemId, HttpMethod.Put,

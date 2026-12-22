@@ -812,10 +812,7 @@ public partial class AlertService : IAlertService
             var max = sensor.MaxThreshold ?? threshold?.MaxValue;
             if (min is null || max is null)
                 return false;
-            var latest = (await _uow.WaterMeasurements.FindAsync(
-                    measurement => measurement.SensorId == sensor.Id, ct))
-                .OrderByDescending(measurement => measurement.MeasuredAt)
-                .FirstOrDefault();
+            var latest = (await _uow.WaterMeasurements.LatestBySensorAsync([sensor.Id], ct)).GetValueOrDefault(sensor.Id);
             return latest is not null
                 && latest.MeasuredAt >= cutoff
                 && latest.MeasuredAt <= DateTime.UtcNow.AddSeconds(5)

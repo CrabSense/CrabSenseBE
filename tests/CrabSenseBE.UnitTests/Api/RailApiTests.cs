@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Kiosk;
@@ -21,6 +22,266 @@ namespace CrabSenseBE.UnitTests.Api;
 public sealed class RailApiTests
 {
     private const string EdgeKey = "test-edge-key";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Farm_admin_can_create_then_remove_or_pair_virtual_rail_over_http(bool pair)
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        await using var db = new AppDbContext(options);
+        var row = new FarmingRow
+        {
+            FarmingAreaId = (await db.FarmingAreas.SingleAsync()).Id, TierCount = 3, ColumnCount = 5,
+            Name = "New row", Code = "NEW", Capacity = 15
+        };
+        db.AddRange(row, new Box { FarmingRowId = row.Id, Code = "LAST", TierNumber = 3, ColumnNumber = 5 });
+        await db.SaveChangesAsync();
+        await using var api = PermissionApiFactory.Create(services =>
+        {
+            services.AddScoped(_ => new AppDbContext(options));
+            services.AddScoped<IUnitOfWork>(provider =>
+            {
+                var context = provider.GetRequiredService<AppDbContext>();
+                var repos = new UnitOfWork(context);
+                var uow = new Moq.Mock<IUnitOfWork>();
+                uow.SetupSerializableExecution<Guid>();
+                uow.SetupGet(u => u.Users).Returns(repos.Users);
+                uow.SetupGet(u => u.FarmingAreas).Returns(repos.FarmingAreas);
+                uow.SetupGet(u => u.FarmingRows).Returns(repos.FarmingRows);
+                uow.SetupGet(u => u.Boxes).Returns(repos.Boxes);
+                uow.SetupGet(u => u.Crabs).Returns(repos.Crabs);
+                uow.SetupGet(u => u.Devices).Returns(repos.Devices);
+                uow.SetupGet(u => u.FarmKiosks).Returns(repos.FarmKiosks);
+                uow.SetupGet(u => u.EdgeCommands).Returns(repos.EdgeCommands);
+                uow.SetupGet(u => u.CameraRails).Returns(repos.CameraRails);
+                uow.SetupGet(u => u.RailBoxSlots).Returns(repos.RailBoxSlots);
+                uow.SetupGet(u => u.OperationLogs).Returns(repos.OperationLogs);
+                uow.Setup(u => u.SaveChangesAsync(Moq.It.IsAny<CancellationToken>()))
+                    .Returns((CancellationToken ct) => context.SaveChangesAsync(ct));
+                return uow.Object;
+            });
+            services.AddScoped<RailDesk>();
+            services.AddSingleton<RailCornerStore>();
+            services.AddSingleton<RailPreviewStore>();
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        });
+        Task<HttpResponseMessage> Send(HttpMethod method, string path, object? body = null) =>
+            api.SendAsync(nameof(UserRole.FarmAdministrator), seed.FarmAdminId, method, "/api/rails/" + path,
+                body == null ? null : JsonContent.Create(body));
+
+        // Deletion and pairing both check the mode inside a serializable transaction.
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(HttpMethod.Delete, $"{seed.RailId}/simulation")).StatusCode);
+        var response = await Send(HttpMethod.Post, "simulations",
+            new { farmingRowId = row.Id, code = "SIM-A", offset = new { offsetXmm = -12, offsetYmm = 16, offsetZmm = 0 } });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var id = (await DataAsync(response)).GetGuid();
+        var layouts = await DataAsync(await Send(HttpMethod.Get, "layouts"));
+        var rail = layouts.EnumerateArray().Single(r => r.GetProperty("id").GetGuid() == id);
+        Assert.Equal("Simulation", rail.GetProperty("operationMode").GetString());
+        Assert.Equal(-12, rail.GetProperty("offsetXmm").GetDecimal());
+        var slot = (await DataAsync(await Send(HttpMethod.Get, $"{id}/slots"))).EnumerateArray().Single();
+        Assert.Equal("LAST", slot.GetProperty("boxCode").GetString());
+        Assert.Equal(2, slot.GetProperty("tier").GetInt32());
+        Assert.Equal(4, slot.GetProperty("column").GetInt32());
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Put, $"{id}/simulation-offset", new { offsetXmm = 20 })).StatusCode);
+        if (pair)
+        {
+            var controller = new Device { DeviceCode = "RailCam-H2", DeviceType = "esp32", FarmingAreaId = row.FarmingAreaId };
+            db.Add(controller);
+            await db.SaveChangesAsync();
+            var choices = await DataAsync(await Send(HttpMethod.Get, $"{id}/available-controllers"));
+            Assert.Equal(controller.Id, choices.EnumerateArray().Single().GetProperty("id").GetGuid());
+            var body = new { controllerDeviceId = controller.Id };
+            Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, $"{id}/pair-controller", body)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await Send(HttpMethod.Post, $"{id}/pair-controller", body)).StatusCode);
+            Assert.Equal(HttpStatusCode.Conflict, (await Send(HttpMethod.Delete, $"{id}/simulation")).StatusCode);
+            var linked = await db.CameraRails.AsNoTracking().SingleAsync(x => x.Id == id);
+            Assert.Equal(CameraRail.Hardware, linked.OperationMode);
+            Assert.Equal(controller.Id, linked.ControllerDeviceId);
+            Assert.Equal(20m, linked.OffsetXmm);
+            var linkedSlot = (await DataAsync(await Send(HttpMethod.Get, $"{id}/slots"))).EnumerateArray().Single();
+            Assert.Equal(slot.GetRawText(), linkedSlot.GetRawText());
+            var kiosk = new FarmKiosk { Code = "LOCAL", Status = "Online", FarmingAreaId = row.FarmingAreaId };
+            db.Add(kiosk);
+            await db.SaveChangesAsync();
+            var available = await DataAsync(await Send(HttpMethod.Get, $"{id}/kiosks"));
+            Assert.Equal(kiosk.Id, available.EnumerateArray().Single().GetProperty("id").GetGuid());
+            var attach = new { controllerDeviceId = controller.Id, kioskId = kiosk.Id, boardMac = "10-20-30-40-AA-BB" };
+            Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Put, $"{id}/kiosk", attach)).StatusCode);
+            var connections = await DataAsync(await Send(HttpMethod.Get, "connections"));
+            var connection = connections.EnumerateArray().Single(r => r.GetProperty("railId").GetGuid() == id);
+            Assert.Equal("LOCAL", connection.GetProperty("kioskCode").GetString());
+            Assert.False(connection.GetProperty("online").GetBoolean());
+            Assert.False(connection.TryGetProperty("credentialHash", out _));
+            return;
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Delete, $"{id}/simulation")).StatusCode);
+        Assert.Single(db.CameraRails);
+        Assert.True(await db.Boxes.AnyAsync(b => b.FarmingRowId == row.Id));
+    }
+
+    [Fact]
+    public async Task Rack_homing_grid_and_box_move_round_trip_through_the_edge_protocol()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        await using (var db = new AppDbContext(options))
+        {
+            var rail = await db.CameraRails.SingleAsync();
+            var row = await db.FarmingRows.SingleAsync();
+            var board = await db.Devices.SingleAsync();
+            var kiosk = new FarmKiosk { Code = "K", FarmingAreaId = rail.FarmingAreaId, Status = "Online", LastSeenAt = DateTime.UtcNow };
+            db.Add(kiosk);
+            board.KioskId = rail.KioskId = kiosk.Id;
+            board.Status = DeviceStatus.Online;
+            board.EdgeState = "Approved";
+            board.LastSeenAt = DateTime.UtcNow;
+            board.MacAddress = "10:20:30:40:00:01";
+            rail.FarmingRowId = row.Id;
+            rail.SettleMs = 0;
+            row.TierCount = rail.TierCount = 1;
+            row.ColumnCount = rail.ColumnCount = 3;
+            var box = await db.Boxes.SingleAsync();
+            box.TierNumber = 1;
+            box.ColumnNumber = 2;
+            (await db.RailBoxSlots.SingleAsync()).Column = 1;
+            await db.SaveChangesAsync();
+        }
+        var detector = new Moq.Mock<ICrabMoltingDetectionClient>();
+        detector.Setup(x => x.CheckAsync(Moq.It.IsAny<CancellationToken>())).ReturnsAsync(
+            new CrabMoltingServiceStatus(true, true, true, null, "ok", PreviewComparison: true));
+        detector.Setup(x => x.ComparePreviewAsync(Moq.It.IsAny<byte[]>(), Moq.It.IsAny<byte[]>(), Moq.It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PreviewMoltResult("newMolt", new("normal", .86m, 1), new("molt", .88m, 2), "test"));
+        await using var api = PermissionApiFactory.Create(services =>
+        {
+            services.AddScoped(_ => new AppDbContext(options));
+            services.AddScoped<IUnitOfWork, UnitOfWork>();
+            services.AddScoped<RailDesk>();
+            services.AddSingleton<RailCornerStore>();
+            services.AddSingleton<RailPreviewStore>();
+            services.AddSingleton(detector.Object);
+            services.AddScoped<CrabSenseBE.Api.Services.RailAiQueue>();
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["EdgeSync:ApiKey"] = EdgeKey })
+                .Build());
+        });
+        api.Client.DefaultRequestHeaders.Add("X-Edge-Key", EdgeKey);
+        var path = $"/api/rails/{seed.RailId}";
+        Task<HttpResponseMessage> Send(HttpMethod method, string suffix, object? body = null)
+            => api.SendAsync(nameof(UserRole.FarmAdministrator), seed.FarmAdminId, method, path + suffix,
+                body == null ? null : JsonContent.Create(body));
+        async Task Acknowledge(string kind, string result, decimal x, decimal z)
+        {
+            var job = await DataAsync(await api.Client.GetAsync("/api/rails/jobs?deviceCode=" + seed.DeviceCode));
+            Assert.Equal(kind, job.GetProperty("kind").GetString());
+            if (kind == "goto") Assert.Equal((x, z), (job.GetProperty("x").GetDecimal(), job.GetProperty("z").GetDecimal()));
+            var report = new { deviceCode = seed.DeviceCode, @event = result, runId = job.GetProperty("runId").GetGuid(), x, z };
+            Assert.Equal(HttpStatusCode.OK, (await api.Client.PostAsJsonAsync("/api/rails/jobs/report", report)).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, "/home")).StatusCode);
+        await Acknowledge("home", "homed", 0, 0);
+        var status = await DataAsync(await Send(HttpMethod.Get, "/status"));
+        Assert.True(status.GetProperty("homed").GetBoolean());
+        var body = new
+        {
+            tiers = 1, columns = 3, lastHomedAt = status.GetProperty("lastHomedAt").GetString(),
+            lowerLeft = new { x = 50, z = 120 }, lowerRight = new { x = 650, z = 130 }
+        };
+        var move = $"/stops/{seed.BoxId}/move";
+        foreach (var (role, user) in new[] { (UserRole.FarmManager, seed.ManagerId), (UserRole.FarmStaff, seed.StaffId),
+                     (UserRole.SystemAdministrator, seed.AdminId) })
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(role.ToString(), user, HttpMethod.Put,
+                path + "/calibration/grid", JsonContent.Create(body))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(role.ToString(), user, HttpMethod.Post, path + move)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(role.ToString(), user, HttpMethod.Get,
+                path + "/preview-scan/ai")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(role.ToString(), user, HttpMethod.Post,
+                path + "/preview-scan/compare", JsonContent.Create(new { }))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(role.ToString(), user, HttpMethod.Post,
+                path + "/preview-scan", JsonContent.Create(new RailPreviewTarget(seed.BoxId, 0, 1, 350, 125, DateTime.UtcNow, 1)))).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Put, "/calibration/grid", body)).StatusCode);
+        var saved = await DataAsync(await Send(HttpMethod.Get, "/slots"));
+        Assert.Equal(1, saved.GetArrayLength());
+        Assert.Equal((350m, 125m), (saved[0].GetProperty("stopX").GetDecimal(), saved[0].GetProperty("stopZ").GetDecimal()));
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, move)).StatusCode);
+        await Acknowledge("goto", "moved", 350, 125);
+
+        var target = new RailPreviewTarget(seed.BoxId, 0, 1, 350, 125, status.GetProperty("lastHomedAt").GetDateTime(), 1);
+        var visit = await DataAsync(await Send(HttpMethod.Post, "/preview-scan", target));
+        var step = "/preview-scan/" + visit.GetProperty("runId").GetGuid();
+        Assert.Equal("moving", (await DataAsync(await Send(HttpMethod.Get, step))).GetProperty("phase").GetString());
+        await Acknowledge("goto", "moved", 350, 125);
+        Assert.Equal("waiting", (await DataAsync(await Send(HttpMethod.Get, step))).GetProperty("phase").GetString());
+        var jobsPath = "/api/rails/jobs?deviceCode=" + seed.DeviceCode;
+        byte[] jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 0xFF, 0xD9];
+
+        MultipartFormDataContent Form(byte[] bytes)
+        {
+            var file = new ByteArrayContent(bytes);
+            file.Headers.ContentType = new("image/jpeg");
+            return new MultipartFormDataContent
+            {
+                { new StringContent(seed.DeviceCode), "deviceCode" },
+                { file, "file", "preview.jpg" }
+            };
+        }
+        var poll = await api.Client.GetAsync(jobsPath);
+        Assert.True(poll.Headers.Contains(RailPreviewStore.WantedHeader));
+        Assert.Equal(HttpStatusCode.OK, (await api.Client.PostAsync("/api/rails/jobs/preview", Form(jpeg))).StatusCode);
+        var response = await Send(HttpMethod.Get, step);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var frame = await DataAsync(response);
+        Assert.Equal("ready", frame.GetProperty("phase").GetString());
+        Assert.Equal(seed.BoxId, frame.GetProperty("boxId").GetGuid());
+        Assert.Equal(jpeg, frame.GetProperty("jpegBase64").GetBytesFromBase64());
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Delete, step)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(HttpMethod.Get, step)).StatusCode);
+
+        var ai = await Send(HttpMethod.Get, "/preview-scan/ai");
+        Assert.True(ai.Headers.CacheControl?.NoStore);
+        Assert.True((await DataAsync(ai)).GetProperty("ready").GetBoolean());
+        var second = await DataAsync(await Send(HttpMethod.Post, "/preview-scan", target));
+        var secondId = second.GetProperty("runId").GetGuid();
+        var secondPath = "/preview-scan/" + secondId;
+        await Acknowledge("goto", "moved", 350, 125);
+        Assert.Equal("waiting", (await DataAsync(await Send(HttpMethod.Get, secondPath))).GetProperty("phase").GetString());
+        Assert.True((await api.Client.GetAsync(jobsPath)).Headers.Contains(RailPreviewStore.WantedHeader));
+        byte[] jpeg2 = [0xFF, 0xD8, 0xFF, 0xE0, 3, 4, 0xFF, 0xD9];
+        Assert.Equal(HttpStatusCode.OK, (await api.Client.PostAsync("/api/rails/jobs/preview", Form(jpeg2))).StatusCode);
+        Assert.Equal("ready", (await DataAsync(await Send(HttpMethod.Get, secondPath))).GetProperty("phase").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Delete, secondPath)).StatusCode);
+
+        var pair = new RailPreviewPair(seed.BoxId, visit.GetProperty("runId").GetGuid(), secondId, target.LastHomedAt, jpeg, jpeg2);
+        const string compare = "/preview-scan/compare";
+        foreach (var invalid in new[]
+        {
+            pair with { BoxId = Guid.NewGuid() }, pair with { Previous = jpeg2 },
+            pair with { PreviousRunId = secondId, CurrentRunId = pair.PreviousRunId },
+            pair with { LastHomedAt = target.LastHomedAt.AddSeconds(-1) }
+        })
+            Assert.Equal(HttpStatusCode.Conflict, (await Send(HttpMethod.Post, compare, invalid)).StatusCode);
+        var comparison = await Send(HttpMethod.Post, compare, pair);
+        Assert.True(comparison.Headers.CacheControl?.NoStore);
+        var answer = await DataAsync(comparison);
+        Assert.Equal(pair.BoxId, answer.GetProperty("boxId").GetGuid());
+        Assert.Equal(pair.PreviousRunId, answer.GetProperty("previousRunId").GetGuid());
+        Assert.Equal(pair.CurrentRunId, answer.GetProperty("currentRunId").GetGuid());
+        Assert.Equal("newMolt", answer.GetProperty("result").GetProperty("decision").GetString());
+        detector.Verify(x => x.ComparePreviewAsync(Moq.It.IsAny<byte[]>(), Moq.It.IsAny<byte[]>(), Moq.It.IsAny<CancellationToken>()),
+            Moq.Times.Once);
+        await using var check = new AppDbContext(options);
+        Assert.Single(await check.MediaAssets.ToListAsync()); // Only the pre-existing seed.
+        Assert.Empty(await check.AiInferenceJobs.ToListAsync());
+
+        (await check.RailBoxSlots.SingleAsync()).StopXmm += 1;
+        await check.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(HttpMethod.Post, compare, pair)).StatusCode);
+    }
 
     [Fact]
     public async Task Rail_jobs_accept_only_the_kiosk_bound_to_the_controller()
@@ -133,6 +394,32 @@ public sealed class RailApiTests
         Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(farmAdmin, seed.FarmAdminId, HttpMethod.Put,
             $"/api/rails/{seed.RailId}/enabled", JsonContent.Create(new { enabled = false }))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Get(farmAdmin, seed.FarmAdminId, "/api/rails/layouts")).StatusCode);
+        await using (var db = new AppDbContext(options))
+        {
+            var areaId = (await db.FarmingAreas.SingleAsync()).Id;
+            var path = "/api/rails/layouts?farmingAreaId=";
+            Assert.Equal(HttpStatusCode.OK, (await Get(farmAdmin, seed.FarmAdminId, path + areaId)).StatusCode);
+            var paged = await DataAsync(await Get(farmAdmin, seed.FarmAdminId, path + areaId + "&page=1&pageSize=1"));
+            Assert.Equal(areaId, Assert.Single(paged.GetProperty("items").EnumerateArray()).GetProperty("farmingAreaId").GetGuid());
+            Assert.False(paged.GetProperty("hasNext").GetBoolean());
+            Assert.Equal(HttpStatusCode.Forbidden, (await Get(farmAdmin, seed.FarmAdminId,
+                $"/api/rails/layouts?farmingAreaIds={areaId}&farmingAreaIds={Guid.NewGuid()}&pageSize=100")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await Get(farmAdmin, seed.FarmAdminId, path + Guid.NewGuid())).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await Get(farmAdmin, seed.FarmAdminId, path + Guid.Empty)).StatusCode);
+        }
+        foreach (var (role, user) in new[] { (manager, seed.ManagerId), (staff, seed.StaffId), (platform, seed.AdminId) })
+            Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(role, user, HttpMethod.Post,
+                "/api/rails/simulations", JsonContent.Create(new { farmingRowId = Guid.NewGuid() }))).StatusCode);
+        foreach (var (role, user) in new[] { (manager, seed.ManagerId), (staff, seed.StaffId), (platform, seed.AdminId) })
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await Get(role, user, "/api/rails/connections")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await Get(role, user, $"/api/rails/{seed.RailId}/kiosks")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(role, user, HttpMethod.Put,
+                $"/api/rails/{seed.RailId}/kiosk", JsonContent.Create(new { controllerDeviceId = Guid.NewGuid(), kioskId = Guid.NewGuid() }))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await Get(role, user, $"/api/rails/{seed.RailId}/available-controllers")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await api.SendAsync(role, user, HttpMethod.Post,
+                $"/api/rails/{seed.RailId}/pair-controller", JsonContent.Create(new { controllerDeviceId = Guid.NewGuid() }))).StatusCode);
+        }
         Assert.Equal(HttpStatusCode.OK, (await Get(farmAdmin, seed.FarmAdminId, slotsPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Get(staff, seed.StaffId, "/api/rails/layouts")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Get(staff, seed.StaffId, slotsPath)).StatusCode);

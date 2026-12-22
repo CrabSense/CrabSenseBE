@@ -79,10 +79,69 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
+    [HttpPost("simulations")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> CreateSimulation([FromBody] SimulationRailBody body, CancellationToken ct)
+        => Ok(ApiResponse<Guid>.Ok(await _desk.CreateSimulationAsync(body.FarmingRowId, body.Code, body.Offset, ct)));
+
+    [HttpGet("connections")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> Connections(CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailConnection>>.Ok(await _desk.ConnectionsAsync(ct)));
+
+    [HttpGet("{id:guid}/kiosks")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> KioskOptions(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailKioskOption>>.Ok(await _desk.KioskOptionsAsync(id, ct)));
+
+    [HttpPut("{id:guid}/kiosk")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> ConnectKiosk(Guid id, RailKioskLink body, CancellationToken ct)
+    {
+        await _desk.ConnectKioskAsync(id, body, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpGet("{id:guid}/available-controllers")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> AvailableControllers(Guid id, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<RailControllerChoice>>.Ok(await _desk.AvailableControllersAsync(id, ct)));
+
+    [HttpPost("{id:guid}/pair-controller")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> PairController(Guid id, [FromBody] PairRailControllerBody body, CancellationToken ct)
+    {
+        await _desk.PairControllerAsync(id, body.ControllerDeviceId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPut("{id:guid}/simulation-offset")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> UpdateSimulation(Guid id, [FromBody] RailOffset offset, CancellationToken ct)
+    {
+        await _desk.SetSimulationOffsetAsync(id, offset, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpDelete("{id:guid}/simulation")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> DeleteSimulation(Guid id, CancellationToken ct)
+    {
+        await _desk.DeleteSimulationAsync(id, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
     [HttpGet("layouts")]
     [Authorize(Roles = FarmReaders)]
-    public async Task<IActionResult> Layouts(CancellationToken ct)
-        => Ok(ApiResponse<IReadOnlyList<RailLayoutView>>.Ok(await _desk.LayoutsAsync(ct)));
+    public async Task<IActionResult> Layouts([FromQuery] Guid? farmingAreaId, [FromQuery] Guid[]? farmingAreaIds,
+        [FromQuery] int page = 1, [FromQuery] int? pageSize = null, CancellationToken ct = default)
+    {
+        if (pageSize is > 0)
+            return Ok(ApiResponse<PagedResult<RailLayoutView>>.Ok(
+                await _desk.LayoutPageAsync(farmingAreaId, farmingAreaIds, page, pageSize.Value, ct)));
+        return Ok(ApiResponse<IReadOnlyList<RailLayoutView>>.Ok(
+            await _desk.LayoutsAsync(farmingAreaId, ct, farmingAreaIds)));
+    }
 
     // 2026-11-30 00:20 (+07): danh sách dãy của khu cho biểu mẫu khung ray.
     [HttpGet("rows")]
@@ -186,6 +245,22 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
+    [HttpPut("{id:guid}/calibration/grid")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> CalibrateGrid(Guid id, [FromBody] RailGridCalibration body, CancellationToken ct)
+    {
+        await _desk.CalibrateGridAsync(id, body, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/stops/{boxId:guid}/move")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> MoveToBox(Guid id, Guid boxId, CancellationToken ct)
+    {
+        await _desk.MoveToBoxAsync(id, boxId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
     [HttpPut("{id:guid}/slots")]
     [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Slot(Guid id, [FromBody] SlotBody body, CancellationToken ct)
@@ -207,6 +282,55 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> ClearStop(Guid id, Guid boxId, CancellationToken ct)
     {
         await _desk.ClearStopAsync(id, boxId, ct);
+        return Ok(ApiResponse.Ok());
+    }
+
+    [HttpPost("{id:guid}/preview-scan")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> StartPreview(Guid id, [FromBody] RailPreviewTarget target,
+        [FromServices] RailPreviewStore preview, CancellationToken ct)
+        => Ok(ApiResponse<RailPreviewStep>.Ok(await _desk.StartPreviewAsync(id, target, preview, ct)));
+
+    [HttpGet("{id:guid}/preview-scan/{runId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ReadPreview(Guid id, Guid runId,
+        [FromServices] RailPreviewStore preview, CancellationToken ct)
+        => Ok(ApiResponse<RailPreviewStep>.Ok(await _desk.ReadPreviewAsync(id, runId, preview, ct)));
+
+    [HttpGet("{id:guid}/preview-scan/ai")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> PreviewAi(Guid id, [FromServices] ICrabMoltingDetectionClient detector, CancellationToken ct)
+    {
+        await _desk.EnsureSetupAsync(id, ct);
+        var status = await detector.CheckAsync(ct);
+        return Ok(ApiResponse<object>.Ok(new
+        {
+            ready = status.Ready && status.PreviewComparison,
+            message = !status.Configured ? "Chưa cấu hình dịch vụ AI cua lột."
+                : !status.Ready ? "Dịch vụ AI cua lột chưa sẵn sàng."
+                : !status.PreviewComparison ? "Dịch vụ AI chưa hỗ trợ so sánh ảnh tạm." : null
+        }));
+    }
+
+    [HttpPost("{id:guid}/preview-scan/compare")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    [RequestSizeLimit(12 * 1024 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ComparePreviews(Guid id, [FromBody] RailPreviewPair pair,
+        [FromServices] RailPreviewStore preview, [FromServices] ICrabMoltingDetectionClient detector, CancellationToken ct)
+    {
+        var result = await _desk.ComparePreviewsAsync(id, pair, preview, detector, ct);
+        return Ok(ApiResponse<object>.Ok(new { pair.BoxId, pair.PreviousRunId, pair.CurrentRunId, result }));
+    }
+
+    [HttpDelete("{id:guid}/preview-scan/{runId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> EndPreview(Guid id, Guid runId,
+        [FromServices] RailPreviewStore preview, CancellationToken ct)
+    {
+        await _desk.EndPreviewAsync(id, runId, preview, ct);
         return Ok(ApiResponse.Ok());
     }
 
@@ -439,7 +563,7 @@ public sealed class RailsController : ControllerBase
             && cornerStore.Exchange(await _desk.RailOfDeviceAsync(deviceCode, ct), corners) is { } write)
             Response.Headers[RailCornerStore.Header] = write;
         // 2026-11-30 23:00 (+07): có người đang xem camera của khung này thì nhắc kiosk gửi hình.
-        if (preview.AnyWanted && preview.Wanted(await _desk.RailOfDeviceAsync(deviceCode, ct)))
+        if (preview.AnyWanted && preview.OnJobPoll(await _desk.RailOfDeviceAsync(deviceCode, ct), job == null))
             Response.Headers[RailPreviewStore.WantedHeader] = "1";
         return Ok(ApiResponse<RailJob?>.Ok(job));
     }
@@ -682,6 +806,8 @@ internal sealed class RailPictureStore(IMediaStorageService inner) : IMediaStora
 }
 
 // 2026-12-01 10:25 (+07): gửi ControllerCode (mã bộ mạch) là đủ; ControllerDeviceId giữ cho bên gọi cũ.
+public sealed record SimulationRailBody(Guid FarmingRowId, string? Code, RailOffset? Offset);
+public sealed record PairRailControllerBody(Guid ControllerDeviceId);
 public sealed record RegisterRailBody(
     Guid FarmingAreaId, Guid? ControllerDeviceId, string Code, Guid? KioskId = null,
     Guid? CameraDeviceId = null, string? ControllerCode = null, decimal? MaxX = null, decimal? MaxZ = null);

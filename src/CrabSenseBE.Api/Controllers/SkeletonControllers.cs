@@ -80,11 +80,15 @@ public class SettingsController : ControllerBase
 
     /// <summary>[READ] Cài đặt trại. Không gồm cấu hình hệ thống kỹ thuật.</summary>
     [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] string? category, [FromQuery] Guid? farmingAreaId, CancellationToken ct)
+    public async Task<IActionResult> GetAll([FromQuery] string? category, [FromQuery] Guid? farmingAreaId,
+        [FromQuery] Guid[]? farmingAreaIds, CancellationToken ct)
     {
-        var allowed = await _areas.SelectionAsync(farmingAreaId, ct) ?? new HashSet<Guid>();
-        var items = (await _uow.FarmSettings.GetAllAsync(ct))
-            .Where(item => item.FarmingAreaId is Guid id && allowed.Contains(id) && !IsTechnical(item.Category));
+        var allowed = await _areas.SelectionAsync(farmingAreaId, ct, farmingAreaIds) ?? new HashSet<Guid>();
+        var ids = allowed.ToArray();
+        var settings = await _uow.FarmSettings.FindAsync(
+            item => item.FarmingAreaId.HasValue && ids.Contains(item.FarmingAreaId.Value), ct);
+        var items = settings.Where(item =>
+            item.FarmingAreaId is Guid id && allowed.Contains(id) && !IsTechnical(item.Category));
         if (!string.IsNullOrWhiteSpace(category))
         {
             var name = category.Trim();

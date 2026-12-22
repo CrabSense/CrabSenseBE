@@ -12,6 +12,38 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public class RailRoundTests
 {
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task Idle_tick_only_reads_the_last_run_if_eligible_to_return_home(bool homed, int expected)
+    {
+        var rig = await Ready("idle", home: homed);
+        var now = At(2026, 11, 28, 8, 0);
+        var boxId = await rig.Db.Boxes.Select(b => b.Id).SingleAsync();
+        for (var i = 1; i <= 300; i++)
+        {
+            var at = now.AddMinutes(-i);
+            rig.Db.Add(new RailCaptureRun
+            {
+                CameraRailId = rig.RailId, BoxId = boxId, StartedAt = at, FinishedAt = at,
+                Kind = "immediate", Phase = "done"
+            });
+            rig.Db.Add(new RailCaptureRequest
+            {
+                CameraRailId = rig.RailId, BoxId = boxId, RequestedAt = at, ExpiresAt = at, Status = "done"
+            });
+        }
+        await rig.Db.SaveChangesAsync();
+        rig.Db.ChangeTracker.Clear();
+
+        await Desk(rig, rig.AdminId).RunRailAsync(rig.RailId, now);
+
+        var loaded = rig.Db.ChangeTracker.Entries<RailCaptureRun>().ToList();
+        loaded.Should().HaveCount(expected);
+        if (homed) loaded.Single().Entity.StartedAt.Should().Be(now.AddMinutes(-1));
+        rig.Db.ChangeTracker.Entries<RailCaptureRequest>().Should().BeEmpty();
+    }
+
     [Fact]
     public void Cluster_merges_overlap_keeps_midnight_and_splits_a_touch()
     {

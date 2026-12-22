@@ -107,6 +107,16 @@ public class RasComponent : BaseEntity
     public ICollection<WaterFlow> IncomingFlows { get; set; } = new List<WaterFlow>();
 }
 
+/// <summary>Thiết bị lắp tại một thành phần RAS. Device là bộ điều khiển phần cứng riêng.</summary>
+public class RasEquipment : BaseEntity
+{
+    public Guid RasComponentId { get; set; }
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Type { get; set; } = string.Empty;
+    public int? SpeedLevels { get; set; }
+}
+
 /// <summary>Luồng nước giữa hai RASComponent.</summary>
 public class WaterFlow : BaseEntity
 {

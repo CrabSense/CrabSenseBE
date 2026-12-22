@@ -913,6 +913,7 @@ public sealed class Phase2HardwareSafetyTests
                 It.IsAny<Expression<Func<T, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Expression<Func<T, bool>> predicate, CancellationToken _) =>
                 data.AsQueryable().Where(predicate).ToList());
+        repo.Setup(x => x.Query()).Returns(() => data.AsQueryable());
         repo.Setup(x => x.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(data);
         return repo;
     }

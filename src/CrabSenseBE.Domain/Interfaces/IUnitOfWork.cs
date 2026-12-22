@@ -48,6 +48,7 @@ public interface IUnitOfWork : IDisposable
     IRepository<CrabHarvestHistory> CrabHarvestHistories { get; }
     IRepository<WaterSystem> WaterSystems { get; }
     IRepository<RasComponent> RasComponents { get; }
+    IRepository<RasEquipment> RasEquipment { get; }
     IRepository<WaterFlow> WaterFlows { get; }
     IRepository<Sensor> Sensors { get; }
     IRepository<Device> Devices { get; }

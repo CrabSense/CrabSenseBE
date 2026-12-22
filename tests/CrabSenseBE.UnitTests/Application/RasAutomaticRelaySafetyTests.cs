@@ -205,6 +205,7 @@ public sealed class RasAutomaticRelaySafetyTests
     {
         var data = rows.ToList();
         var repository = new Mock<IRepository<T>>();
+        repository.Setup(repo => repo.Query()).Returns(() => rows.AsQueryable());
         repository.Setup(repo => repo.GetByIdAsync(
                 It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((Guid id, CancellationToken _) =>

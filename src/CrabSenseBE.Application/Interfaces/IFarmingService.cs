@@ -33,7 +33,8 @@ public interface IFarmingService
     Task<ApiResponse<BoxDto>> GetBoxByIdAsync(Guid id, CancellationToken ct = default);
     Task<ApiResponse<FarmAvailabilityDto>> GetAvailabilityAsync(Guid? farmingAreaId, Guid? farmingRowId, CancellationToken ct = default);
     Task<ApiResponse<BoxDto>> CreateBoxAsync(CreateBoxRequest request, CancellationToken ct = default);
-    Task<ApiResponse<IReadOnlyList<BoxDto>>> CreateBoxesBulkAsync(Guid rowId, int quantity, CancellationToken ct = default);
+    Task<ApiResponse<IReadOnlyList<BoxDto>>> CreateBoxesBulkAsync(Guid rowId, int quantity,
+        IReadOnlyList<BoxPositionRequest>? selected = null, CancellationToken ct = default);
     Task<ApiResponse<BoxDto>> UpdateBoxAsync(Guid id, UpdateBoxRequest request, CancellationToken ct = default);
     Task<ApiResponse<BoxDto>> UpdateBoxStatusAsync(Guid boxId, UpdateBoxStatusRequest request, CancellationToken ct = default);
     /// <summary>Đặt tâm hộp trên ảnh bản đồ trại (tỉ lệ 0–1).</summary>

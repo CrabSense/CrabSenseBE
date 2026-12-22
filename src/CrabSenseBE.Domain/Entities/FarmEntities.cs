@@ -6,15 +6,27 @@ namespace CrabSenseBE.Domain.Entities;
 /// <summary>Khu nuôi. Farm Administrator quản lý khu qua FarmingAreaAdministrators.</summary>
 public class FarmingArea : BaseEntity
 {
+    public const decimal MinLengthMeters = 2.5m;
+    public const decimal MaxLengthMeters = 25m;
+    public const decimal MinWidthMeters = 2m;
+    public const decimal MaxWidthMeters = 12m;
+    public const decimal MinHeightMeters = 2.5m;
+    public const decimal MaxHeightMeters = 5m;
+
     /// <summary>Mã khu hệ thống: AREA-A01, AREA-A02… Không sửa từ client.</summary>
     public string Code { get; set; } = string.Empty;
 
     public string Name { get; set; } = string.Empty;
     /// <summary>Vị trí trong cơ sở (vd. Nhà nuôi số 1 - Tầng 1).</summary>
     public string? Location { get; set; }
-    /// <summary>Giữ cột cũ — không bắt buộc trên form khu.</summary>
+    /// <summary>Địa chỉ chi tiết nhập tay, giữ nguyên địa chỉ cũ nếu chưa chọn đơn vị hành chính.</summary>
     public string Address { get; set; } = string.Empty;
+    public string? CommuneCode { get; set; }
     public string? Region { get; set; }
+    // Null for legacy areas with no measured footprint.
+    public decimal? LengthMeters { get; set; }
+    public decimal? WidthMeters { get; set; }
+    public decimal? HeightMeters { get; set; }
     /// <summary>Diện tích khu (m²).</summary>
     public decimal? AreaSquareMeters { get; set; }
     public DateTime? EstablishedAt { get; set; }
@@ -54,8 +66,10 @@ public class FarmingRow : BaseEntity
     /// <summary>Vị trí trong khu (vd. Bên trái, Dãy số 01).</summary>
     public string? Location { get; set; }
     public string? Description { get; set; }
-    /// <summary>Số hộp tối đa. 0 = không giới hạn.</summary>
+    /// <summary>Dãy cũ chưa khai báo khung giữ nguyên sức chứa, 0 là không giới hạn.</summary>
     public int Capacity { get; set; }
+    public int? TierCount { get; set; }
+    public int? ColumnCount { get; set; }
     /// <summary>Thứ tự hiển thị trong khu. 0 = theo mã.</summary>
     public int SortOrder { get; set; }
     public FarmStatus Status { get; set; } = FarmStatus.Active;
@@ -73,6 +87,10 @@ public class FarmingRow : BaseEntity
 /// <summary>Hộp/Khay nuôi cua — MOD-FARM</summary>
 public class Box : BaseEntity
 {
+    // Viewed from the front of the rack, (1,1) is the lower left bay.
+    public int? TierNumber { get; set; }
+    public int? ColumnNumber { get; set; }
+
     // PostgreSQL increments on every update; never supplied by API clients.
     public long ConcurrencyVersion { get; set; }
     public Guid FarmingRowId { get; set; }

@@ -204,16 +204,16 @@ public class OperationalEfficiencyReportServiceTests
 
         var harvestedAt = date.AddHours(12);
         var harvestRepo = new Mock<IRepository<CrabHarvestHistory>>();
-        harvestRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<CrabHarvestHistory>
+        harvestRepo.Setup(repo => repo.Query())
+            .Returns(new List<CrabHarvestHistory>
             {
                 new() { CrabId = crabId, HarvestedAt = harvestedAt, WeightGram = 220m }
-            });
+            }.AsQueryable());
         uow.Setup(unit => unit.CrabHarvestHistories).Returns(harvestRepo.Object);
 
         var moltRepo = new Mock<IRepository<MoltingRecord>>();
-        moltRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new List<MoltingRecord>
+        moltRepo.Setup(repo => repo.Query())
+            .Returns(new List<MoltingRecord>
             {
                 new()
                 {
@@ -222,7 +222,7 @@ public class OperationalEfficiencyReportServiceTests
                     CompletedAt = date.AddHours(10),
                     IsVoided = false
                 }
-            });
+            }.AsQueryable());
         uow.Setup(unit => unit.MoltingRecords).Returns(moltRepo.Object);
 
         var result = await new OperationalEfficiencyReportService(uow.Object)

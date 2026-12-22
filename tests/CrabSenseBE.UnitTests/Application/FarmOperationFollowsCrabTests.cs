@@ -35,8 +35,7 @@ public class FarmOperationFollowsCrabTests
         };
 
         var ops = new Mock<IRepository<FarmOperation>>();
-        ops.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { op });
+        ops.Setup(r => r.Query()).Returns(new[] { op }.AsQueryable());
 
         var crabs = new Mock<IRepository<Crab>>();
         crabs.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Crab, bool>>>(), It.IsAny<CancellationToken>()))
@@ -68,8 +67,7 @@ public class FarmOperationFollowsCrabTests
         };
 
         var ops = new Mock<IRepository<FarmOperation>>();
-        ops.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { op });
+        ops.Setup(r => r.Query()).Returns(new[] { op }.AsQueryable());
 
         var allocs = new Mock<IRepository<CrabBoxAllocation>>();
         allocs.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CrabBoxAllocation, bool>>>(), It.IsAny<CancellationToken>()))

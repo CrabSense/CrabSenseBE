@@ -1,4 +1,9 @@
+using CrabSenseBE.Domain;
+
 namespace CrabSenseBE.Application.DTOs.IoT;
+
+public record RasEquipmentDto(Guid Id, Guid RasComponentId, string Code, string Name, string Type,
+    int? SpeedLevels);
 
 public record RasComponentDto(
     Guid Id,
@@ -18,7 +23,10 @@ public record RasComponentDto(
     bool HasRelay,
     bool? IsOn,
     string? ControlMode,
-    DateTime? LastReportedAt = null);
+    DateTime? LastReportedAt = null)
+{
+    public IReadOnlyList<RasEquipmentDto> Equipment { get; init; } = [];
+}
 
 public record WaterFlowDto(
     Guid Id,
@@ -66,7 +74,10 @@ public record RasFlowNodeDto(
     Guid? ControllerPortId = null,
     string? PortCode = null,
     string? CommissioningStatus = null,
-    bool? PortPresent = null);
+    bool? PortPresent = null)
+{
+    public IReadOnlyList<RasEquipmentDto> Equipment { get; init; } = [];
+}
 
 public record RasFlowDiagramDto(
     Guid AreaId,
@@ -84,7 +95,10 @@ public record RasFlowDiagramDto(
     int OffCount = 0,
     int FaultCount = 0,
     IReadOnlyList<RasControlEventDto>? Activity = null,
-    bool HardwareControlDisabled = true);
+    bool HardwareControlDisabled = true)
+{
+    public RasTemplate SimulationTemplate => RasComponentCatalog.SimulationTemplate;
+}
 
 public record RasControlEventDto(
     DateTime At,

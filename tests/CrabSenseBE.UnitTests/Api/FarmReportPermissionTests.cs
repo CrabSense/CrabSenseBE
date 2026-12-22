@@ -202,13 +202,13 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         }));
         uow.Setup(u => u.Crabs).Returns(ListRepo(crabs, queryable: true));
         uow.Setup(u => u.CrabBoxAllocations).Returns(ListRepo(Array.Empty<CrabBoxAllocation>()));
-        uow.Setup(u => u.CrabStatusHistories).Returns(ListRepo(crabStatusHistories));
-        uow.Setup(u => u.CrabMortalityRecords).Returns(ListRepo(Array.Empty<CrabMortalityRecord>()));
-        uow.Setup(u => u.CrabHarvestHistories).Returns(ListRepo(harvestHistories));
+        uow.Setup(u => u.CrabStatusHistories).Returns(ListRepo(crabStatusHistories, queryable: true));
+        uow.Setup(u => u.CrabMortalityRecords).Returns(ListRepo(Array.Empty<CrabMortalityRecord>(), queryable: true));
+        uow.Setup(u => u.CrabHarvestHistories).Returns(ListRepo(harvestHistories, queryable: true));
         uow.Setup(u => u.HarvestVouchers).Returns(ListRepo(vouchers));
         uow.Setup(u => u.HarvestLines).Returns(ListRepo(Array.Empty<HarvestLine>()));
         uow.Setup(u => u.HarvestApprovedLines).Returns(ListRepo(Array.Empty<HarvestApprovedLine>()));
-        uow.Setup(u => u.MoltingRecords).Returns(ListRepo(moltingRecords));
+        uow.Setup(u => u.MoltingRecords).Returns(ListRepo(moltingRecords, queryable: true));
         uow.Setup(u => u.WaterSystems).Returns(ListRepo(Array.Empty<WaterSystem>()));
         uow.Setup(u => u.Sensors).Returns(ListRepo(Array.Empty<Sensor>()));
         uow.Setup(u => u.Devices).Returns(ListRepo(Array.Empty<Device>()));

@@ -7,11 +7,11 @@ using CrabSenseBE.Application.Interfaces;
 
 namespace CrabSenseBE.Api.Services;
 
-// 2026-12-04 13:55 (+07): ưu tiên cấu hình lưu trong DB (trang FE); nếu chưa có thì dùng biến môi trường CrabMoltingDetection__*.
 public sealed class CrabMoltingDetectionClient(
     HttpClient httpClient,
     IConfiguration configuration,
-    IMoltingServiceSettingsStore? settings = null) : ICrabMoltingDetectionClient
+    IMoltingServiceSettingsStore? settings = null,
+    IHostEnvironment? environment = null) : ICrabMoltingDetectionClient
 {
     private sealed record Resolved(string? BaseUrl, string? ApiKey, string Source);
 
@@ -116,6 +116,50 @@ public sealed class CrabMoltingDetectionClient(
         }
     }
 
+    // Preview does not create MediaAssets or annotations. Never fall back to /detections.
+    public async Task<PreviewMoltResult> ComparePreviewAsync(byte[] previous, byte[] current, CancellationToken ct = default)
+    {
+        var resolved = await ResolveAsync(ct);
+        if (!MoltingServiceEndpoint.IsValidApiKey(resolved.ApiKey))
+            throw new AppException("Chưa cấu hình dịch vụ AI cua lột.", 503);
+        using var request = new HttpRequestMessage(HttpMethod.Post,
+            new Uri(GetServiceUri(resolved.BaseUrl), "api/v1/preview/compare"));
+        request.Headers.Add("X-API-Key", resolved.ApiKey);
+        AttachTunnelHeaders(request);
+        request.Content = JsonContent.Create(new { previous, current });
+        try
+        {
+            using var response = await httpClient.SendAsync(request, ct);
+            if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge
+                or HttpStatusCode.UnsupportedMediaType or HttpStatusCode.UnprocessableEntity)
+                throw AppException.BadRequest("AI không đọc được cặp ảnh. Kiểm tra ảnh của hộp này.");
+            if (!response.IsSuccessStatusCode)
+                throw new AppException("Dịch vụ AI chưa sẵn sàng để so sánh ảnh tạm.", 503);
+            var result = await response.Content.ReadFromJsonAsync<PreviewMoltResult>(cancellationToken: ct);
+            static bool Valid(PreviewPrediction? p) => p is
+                { Label: "normal" or "molt" or "uncertain", Confidence: >= 0 and <= 1, ObjectCount: >= 0 };
+            if (result == null || string.IsNullOrWhiteSpace(result.ModelVersion) || result.ModelVersion.Length > 80
+                || !Valid(result.Previous) || !Valid(result.Current)
+                || result.Decision is not ("normal" or "review" or "newMolt" or "stillMolt"))
+                throw new AppException("AI trả kết quả không hợp lệ.", 502);
+
+            // A missing detection, uncertain result or contradictory verdict must never trigger a harvest.
+            var supported = (result.Previous.Label, result.Current.Label, result.Decision) is
+                ("normal", "molt", "newMolt") or ("molt", "molt", "stillMolt") or ("normal", "normal", "normal");
+            return supported && result.Previous.ObjectCount > 0 && result.Current.ObjectCount > 0
+                && result.Previous.Confidence >= 0.65m && result.Current.Confidence >= 0.65m
+                ? result : result with { Decision = "review" };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new AppException("Dịch vụ AI hết thời gian chờ.", 503);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or NotSupportedException)
+        {
+            throw new AppException("Chưa nhận được kết quả hợp lệ từ AI.", 502);
+        }
+    }
+
     public async Task<byte[]> GetAnnotationAsync(string annotatedImageUrl, CancellationToken ct = default)
     {
         var resolved = await ResolveAsync(ct);
@@ -208,7 +252,8 @@ public sealed class CrabMoltingDetectionClient(
             var ready = json.RootElement.ValueKind == JsonValueKind.Object
                 && json.RootElement.TryGetProperty("ready", out var flag) && flag.ValueKind == JsonValueKind.True;
             return ready
-                ? new(true, true, true, endpoint, "Dịch vụ AI sẵn sàng.", resolved.Source)
+                ? new(true, true, true, endpoint, "Dịch vụ AI sẵn sàng.", resolved.Source,
+                    json.RootElement.TryGetProperty("previewComparison", out var preview) && preview.ValueKind == JsonValueKind.True)
                 : new(true, true, false, endpoint, "Dịch vụ AI chạy nhưng chưa sẵn sàng: thiếu model, sai SHA-256 hoặc khóa API ngắn hơn 32 ký tự.", resolved.Source);
         }
         catch (JsonException)
@@ -221,9 +266,16 @@ public sealed class CrabMoltingDetectionClient(
         }
     }
 
-    // 2026-12-04 13:55 (+07): đọc cấu hình đã lưu trong DB trước, rồi đến biến môi trường.
     private async Task<Resolved> ResolveAsync(CancellationToken ct)
     {
+        // A developer can run the model on this PC without replacing the shared farm endpoint.
+        // Fail closed on a bad local URL so preview frames and the local key stay on this machine.
+        var localUrl = configuration["CrabMoltingDetection:LocalBaseUrl"];
+        if (environment?.IsDevelopment() == true && !string.IsNullOrWhiteSpace(localUrl))
+            return MoltingServiceEndpoint.TryParseBaseUrl(localUrl, out var local) && local.IsLoopback
+                ? new Resolved(localUrl, configuration["CrabMoltingDetection:LocalApiKey"], "local")
+                : new Resolved(null, null, "local");
+
         var stored = settings is null ? null : await settings.GetAsync(ct);
         if (stored is not null)
             return new Resolved(stored.BaseUrl, stored.ApiKey, "database");

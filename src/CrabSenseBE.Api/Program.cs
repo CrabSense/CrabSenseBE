@@ -52,6 +52,11 @@ builder.Services.AddHostedService<KioskHdf5BackupWorker>();
 builder.Services.AddScoped<RailAiQueue>();
 builder.Services.AddHostedService<RailAlertRetryWorker>();
 builder.Services.AddHostedService<CrabLotTemporaryImageCleanupWorker>();
+builder.Services.AddMemoryCache();
+// Goong requires its API key in the query string. Keep request URLs out of logs and redirects.
+builder.Services.AddHttpClient<IAreaGeocoder, GoongGeocoder>(client => client.Timeout = TimeSpan.FromSeconds(5))
+    .RemoveAllLoggers()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<WaterAiClient>().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient<ICrabMoltingDetectionClient, CrabMoltingDetectionClient>(client =>
     client.Timeout = TimeSpan.FromSeconds(90))
@@ -271,6 +276,20 @@ if (app.Environment.IsDevelopment()
         false))
 {
     await DevDbBootstrap.InitializeAsync(app);
+}
+
+// Report the optional local model separately from database readiness. Never log its credential.
+if (app.Environment.IsDevelopment() &&
+    !string.IsNullOrWhiteSpace(app.Configuration["CrabMoltingDetection:LocalBaseUrl"]))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var detector = scope.ServiceProvider.GetRequiredService<ICrabMoltingDetectionClient>();
+    var status = await detector.CheckAsync(app.Lifetime.ApplicationStopping);
+    if (status.Ready && status.PreviewComparison)
+        app.Logger.LogInformation("Local molting AI ready for preview comparisons at {Endpoint}", status.Endpoint);
+    else
+        app.Logger.LogWarning("Local molting AI unavailable for preview comparisons. Ready={Ready}, Preview={Preview}",
+            status.Ready, status.PreviewComparison);
 }
 
 app.Run();

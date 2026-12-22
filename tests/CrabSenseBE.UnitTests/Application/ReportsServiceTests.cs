@@ -264,6 +264,7 @@ public async Task HarvestReport_WithCrabLotFilter_OnlyCountsLinesFromSelectedLot
     {
         var crabList = crabs.ToList();
         var crabRepo = new Mock<IRepository<Crab>>();
+        crabRepo.Setup(repo => repo.Query()).Returns(crabList.AsQueryable());
         crabRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(crabList);
         crabRepo.Setup(repo => repo.FindAsync(
@@ -290,8 +291,8 @@ public async Task HarvestReport_WithCrabLotFilter_OnlyCountsLinesFromSelectedLot
         _uow.Setup(unit => unit.CrabMortalityRecords).Returns(deathRepo.Object);
 
         var harvestRepo = new Mock<IRepository<CrabHarvestHistory>>();
-        harvestRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync((harvestHistory ?? Array.Empty<CrabHarvestHistory>()).ToList());
+        harvestRepo.Setup(repo => repo.Query())
+            .Returns((harvestHistory ?? Array.Empty<CrabHarvestHistory>()).AsQueryable());
         _uow.Setup(unit => unit.CrabHarvestHistories).Returns(harvestRepo.Object);
 
         var moltRepo = new Mock<IRepository<MoltingRecord>>();

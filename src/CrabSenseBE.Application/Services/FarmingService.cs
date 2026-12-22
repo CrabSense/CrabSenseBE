@@ -38,17 +38,25 @@ public class FarmingService : IFarmingService
     private readonly IBoxQrService _boxQr;
     private readonly IPublicImageStorage _images;
     private readonly FarmAreaScope _areas;
+    private readonly IAreaGeocoder? _geocoder;
+    private readonly ICurrentUserService? _currentUser;
+    private readonly RailPreviewStore? _railPreviews;
 
     public FarmingService(
         IUnitOfWork uow,
         IBoxQrService boxQr,
         IPublicImageStorage images,
-        ICurrentUserService? currentUser = null)
+        ICurrentUserService? currentUser = null,
+        IAreaGeocoder? geocoder = null,
+        RailPreviewStore? railPreviews = null)
     {
         _uow = uow;
         _boxQr = boxQr;
         _images = images;
         _areas = new FarmAreaScope(uow, currentUser);
+        _geocoder = geocoder;
+        _currentUser = currentUser;
+        _railPreviews = railPreviews;
     }
 
     private Task<HashSet<Guid>?> ScopeAreaIdsAsync(CancellationToken ct) => _areas.AreaIdsAsync(ct);
@@ -125,12 +133,39 @@ public class FarmingService : IFarmingService
     public async Task<ApiResponse<NextFarmCodeDto>> GetNextAreaCodeAsync(CancellationToken ct = default)
         => ApiResponse<NextFarmCodeDto>.Ok(new NextFarmCodeDto(await PeekNextFarmCodeAsync(ct)));
 
-    public Task<ApiResponse<FarmingAreaDto>> CreateAreaAsync(
+    private static void ValidateCoordinates(double? latitude, double? longitude)
+    {
+        if (latitude.HasValue != longitude.HasValue)
+            throw AppException.BadRequest("Vui lòng cung cấp cả vĩ độ và kinh độ.");
+        NormalizeCoord(latitude, -90, 90, "Latitude");
+        NormalizeCoord(longitude, -180, 180, "Longitude");
+    }
+
+    private async Task<AreaPoint?> LocateAsync(string? region, string? subRegion, string? province,
+        string? commune, string? address, CancellationToken ct)
+    {
+        var (path, detail) = VietnamAddressCatalog.RequireAddress(region, subRegion, province, commune, address);
+        var result = await _geocoder!.LookupAsync(detail, path.CommuneName, path.ProvinceName, ct);
+        return result.Point;
+    }
+
+    public async Task<ApiResponse<FarmingAreaDto>> CreateAreaAsync(
         CreateFarmingAreaRequest req,
         Guid ownerUserId,
         CancellationToken ct = default)
     {
-        return _uow.ExecuteSerializableAsync(
+        if (req is null) throw AppException.BadRequest("Request is required.");
+        ValidateCoordinates(req.Latitude, req.Longitude);
+        // A dragged pin or a successful preview already supplies the point. Network I/O stays outside the transaction.
+        if (req.Latitude is null && _geocoder is not null)
+        {
+            var actor = await _areas.CurrentUserAsync(ct) ?? throw AppException.Unauthorized("Authentication is required.");
+            if (actor.Role != UserRole.FarmAdministrator || actor.Id != ownerUserId)
+                throw AppException.Forbidden("A Farm Administrator can only create areas under their own ownership.");
+            var point = await LocateAsync(req.RegionCode, req.SubRegionCode, req.ProvinceCode, req.CommuneCode, req.Address, ct);
+            req = req with { Latitude = point?.Latitude, Longitude = point?.Longitude };
+        }
+        return await _uow.ExecuteSerializableAsync(
             transactionCt => CreateAreaCoreAsync(
                 req,
                 ownerUserId,
@@ -143,12 +178,6 @@ public class FarmingService : IFarmingService
         Guid ownerUserId,
         CancellationToken ct)
     {
-        if (req is null)
-    {
-        throw AppException.BadRequest(
-            "Request is required.");
-    }
-
     if (ownerUserId == Guid.Empty)
     {
         throw AppException.BadRequest(
@@ -179,12 +208,6 @@ public class FarmingService : IFarmingService
             "Name is required.");
     }
 
-    if (req.AreaSquareMeters is < 0)
-    {
-        throw AppException.BadRequest(
-            "AreaSquareMeters must be >= 0.");
-    }
-
     // Reuse the existing ownership validation.
     var ownershipGuard = new FarmOwnershipGuard(_uow);
 
@@ -194,20 +217,23 @@ public class FarmingService : IFarmingService
             ct);
 
         var status = ParseFarmStatus(req.Status, FarmStatus.Active);
+        var (addressPath, detail) = VietnamAddressCatalog.RequireAddress(
+            req.RegionCode, req.SubRegionCode, req.ProvinceCode, req.CommuneCode, req.Address);
         var area = new FarmingArea
         {
             Code = await AllocateAreaCodeAsync(ct),
             Name = req.Name.Trim(),
             Location = NormalizeOptional(req.Location),
-            Address = NormalizeOptional(req.Address) ?? "",
-            Region = NormalizeOptional(req.Region),
-            AreaSquareMeters = req.AreaSquareMeters,
+            Address = detail,
+            CommuneCode = addressPath.CommuneCode,
+            Region = addressPath.SubRegionName,
             EstablishedAt = NormalizeDate(req.EstablishedAt),
             Description = NormalizeOptional(req.Description),
             AvatarUrl = NormalizeOptional(req.AvatarUrl),
             Latitude = NormalizeCoord(req.Latitude, -90, 90, "Latitude"),
             Longitude = NormalizeCoord(req.Longitude, -180, 180, "Longitude"),
         };
+        ApplyDimensions(area, req.LengthMeters, req.WidthMeters, req.HeightMeters);
         ApplyStatus(area, status);
         area.Administrators.Add(administrator);
         await _uow.FarmingAreas.AddAsync(area, ct);
@@ -217,12 +243,30 @@ public class FarmingService : IFarmingService
             MapArea(area, new AreaAdministratorQuery.Person(administrator.Id, administrator.FullName)), "Created.");
     }
 
-    public Task<ApiResponse<FarmingAreaDto>> UpdateAreaAsync(
+    public async Task<ApiResponse<FarmingAreaDto>> UpdateAreaAsync(
         Guid id,
         UpdateFarmingAreaRequest req,
         CancellationToken ct = default)
     {
-        return _uow.ExecuteSerializableAsync(
+        if (!req.StatusOnly)
+        {
+            ValidateCoordinates(req.Latitude, req.Longitude);
+            if (req.Latitude is null && _geocoder is not null)
+            {
+                await EnsureAreaAsync(id, manage: true, ct);
+                var current = await _uow.FarmingAreas.Query().AsNoTracking()
+                    .Where(a => a.Id == id)
+                    .Select(a => new { a.CommuneCode, a.Address, a.Latitude, a.Longitude })
+                    .FirstOrDefaultAsync(ct) ?? throw AppException.NotFound("FarmingArea");
+                if (current.CommuneCode != req.CommuneCode || current.Address != req.Address?.Trim()
+                    || current.Latitude is null || current.Longitude is null)
+                {
+                    var point = await LocateAsync(req.RegionCode, req.SubRegionCode, req.ProvinceCode, req.CommuneCode, req.Address, ct);
+                    req = req with { Latitude = point?.Latitude, Longitude = point?.Longitude };
+                }
+            }
+        }
+        return await _uow.ExecuteSerializableAsync(
             transactionCt => UpdateAreaCoreAsync(
                 id,
                 req,
@@ -245,31 +289,8 @@ public class FarmingService : IFarmingService
             if (rows.Any(r => r.IsActive)) throw AppException.Conflict("Hãy ngừng hoạt động các dãy trước khi đóng khu.");
             await EnsureRowsVacantAsync(rows.Select(r => r.Id).ToArray(), ct);
         }
-        if (req.StatusOnly) req = new(area.Name);
-        if (string.IsNullOrWhiteSpace(req.Name))
-            throw AppException.BadRequest("Name is required.");
-        if (req.AreaSquareMeters is < 0)
-            throw AppException.BadRequest("AreaSquareMeters must be >= 0.");
-
-        area.Name = req.Name.Trim();
-        if (req.Location is not null)
-            area.Location = NormalizeOptional(req.Location);
-        if (req.AreaSquareMeters is not null)
-            area.AreaSquareMeters = req.AreaSquareMeters;
-        if (req.Description is not null)
-            area.Description = NormalizeOptional(req.Description);
-        if (req.Address is not null)
-            area.Address = req.Address.Trim();
-        if (req.Region is not null)
-            area.Region = NormalizeOptional(req.Region);
-        if (req.EstablishedAt is not null)
-            area.EstablishedAt = NormalizeDate(req.EstablishedAt);
-        if (req.AvatarUrl is not null)
-            area.AvatarUrl = NormalizeOptional(req.AvatarUrl);
-        if (req.Latitude is not null)
-            area.Latitude = NormalizeCoord(req.Latitude, -90, 90, "Latitude");
-        if (req.Longitude is not null)
-            area.Longitude = NormalizeCoord(req.Longitude, -180, 180, "Longitude");
+        if (!req.StatusOnly)
+            UpdateAreaDetails(area, req);
 
         ApplyStatus(area, nextStatus);
 
@@ -281,6 +302,39 @@ public class FarmingService : IFarmingService
         var stats = await BuildAreaStatsAsync(new[] { area.Id }, ct);
         return ApiResponse<FarmingAreaDto>.Ok(
             MapArea(area, administrators.GetValueOrDefault(area.Id), stats.GetValueOrDefault(area.Id)));
+    }
+
+    private static void UpdateAreaDetails(FarmingArea area, UpdateFarmingAreaRequest req)
+    {
+        if (string.IsNullOrWhiteSpace(req.Name))
+            throw AppException.BadRequest("Name is required.");
+        var (addressPath, detail) = VietnamAddressCatalog.RequireAddress(
+            req.RegionCode, req.SubRegionCode, req.ProvinceCode, req.CommuneCode, req.Address);
+        // Preserve measurements when a legacy area only receives metadata changes.
+        if (req.LengthMeters.HasValue || req.WidthMeters.HasValue || req.HeightMeters.HasValue)
+            ApplyDimensions(area, req.LengthMeters, req.WidthMeters, req.HeightMeters);
+        else if (area.LengthMeters is null && req.AreaSquareMeters is decimal size && size != area.AreaSquareMeters)
+            throw AppException.BadRequest("Vui lòng nhập chiều dài, chiều rộng và chiều cao để thay đổi diện tích khu.");
+
+        area.Name = req.Name.Trim();
+        if (req.Location is not null)
+            area.Location = NormalizeOptional(req.Location);
+        if (req.Description is not null)
+            area.Description = NormalizeOptional(req.Description);
+        var addressChanged = area.CommuneCode != addressPath.CommuneCode || area.Address != detail;
+        area.Address = detail;
+        area.CommuneCode = addressPath.CommuneCode;
+        area.Region = addressPath.SubRegionName;
+        if (req.EstablishedAt is not null)
+            area.EstablishedAt = NormalizeDate(req.EstablishedAt);
+        if (req.AvatarUrl is not null)
+            area.AvatarUrl = NormalizeOptional(req.AvatarUrl);
+        // If lookup fails after an address change, never leave the pin at the previous address.
+        if (addressChanged || req.Latitude.HasValue)
+        {
+            area.Latitude = req.Latitude;
+            area.Longitude = req.Longitude;
+        }
     }
 
     public async Task<ApiResponse<FarmingAreaDto>> UpdateAreaMapAsync(
@@ -547,18 +601,35 @@ private async Task EnsureAreaCanBeDeletedAsync(
     public async Task<ApiResponse<PagedResult<FarmingRowDto>>> GetRowsAsync(
         FarmingRowFilter filter, CancellationToken ct = default)
     {
-        if (filter.FarmingAreaId is Guid requestedArea && requestedArea != Guid.Empty)
-            await EnsureAreaAsync(requestedArea, manage: false, ct);
+        var scope = await _areas.SelectionAsync(filter.FarmingAreaId, ct, filter.FarmingAreaIds);
+        var ids = scope?.ToArray();
+        var areas = (ids is not null
+            ? await _uow.FarmingAreas.FindAsync(a => ids.Contains(a.Id), ct)
+            : await _uow.FarmingAreas.GetAllAsync(ct)).ToDictionary(a => a.Id);
+        if (ids is not null && filter.PageSize is > 0 && string.IsNullOrWhiteSpace(filter.Search))
+        {
+            var query = _uow.FarmingRows.Query().AsNoTracking().Where(r => ids.Contains(r.FarmingAreaId));
+            if (!string.IsNullOrWhiteSpace(filter.Status))
+            {
+                var status = ParseFarmStatus(filter.Status);
+                query = query.Where(r => r.Status == status);
+            }
+            else if (filter.IsActive is bool active)
+                query = query.Where(r => r.IsActive == active);
+            var page = await query.OrderBy(r => r.SortOrder).ThenBy(r => r.Code).ThenBy(r => r.Name).ThenBy(r => r.Id)
+                .ReadPageAsync(filter.Page, filter.PageSize.Value, ct);
+            var pageStats = await BuildRowStatsAsync(page.Items.Select(r => r.Id), ct);
+            return ApiResponse<PagedResult<FarmingRowDto>>.Ok(page.MapItems(
+                r => MapRow(r, areas.GetValueOrDefault(r.FarmingAreaId), pageStats.GetValueOrDefault(r.Id))));
+        }
 
-        var all = await _uow.FarmingRows.GetAllAsync(ct);
-        var areas = (await _uow.FarmingAreas.GetAllAsync(ct)).ToDictionary(a => a.Id);
-        var scope = await ScopeAreaIdsAsync(ct);
+        var all = ids is not null
+            ? await _uow.FarmingRows.FindAsync(r => ids.Contains(r.FarmingAreaId), ct)
+            : await _uow.FarmingRows.GetAllAsync(ct);
         var q = all.AsEnumerable();
         if (scope is not null)
             q = q.Where(row => scope.Contains(row.FarmingAreaId));
 
-        if (filter.FarmingAreaId.HasValue)
-            q = q.Where(r => r.FarmingAreaId == filter.FarmingAreaId.Value);
         if (!string.IsNullOrWhiteSpace(filter.Status))
         {
             var status = ParseFarmStatus(filter.Status);
@@ -579,7 +650,7 @@ private async Task EnsureAreaCanBeDeletedAsync(
                         || area.Code.Contains(s, StringComparison.OrdinalIgnoreCase))));
         }
 
-        var list = q.OrderBy(r => r.SortOrder).ThenBy(r => r.Code).ThenBy(r => r.Name).ToList();
+        var list = q.OrderBy(r => r.SortOrder).ThenBy(r => r.Code).ThenBy(r => r.Name).ThenBy(r => r.Id).ToList();
         var stats = await BuildRowStatsAsync(list.Select(r => r.Id), ct);
         return ApiResponse<PagedResult<FarmingRowDto>>.Ok(
             Page(list, filter.Page, filter.PageSize,
@@ -604,6 +675,10 @@ private async Task EnsureAreaCanBeDeletedAsync(
         catch (DbUpdateConcurrencyException)
         {
             throw AppException.Conflict("Dữ liệu đã thay đổi. Vui lòng tải lại trước khi tiếp tục.");
+        }
+        catch (Exception ex) when (ex.GetBaseException() is System.Data.Common.DbException { SqlState: "23505" or "40001" })
+        {
+            throw AppException.Conflict("Dữ liệu bị trùng hoặc vừa được cập nhật. Vui lòng tải lại trước khi lưu.");
         }
     }
 
@@ -630,10 +705,8 @@ private async Task EnsureAreaCanBeDeletedAsync(
             throw AppException.BadRequest("FarmingAreaId is required — row must belong to an area.");
         if (string.IsNullOrWhiteSpace(req.Name))
             throw AppException.BadRequest("Name is required.");
-        if (req.Capacity < 0)
-            throw AppException.BadRequest("Capacity must be >= 0 (0 = unlimited).");
-        if (req.Capacity > 500)
-            throw AppException.BadRequest("Capacity cannot exceed 500 boxes.");
+        // Older clients can still create by name only, using the standard 3 × 5 rack.
+        var frame = RowFrame.FromCounts(req.TierCount, req.ColumnCount) ?? new RowFrame(3, 5);
         if (req.SortOrder is < 0)
             throw AppException.BadRequest("SortOrder must be >= 0.");
 
@@ -652,7 +725,9 @@ private async Task EnsureAreaCanBeDeletedAsync(
             Name = name,
             Location = NormalizeOptional(req.Location),
             Description = NormalizeOptional(req.Description),
-            Capacity = req.Capacity,
+            TierCount = frame.Tiers,
+            ColumnCount = frame.Columns,
+            Capacity = frame.Capacity,
             SortOrder = req.SortOrder ?? 1
         };
         ApplyStatus(row, status);
@@ -678,31 +753,32 @@ private async Task EnsureAreaCanBeDeletedAsync(
         if (req.StatusOnly) req = new(row.Name);
         if (string.IsNullOrWhiteSpace(req.Name))
             throw AppException.BadRequest("Name is required.");
-        if (req.Capacity is > 500) throw AppException.BadRequest("Capacity cannot exceed 500 boxes.");
-        if (req.Capacity is < 0)
-            throw AppException.BadRequest("Capacity must be >= 0.");
         if (req.SortOrder is < 0)
             throw AppException.BadRequest("SortOrder must be >= 0.");
 
-        if (req.Capacity is int cap && cap > 0)
-        {
-            var boxCount = (await _uow.Boxes.FindAsync(b => b.FarmingRowId == id, ct)).Count();
-            if (cap < boxCount)
-                throw AppException.BadRequest($"Capacity ({cap}) cannot be less than current box count ({boxCount}).");
-        }
-
+        var frame = RowFrame.FromCounts(req.TierCount, req.ColumnCount);
         var newName = req.Name.Trim();
         var sameArea = await _uow.FarmingRows.FindAsync(r => r.FarmingAreaId == row.FarmingAreaId, ct);
         if (sameArea.Any(r => r.Id != id && string.Equals(r.Name, newName, StringComparison.OrdinalIgnoreCase)))
             throw AppException.BadRequest("Tên dãy đã tồn tại trong khu vực này.");
+
+        if (frame != null)
+        {
+            var boxes = (await _uow.Boxes.FindAsync(b => b.FarmingRowId == id, ct)).ToList();
+            if (frame.Capacity < boxes.Count)
+                throw AppException.BadRequest($"Sức chứa mới ({frame.Capacity}) không được nhỏ hơn số hộp hiện có ({boxes.Count}).");
+            PreparePositions(frame, boxes);
+            row.TierCount = frame.Tiers;
+            row.ColumnCount = frame.Columns;
+            row.Capacity = frame.Capacity;
+            await SimulationSlots.SyncAsync(_uow, row, boxes, ct);
+        }
 
         row.Name = newName;
         if (req.Location is not null)
             row.Location = NormalizeOptional(req.Location);
         if (req.Description is not null)
             row.Description = NormalizeOptional(req.Description);
-        if (req.Capacity is int capacity)
-            row.Capacity = capacity;
         if (req.SortOrder is int sort)
             row.SortOrder = sort;
 
@@ -744,6 +820,8 @@ private async Task EnsureAreaCanBeDeletedAsync(
         if (hasBoxes)
             throw AppException.Conflict("Cannot delete row that still has boxes. Delete boxes first.");
 
+        if (await _uow.CameraRails.AnyAsync(r => r.FarmingRowId == id, ct))
+            throw AppException.Conflict("Hãy gỡ khung ray khỏi dãy trước khi xóa dãy.");
         _uow.FarmingRows.Remove(row);
         await AuditConfigAsync("DeleteFarmingRow", "FarmingRow", row.Id, row.Code, ct);
         await _uow.SaveChangesAsync(ct);
@@ -754,13 +832,17 @@ private async Task EnsureAreaCanBeDeletedAsync(
 
     public async Task<ApiResponse<PagedResult<BoxDto>>> GetBoxesAsync(BoxFilter filter, CancellationToken ct = default)
     {
-        if (filter.FarmingAreaId is Guid requestedArea && requestedArea != Guid.Empty)
-            await EnsureAreaAsync(requestedArea, manage: false, ct);
+        var scope = await _areas.SelectionAsync(filter.FarmingAreaId, ct, filter.FarmingAreaIds);
         if (filter.FarmingRowId is Guid requestedRow && requestedRow != Guid.Empty)
             await _areas.EnsureRowAsync(requestedRow, manage: false, ct);
 
-        var scope = await ScopeAreaIdsAsync(ct);
-        var ctx = await LoadBoxContextAsync(ct, scope, filter.FarmingAreaId, filter.FarmingRowId);
+        // Search can depend on crab data. Only page before enrichment for plain inventory reads.
+        var pageInDatabase = scope is not null && filter.PageSize is > 0 && filter.IsOccupied is null
+            && string.IsNullOrWhiteSpace(filter.Code) && string.IsNullOrWhiteSpace(filter.Status);
+        var ctx = await LoadBoxContextAsync(ct, scope, filter.FarmingAreaId, filter.FarmingRowId,
+            pageInDatabase ? filter : null);
+        if (ctx.BoxPage is { } boxPage)
+            return ApiResponse<PagedResult<BoxDto>>.Ok(boxPage.MapItems(b => MapBox(b, ctx)));
         // Keep the authorization boundary at response construction as well as in SQL.
         var q = ctx.Boxes.Where(box =>
             ctx.Rows.TryGetValue(box.FarmingRowId, out var row) &&
@@ -779,7 +861,7 @@ private async Task EnsureAreaCanBeDeletedAsync(
         }
 
         return ApiResponse<PagedResult<BoxDto>>.Ok(
-            Page(q.OrderBy(b => b.Code), filter.Page, filter.PageSize, b => MapBox(b, ctx)));
+            Page(q.OrderBy(b => b.Code).ThenBy(b => b.Id), filter.Page, filter.PageSize, b => MapBox(b, ctx)));
     }
 
     public async Task<ApiResponse<BoxDto>> GetBoxByIdAsync(Guid id, CancellationToken ct = default)
@@ -807,6 +889,20 @@ private async Task EnsureAreaCanBeDeletedAsync(
         return ApiResponse<FarmAvailabilityDto>.Ok(snapshot);
     }
 
+    private BoxPositions PreparePositions(RowFrame? frame, IEnumerable<Box> boxes)
+    {
+        var positions = new BoxPositions(frame, boxes);
+        if (frame != null)
+        {
+            foreach (var box in boxes.Where(b => !b.TierNumber.HasValue).OrderBy(b => b.Code, StringComparer.OrdinalIgnoreCase).ThenBy(b => b.Id))
+            {
+                positions.Place(box);
+                _uow.Boxes.Update(box);
+            }
+        }
+        return positions;
+    }
+
     public Task<ApiResponse<BoxDto>> CreateBoxAsync(CreateBoxRequest req, CancellationToken ct = default)
         => RunFarmMutationAsync(token => CreateBoxCoreAsync(req, token), ct);
 
@@ -825,13 +921,9 @@ private async Task EnsureAreaCanBeDeletedAsync(
         var area = await RequireAreaAsync(row.FarmingAreaId, requireActive: true, ct);
         await EnsureAreaAsync(area.Id, manage: true, ct);
 
-        if (row.Capacity > 0)
-        {
-            var boxCount = (await _uow.Boxes.FindAsync(b => b.FarmingRowId == row.Id, ct)).Count();
-            if (boxCount >= row.Capacity)
-                throw AppException.Conflict(
-                    $"Row '{row.Name}' is full (capacity {row.Capacity}). Cannot add more boxes.");
-        }
+        var existing = (await _uow.Boxes.FindAsync(b => b.FarmingRowId == row.Id, ct)).ToList();
+        if (row.Capacity > 0 && existing.Count >= row.Capacity)
+            throw AppException.Conflict($"Dãy '{row.Name}' đã đủ {row.Capacity} hộp.");
 
         string code;
         if (string.IsNullOrWhiteSpace(req.Code))
@@ -846,7 +938,10 @@ private async Task EnsureAreaCanBeDeletedAsync(
         }
 
         var box = new Box { FarmingRowId = row.Id, Code = code, Status = "empty" };
+        var positions = PreparePositions(RowFrame.FromCounts(row.TierCount, row.ColumnCount), existing);
+        positions.Place(box, req.TierNumber, req.ColumnNumber);
         await _uow.Boxes.AddAsync(box, ct);
+        await SimulationSlots.SyncAsync(_uow, row, existing.Append(box), ct);
         await AuditConfigAsync("CreateBox", "Box", box.Id, box.Code, ct);
         await _uow.SaveChangesAsync(ct);
         await _boxQr.EnsureBoxQrAsync(box.Id, ct);
@@ -856,41 +951,51 @@ private async Task EnsureAreaCanBeDeletedAsync(
     }
 
     public Task<ApiResponse<IReadOnlyList<BoxDto>>> CreateBoxesBulkAsync(
-        Guid rowId, int quantity, CancellationToken ct = default)
-        => RunFarmMutationAsync(token => CreateBoxesBulkCoreAsync(rowId, quantity, token), ct);
+        Guid rowId, int quantity, IReadOnlyList<BoxPositionRequest>? selected = null, CancellationToken ct = default)
+        => RunFarmMutationAsync(token => CreateBoxesBulkCoreAsync(rowId, quantity, selected, token), ct);
 
     private async Task<ApiResponse<IReadOnlyList<BoxDto>>> CreateBoxesBulkCoreAsync(
-        Guid rowId, int quantity, CancellationToken ct = default)
+        Guid rowId, int quantity, IReadOnlyList<BoxPositionRequest>? selected, CancellationToken ct)
     {
-        if (quantity < 1)
-            throw AppException.BadRequest("Quantity must be >= 1.");
-        if (quantity > 100)
-            throw AppException.BadRequest("Quantity cannot exceed 100 boxes.");
+        if (quantity is < 1 or > 100)
+            throw AppException.BadRequest("Mỗi lần tạo từ 1 đến 100 hộp.");
+        if (selected != null && (selected.Count != quantity || selected.Any(p => p == null)))
+            throw AppException.BadRequest("Mỗi hộp cần đúng một vị trí trên kệ.");
 
         var row = await RequireRowAsync(rowId, requireActive: true, ct);
         await RequireAreaAsync(row.FarmingAreaId, requireActive: true, ct);
         await EnsureAreaAsync(row.FarmingAreaId, manage: true, ct);
 
-        var boxCount = (await _uow.Boxes.FindAsync(b => b.FarmingRowId == row.Id, ct)).Count();
+        var existing = (await _uow.Boxes.FindAsync(b => b.FarmingRowId == row.Id, ct)).ToList();
+        var boxCount = existing.Count;
         if (row.Capacity > 0)
         {
             var remaining = row.Capacity - boxCount;
             if (remaining <= 0)
                 throw AppException.Conflict(
-                    $"Row '{row.Name}' is full (capacity {row.Capacity}). Cannot add more boxes.");
+                    $"Dãy '{row.Name}' đã đủ {row.Capacity} hộp.");
             if (quantity > remaining)
                 throw AppException.Conflict(
-                    $"Row '{row.Name}' only has remaining capacity for {remaining} box(es) ({boxCount}/{row.Capacity}).");
+                    $"Dãy '{row.Name}' chỉ còn {remaining} ô trống.");
         }
 
-        var codes = await AllocateBoxCodesAsync(quantity, ct);
-        var created = new List<Box>();
-        foreach (var code in codes)
+        var positions = PreparePositions(RowFrame.FromCounts(row.TierCount, row.ColumnCount), existing);
+        // Validate the entire selection before adding entities or generating QR codes.
+        var created = new List<Box>(quantity);
+        for (var i = 0; i < quantity; i++)
         {
-            var box = new Box { FarmingRowId = row.Id, Code = code, Status = "empty" };
-            await _uow.Boxes.AddAsync(box, ct);
+            var box = new Box { FarmingRowId = row.Id, Status = "empty" };
+            var slot = selected?[i];
+            positions.Place(box, slot?.TierNumber, slot?.ColumnNumber);
             created.Add(box);
         }
+        var codes = await AllocateBoxCodesAsync(quantity, ct);
+        for (var i = 0; i < created.Count; i++)
+        {
+            created[i].Code = codes[i];
+            await _uow.Boxes.AddAsync(created[i], ct);
+        }
+        await SimulationSlots.SyncAsync(_uow, row, existing.Concat(created), ct);
         await _uow.SaveChangesAsync(ct);
         foreach (var box in created)
             await _boxQr.EnsureBoxQrAsync(box.Id, ct);
@@ -976,7 +1081,9 @@ private async Task EnsureAreaCanBeDeletedAsync(
             throw AppException.Conflict($"Box code '{code}' already exists.");
 
         if ((req.ExpectedCode is not null && req.ExpectedCode != box.Code) ||
-            (req.ExpectedStatus is not null && req.ExpectedStatus != box.Status))
+            (req.ExpectedStatus is not null && req.ExpectedStatus != box.Status) ||
+            (req.ExpectedTierNumber.HasValue && req.ExpectedTierNumber != box.TierNumber) ||
+            (req.ExpectedColumnNumber.HasValue && req.ExpectedColumnNumber != box.ColumnNumber))
             throw AppException.Conflict("Hộp đã thay đổi. Hãy tải lại trước khi lưu.");
         if (code != box.Code && await _uow.QrCodes.AnyAsync(q => q.BoxId == box.Id && q.IsActive, ct))
             throw AppException.Conflict("Hộp đã có mã QR. Không thể thay đổi mã hộp.");
@@ -987,6 +1094,14 @@ private async Task EnsureAreaCanBeDeletedAsync(
             throw AppException.Conflict("Không thể sửa số cua trong hộp qua cấu hình; dùng luồng phân bổ/chuyển/thu hoạch.");
         var status = string.IsNullOrWhiteSpace(req.Status) ? box.Status : req.Status;
         var normalized = NormalizeBoxOperationalStatus(status, occupied);
+        if (req.TierNumber != null || req.ColumnNumber != null)
+        {
+            var row = await RequireRowAsync(box.FarmingRowId, requireActive: true, ct);
+            var otherBoxes = await _uow.Boxes.FindAsync(b => b.FarmingRowId == row.Id && b.Id != id, ct);
+            var positions = new BoxPositions(RowFrame.FromCounts(row.TierCount, row.ColumnCount), otherBoxes);
+            positions.Place(box, req.TierNumber, req.ColumnNumber);
+            await SimulationSlots.SyncAsync(_uow, row, otherBoxes.Append(box), ct);
+        }
         var oldStatus = box.Status;
         var oldOccupied = box.IsOccupied;
         box.Code = code;
@@ -1097,6 +1212,13 @@ private async Task EnsureAreaCanBeDeletedAsync(
             || await _uow.Crabs.AnyAsync(c => c.BoxId == id, ct))
             throw AppException.Conflict("Hộp đã có lịch sử nuôi cua. Hãy chuyển sang bảo trì thay vì xóa.");
 
+        foreach (var slot in await _uow.RailBoxSlots.FindAsync(s => s.BoxId == id, ct))
+        {
+            var rail = await _uow.CameraRails.GetByIdAsync(slot.CameraRailId, ct);
+            if (rail?.OperationMode != CameraRail.Simulation || rail.FarmingRowId != box.FarmingRowId)
+                throw AppException.Conflict("Hãy gỡ hộp khỏi ray phần cứng trước khi xóa.");
+            _uow.RailBoxSlots.Remove(slot);
+        }
         var qrs = await _uow.QrCodes.FindAsync(q => q.BoxId == id, ct);
         foreach (var qr in qrs)
             _uow.QrCodes.Remove(qr);
@@ -3010,6 +3132,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
 
     private sealed class BoxContext
     {
+        public PagedResult<Box>? BoxPage { get; init; }
         public List<Box> Boxes { get; init; } = [];
         public Dictionary<Guid, FarmingRow> Rows { get; init; } = new();
         public Dictionary<Guid, FarmingArea> Areas { get; init; } = new();
@@ -3018,11 +3141,31 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
         /// <summary>CrabId → StartTime của allocation đang mở.</summary>
         public Dictionary<Guid, DateTime> InBoxSinceByCrab { get; init; } = new();
         public List<Alert> ActiveAlerts { get; init; } = [];
+        public ILookup<Guid, Alert> MoltAlerts { get; init; } = Enumerable.Empty<Alert>().ToLookup(a => a.Id);
+        public Dictionary<Guid, RailPreviewStore.MoltPreview> MoltPreviews { get; init; } = [];
+
+        public bool HasMoltAlert(Box box, Crab crab, Guid? areaId)
+        {
+            var since = InBoxSinceByCrab.GetValueOrDefault(crab.Id, crab.StockedAt);
+            if (since < crab.StockedAt) since = crab.StockedAt;
+            var alert = MoltAlerts[box.Id].FirstOrDefault(a => a.CreatedAt >= since
+                && (a.FarmingAreaId == null || a.FarmingAreaId == areaId)
+                && (a.ReviewCrabId == null || a.ReviewCrabId == crab.Id));
+            if (alert is { Status: AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress }
+                || alert?.ResolutionReason == "Molt confirmed") return true;
+
+            return MoltPreviews.TryGetValue(box.Id, out var preview)
+                && preview.CrabId == crab.Id && preview.Since >= since
+                // RailBoxSlot is zero-based, whereas the rack and Boxes start at 1.
+                && preview.Tier + 1 == box.TierNumber && preview.Column + 1 == box.ColumnNumber
+                && (alert == null || preview.TakenAt > (alert.ResolvedAt ?? alert.CreatedAt));
+        }
     }
 
     private async Task<BoxContext> LoadBoxContextAsync(CancellationToken ct,
-        HashSet<Guid>? scope = null, Guid? areaId = null, Guid? rowId = null)
+        HashSet<Guid>? scope = null, Guid? areaId = null, Guid? rowId = null, BoxFilter? paging = null)
     {
+        PagedResult<Box>? page = null;
         List<Box> boxes;
         Dictionary<Guid, FarmingRow> rows;
         Dictionary<Guid, FarmingArea> areas;
@@ -3040,23 +3183,43 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                 (unrestricted || allowed.Contains(r.FarmingAreaId)) &&
                 (areaId == null || r.FarmingAreaId == areaId) &&
                 (rowId == null || r.Id == rowId), ct)).ToDictionary(r => r.Id);
-            if (rows.Count == 0) return new BoxContext();
+            if (rows.Count == 0 && paging is null) return new BoxContext();
             var rowIds = rows.Keys.ToArray();
             var areaIds = rows.Values.Select(r => r.FarmingAreaId).Distinct().ToArray();
-            boxes = (await _uow.Boxes.FindAsync(b => rowIds.Contains(b.FarmingRowId), ct)).ToList();
+            if (paging?.PageSize is int pageSize)
+            {
+                page = await _uow.Boxes.Query().AsNoTracking().Where(b => rowIds.Contains(b.FarmingRowId))
+                    .OrderBy(b => b.Code).ThenBy(b => b.Id).ReadPageAsync(paging.Page, pageSize, ct);
+                boxes = page.Items.ToList();
+                if (boxes.Count == 0) return new BoxContext { BoxPage = page };
+            }
+            else
+                boxes = (await _uow.Boxes.FindAsync(b => rowIds.Contains(b.FarmingRowId), ct)).ToList();
             areas = (await _uow.FarmingAreas.FindAsync(a => areaIds.Contains(a.Id), ct)).ToDictionary(a => a.Id);
         }
-        var (crabsByBox, boxByCrab, inBoxSince) = await LoadLiveCrabLocationsAsync(ct);
-        var alerts = (await _uow.Alerts.FindAsync(a => a.Status == AlertStatus.Active, ct)).ToList();
+        var (crabsByBox, boxByCrab, inBoxSince) = await LoadLiveCrabLocationsAsync(
+            ct, page is null ? null : boxes.Select(b => b.Id).ToArray());
+        var now = DateTime.UtcNow;
+        var cutoff = now - AiMoltingCycle.Window;
+        var alerts = (await _uow.Alerts.FindAsync(a => a.Status == AlertStatus.Active
+            || (a.IncidentType == AiOpsService.MoltingIncident && a.SourceType == "Box"
+                && a.CreatedAt > cutoff), ct)).ToList();
         return new BoxContext
         {
+            BoxPage = page,
             Boxes = boxes,
             Rows = rows,
             Areas = areas,
             CrabsByBox = crabsByBox,
             BoxByCrab = boxByCrab,
             InBoxSinceByCrab = inBoxSince,
-            ActiveAlerts = alerts
+            ActiveAlerts = alerts.Where(a => a.Status == AlertStatus.Active).ToList(),
+            MoltAlerts = alerts.Where(a => a.IncidentType == AiOpsService.MoltingIncident
+                    && a.SourceType == "Box" && a.CreatedAt > cutoff && a.CreatedAt <= now)
+                .OrderByDescending(a => a.CreatedAt)
+                .ToLookup(a => Guid.TryParse(a.SourceId, out var id) ? id : Guid.Empty),
+            MoltPreviews = _currentUser is { IsAuthenticated: true } && _railPreviews != null
+                ? _railPreviews.MoltPreviews(_currentUser.UserId) : []
         };
     }
 
@@ -3068,11 +3231,14 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             Dictionary<Guid, List<Crab>> ByBox,
             Dictionary<Guid, Guid> BoxByCrab,
             Dictionary<Guid, DateTime> InBoxSinceByCrab)>
-        LoadLiveCrabLocationsAsync(CancellationToken ct)
+        LoadLiveCrabLocationsAsync(CancellationToken ct, Guid[]? boxIds = null)
     {
-        var crabs = (await _uow.Crabs.GetAllAsync(ct) ?? Enumerable.Empty<Crab>())
-            .Where(IsCrabAlive)
-            .ToList();
+        var candidates = boxIds is null
+            ? await _uow.Crabs.GetAllAsync(ct)
+            : await _uow.Crabs.FindAsync(c => (c.BoxId.HasValue && boxIds.Contains(c.BoxId.Value))
+                || ((!c.BoxId.HasValue || c.BoxId == Guid.Empty)
+                    && c.BoxAllocations.Any(a => a.EndTime == null && boxIds.Contains(a.BoxId))), ct);
+        var crabs = (candidates ?? Enumerable.Empty<Crab>()).Where(IsCrabAlive).ToList();
         var crabIds = crabs.Select(c => c.Id).ToHashSet();
         var allocRepo = _uow.CrabBoxAllocations;
         var openAllocs = (crabIds.Count == 0 || allocRepo is null)
@@ -3145,9 +3311,41 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
         public static AreaStats Empty { get; } = new(0, 0, 0, 0, 0);
     }
 
+    private static void ApplyDimensions(FarmingArea area, decimal? length, decimal? width, decimal? height)
+    {
+        // A partial edit is valid only if the remaining measurements are already known.
+        length ??= area.LengthMeters;
+        width ??= area.WidthMeters;
+        height ??= area.HeightMeters;
+        if (length is null || width is null || height is null)
+            throw AppException.BadRequest("Vui lòng nhập đủ chiều dài, chiều rộng và chiều cao của khu.");
+
+        static void Validate(decimal meters, decimal minimum, decimal maximum, string label)
+        {
+            if (meters < minimum || meters > maximum)
+            {
+                var culture = System.Globalization.CultureInfo.GetCultureInfo("vi-VN");
+                var min = minimum.ToString("0.#", culture);
+                var max = maximum.ToString("0.#", culture);
+                throw AppException.BadRequest($"{label} của khu phải từ {min} m đến {max} m.");
+            }
+            if (decimal.Round(meters, 3) != meters)
+                throw AppException.BadRequest($"{label} chỉ được có tối đa 3 chữ số thập phân.");
+        }
+        Validate(length.Value, FarmingArea.MinLengthMeters, FarmingArea.MaxLengthMeters, "Chiều dài");
+        Validate(width.Value, FarmingArea.MinWidthMeters, FarmingArea.MaxWidthMeters, "Chiều rộng");
+        Validate(height.Value, FarmingArea.MinHeightMeters, FarmingArea.MaxHeightMeters, "Chiều cao");
+
+        area.LengthMeters = length;
+        area.WidthMeters = width;
+        area.HeightMeters = height;
+        area.AreaSquareMeters = decimal.Round(length.Value * width.Value, 2, MidpointRounding.AwayFromZero);
+    }
+
     private static FarmingAreaDto MapArea(FarmingArea a, AreaAdministratorQuery.Person? administrator = null, AreaStats? stats = null)
     {
         stats ??= AreaStats.Empty;
+        var addressPath = VietnamAddressCatalog.Find(a.CommuneCode);
         return new(
             a.Id, administrator?.Id ?? Guid.Empty, administrator?.Name, a.Code, a.Name, a.Location, a.Address, a.Region,
             a.AreaSquareMeters, a.EstablishedAt, a.CreatedAt, a.Description, a.AvatarUrl,
@@ -3155,7 +3353,10 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             stats.BoxCount, stats.CrabCount, stats.HealthyBoxCount, stats.AlertBoxCount,
             a.MapImageUrl, a.MapX1, a.MapY1, a.MapX2, a.MapY2,
             stats.OccupiedBoxCount, stats.WatchBoxCount, stats.EmptyBoxCount,
-            a.UpdatedAt ?? a.CreatedAt, a.Latitude, a.Longitude);
+            a.UpdatedAt ?? a.CreatedAt, a.Latitude, a.Longitude,
+            a.LengthMeters, a.WidthMeters, a.HeightMeters,
+            addressPath?.RegionCode, addressPath?.SubRegionCode, addressPath?.ProvinceCode, a.CommuneCode,
+            addressPath?.ProvinceName, addressPath?.CommuneName);
     }
 
     /// <summary>Hộp "Theo dõi": status watch/maintenance nhưng chưa tới mức cảnh báo.</summary>
@@ -3474,6 +3675,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
     private static FarmingRowDto MapRow(FarmingRow r, FarmingArea? area, AreaStats? stats = null)
     {
         stats ??= AreaStats.Empty;
+        var frame = RowFrame.FromCounts(r.TierCount, r.ColumnCount);
         return new(
             r.Id, r.FarmingAreaId, area?.Name, area?.Location,
             r.Code, r.Name, r.Location, r.Description,
@@ -3482,7 +3684,8 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             r.MapX, r.MapY,
             stats.OccupiedBoxCount, stats.WatchBoxCount, stats.EmptyBoxCount,
             r.UpdatedAt ?? r.CreatedAt,
-            r.CreatedAt);
+            r.CreatedAt, r.TierCount, r.ColumnCount,
+            frame?.Length, frame?.Width, frame?.Height);
     }
 
     private async Task<Dictionary<Guid, AreaStats>> BuildRowStatsAsync(
@@ -3492,16 +3695,14 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
         var result = ids.ToDictionary(id => id, _ => AreaStats.Empty);
         if (ids.Count == 0) return result;
 
-        var boxes = (await _uow.Boxes.GetAllAsync(ct))
-            .Where(b => ids.Contains(b.FarmingRowId))
-            .ToList();
+        var boxes = (await _uow.Boxes.FindAsync(b => ids.Contains(b.FarmingRowId), ct)).ToList();
         var boxIds = boxes.Select(b => b.Id).ToHashSet();
         var (crabsByBox, _, _) = boxIds.Count == 0
             ? (
                 new Dictionary<Guid, List<Crab>>(),
                 new Dictionary<Guid, Guid>(),
                 new Dictionary<Guid, DateTime>())
-            : await LoadLiveCrabLocationsAsync(ct);
+            : await LoadLiveCrabLocationsAsync(ct, boxIds.ToArray());
         var activeAlerts = (await _uow.Alerts.FindAsync(a => a.Status == AlertStatus.Active, ct)).ToList();
 
         foreach (var rowId in ids)
@@ -3583,7 +3784,10 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             aiUpdatedAt,
             emptySince,
             b.MapX,
-            b.MapY);
+            b.MapY,
+            b.TierNumber,
+            b.ColumnNumber,
+            crabCount == 1 && crab != null && ctx.HasMoltAlert(b, crab, row?.FarmingAreaId));
     }
 
     private static bool BoxMatchesSearch(Box box, BoxContext ctx, string query)

@@ -45,7 +45,23 @@ public record FarmingAreaDto(
     /// <summary>Cập nhật cuối của bản ghi khu (UpdatedAt ?? CreatedAt).</summary>
     DateTime? UpdatedAt = null,
     double? Latitude = null,
-    double? Longitude = null);
+    double? Longitude = null,
+    decimal? LengthMeters = null,
+    decimal? WidthMeters = null,
+    decimal? HeightMeters = null,
+    string? RegionCode = null,
+    string? SubRegionCode = null,
+    string? ProvinceCode = null,
+    string? CommuneCode = null,
+    string? ProvinceName = null,
+    string? CommuneName = null);
+
+public record AreaGeocodeRequest(string RegionCode, string SubRegionCode, string ProvinceCode, string CommuneCode,
+    string Address, string? PlaceId = null);
+public record AreaSuggestion(string PlaceId, string Address);
+public record AreaSuggestionResult(string Status, IReadOnlyList<AreaSuggestion> Items);
+public record AreaPoint(double Latitude, double Longitude);
+public record AreaGeocodeResult(string Status, AreaPoint? Point = null);
 
 /// <summary>
 /// Cập nhật vị trí khu trên ảnh bản đồ trại. Tất cả tỉ lệ 0–1 theo chiều rộng/cao ảnh.
@@ -63,7 +79,7 @@ public record UpdateMapPointRequest(decimal? MapX = null, decimal? MapY = null);
 
 /// <summary>
 /// Tạo khu. Code hệ thống tự sinh AREA-A01… — không gửi trong body.
-/// Farm Administrator lấy từ JWT. Bắt buộc: Name.
+/// Farm Administrator lấy từ JWT. Bắt buộc nhập tên khu, đủ bốn mã địa chỉ, địa chỉ chi tiết và cả ba kích thước.
 /// </summary>
 public record CreateFarmingAreaRequest(
     string Name,
@@ -76,9 +92,16 @@ public record CreateFarmingAreaRequest(
     DateTime? EstablishedAt = null,
     string? AvatarUrl = null,
     double? Latitude = null,
-    double? Longitude = null);
+    double? Longitude = null,
+    decimal? LengthMeters = null,
+    decimal? WidthMeters = null,
+    decimal? HeightMeters = null,
+    string? RegionCode = null,
+    string? SubRegionCode = null,
+    string? ProvinceCode = null,
+    string? CommuneCode = null);
 
-/// <summary>Sửa khu. Code không đổi.</summary>
+/// <summary>Sửa khu cần đủ bốn mã địa chỉ và địa chỉ chi tiết, trừ khi chỉ đổi trạng thái.</summary>
 public record UpdateFarmingAreaRequest(
     string Name,
     string? Location = null,
@@ -92,7 +115,14 @@ public record UpdateFarmingAreaRequest(
     string? AvatarUrl = null,
     double? Latitude = null,
     double? Longitude = null,
-    bool StatusOnly = false);
+    bool StatusOnly = false,
+    decimal? LengthMeters = null,
+    decimal? WidthMeters = null,
+    decimal? HeightMeters = null,
+    string? RegionCode = null,
+    string? SubRegionCode = null,
+    string? ProvinceCode = null,
+    string? CommuneCode = null);
 
 public record NextFarmCodeDto(string Code);
 
@@ -142,28 +172,30 @@ public record FarmingRowDto(
     /// <summary>Số hộp không có cua.</summary>
     int EmptyBoxCount = 0,
     DateTime? UpdatedAt = null,
-    DateTime? CreatedAt = null);
+    DateTime? CreatedAt = null,
+    int? TierCount = null,
+    int? ColumnCount = null,
+    decimal? FrameLengthMeters = null,
+    decimal? FrameWidthMeters = null,
+    decimal? FrameHeightMeters = null);
 
-/// <summary>
-/// Tạo dãy. Code hệ thống tự sinh DAY-A01… — không gửi trong body.
-/// Required: FarmingAreaId + Name. Capacity = số hộp tối đa (0 = không giới hạn); không tạo hộp sẵn.
-/// </summary>
+/// <summary>Tạo khung trống. Sức chứa do hệ thống tính từ số tầng và số cột.</summary>
 public record CreateFarmingRowRequest(
-    /// <summary>Parent khu id (GET /api/farming-areas).</summary>
     Guid FarmingAreaId,
     string Name,
     string? Location = null,
-    /// <summary>Số hộp tối đa. 0 = không giới hạn. Không tạo hộp khi tạo dãy.</summary>
-    int Capacity = 0,
+    int? TierCount = null,
+    int? ColumnCount = null,
     string? Description = null,
     string? Status = null,
     int? SortOrder = null);
 
-/// <summary>Sửa dãy. Code không đổi.</summary>
+/// <summary>Bỏ qua cả hai số đo để giữ nguyên cấu hình dãy.</summary>
 public record UpdateFarmingRowRequest(
     string Name,
     string? Location = null,
-    int? Capacity = null,
+    int? TierCount = null,
+    int? ColumnCount = null,
     string? Description = null,
     string? Status = null,
     bool? IsActive = null,
@@ -179,7 +211,8 @@ public record FarmingRowFilter(
     bool? IsActive = null,
     string? Status = null,
     int Page = 1,
-    int? PageSize = null);
+    int? PageSize = null,
+    Guid[]? FarmingAreaIds = null);
 
 // --- Box ---
 public record BoxDto(
@@ -211,19 +244,26 @@ public record BoxDto(
     DateTime? EmptySince = null,
     /// <summary>Tâm hộp trên ảnh bản đồ trại (tỉ lệ 0–1). Null = chưa đặt.</summary>
     decimal? MapX = null,
-    decimal? MapY = null);
+    decimal? MapY = null,
+    int? TierNumber = null,
+    int? ColumnNumber = null,
+    bool HasMoltAlert = false);
 
 /// <summary>
 /// Create hộp. Required: FarmingRowId (dãy).
 /// FarmingAreaId auto-filled from that row (optional check only).
 /// Code optional → auto BOX-0001…
 /// </summary>
-public record CreateBoxRequest(Guid FarmingRowId, Guid? FarmingAreaId = null, string? Code = null);
+public record CreateBoxRequest(Guid FarmingRowId, Guid? FarmingAreaId = null, string? Code = null,
+    int? TierNumber = null, int? ColumnNumber = null);
 
-/// <summary>Tạo nhiều hộp trong dãy. Backend tự sinh mã BOX-0001… Quantity >= 1, không vượt sức chứa.</summary>
-public record CreateBoxesBulkRequest(int Quantity = 1);
+public record BoxPositionRequest(int TierNumber, int ColumnNumber);
 
-public record UpdateBoxRequest(string Code, string? Status, bool IsOccupied, string? ExpectedCode = null, string? ExpectedStatus = null);
+/// <summary>Bỏ qua Positions để tự xếp, hoặc gửi đúng một ô cho mỗi hộp theo thứ tự muốn cấp mã.</summary>
+public record CreateBoxesBulkRequest(int Quantity = 1, IReadOnlyList<BoxPositionRequest>? Positions = null);
+
+public record UpdateBoxRequest(string Code, string? Status, bool IsOccupied, string? ExpectedCode = null, string? ExpectedStatus = null,
+    int? TierNumber = null, int? ColumnNumber = null, int? ExpectedTierNumber = null, int? ExpectedColumnNumber = null);
 public record UpdateBoxStatusRequest(string Status, bool IsOccupied);
 
 /// <summary>Empty box ready for stocking.</summary>
@@ -266,7 +306,8 @@ public record BoxFilter(
     string? Status = null,
     bool? IsOccupied = null,
     int Page = 1,
-    int? PageSize = null);
+    int? PageSize = null,
+    Guid[]? FarmingAreaIds = null);
 
 // --- Crab ---
 public record CrabDto(

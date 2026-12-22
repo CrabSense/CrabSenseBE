@@ -743,6 +743,8 @@ public sealed class FarmStructurePermissionTests : IAsyncLifetime
         uow.Setup(u => u.FarmingAreas).Returns(areas.Object);
         uow.Setup(u => u.FarmingRows).Returns(rows.Object);
         uow.Setup(u => u.Boxes).Returns(boxes.Object);
+        uow.Setup(u => u.CameraRails).Returns(Mock.Of<IRepository<CameraRail>>());
+        uow.Setup(u => u.RailBoxSlots).Returns(Mock.Of<IRepository<RailBoxSlot>>());
         uow.Setup(u => u.Users).Returns(userRepo.Object);
         uow.Setup(u => u.Crabs).Returns(crabs.Object);
         uow.Setup(u => u.Alerts).Returns(alerts.Object);
@@ -1018,13 +1020,40 @@ public sealed class FarmAreaScopePermissionTests : IAsyncLifetime
     public async Task DisposeAsync() => await _api.DisposeAsync();
 
     [Fact]
+    public async Task MapOnlyListsAssignedAreasAndRestrictsMapEndpointsToFarmAdministrator()
+    {
+        using var response = await _api.SendAsync(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, "/api/farming-areas/map", null);
+        var json = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, json);
+        Assert.Contains("AREA-A01", json);
+        Assert.DoesNotContain("AREA-B01", json);
+        foreach (var (role, user) in new[] { (AppRoles.FarmManager, ManagerA), (AppRoles.FarmStaff, StaffA) })
+        {
+            using var map = await _api.SendAsync(role, user, HttpMethod.Get, "/api/farming-areas/map", null);
+            Assert.Equal(403, (int)map.StatusCode);
+            foreach (var endpoint in new[] { "geocode", "address-suggestions" })
+            {
+                using var body = new StringContent("{}", Encoding.UTF8, "application/json");
+                using var geo = await _api.SendAsync(role, user, HttpMethod.Post, $"/api/farming-areas/{endpoint}", body);
+                Assert.Equal(403, (int)geo.StatusCode);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Area_row_and_box_ids_cannot_cross_the_assigned_area()
     {
-        var rename = "{\"name\":\"Khu A đã sửa\"}";
+        var rename = """
+            {"name":"Khu A đã sửa","regionCode":"NORTH","subRegionCode":"RED_RIVER_DELTA",
+             "provinceCode":"01","communeCode":"00004","address":"12 đường A"}
+            """;
+        var missingAddress = """{"name":"Khu A","lengthMeters":6,"widthMeters":4,"heightMeters":3}""";
         var status = "{\"status\":\"active\",\"isOccupied\":true}";
         var boxEdit = "{\"code\":\"BOX-B\",\"status\":\"empty\",\"isOccupied\":false}";
         var cases = new (string Name, string Role, Guid UserId, HttpMethod Method, string Path, string? Json, int Expected)[]
         {
+            ("FA tạo khu thiếu địa chỉ", AppRoles.FarmAdministrator, AdminA, HttpMethod.Post, "/api/farming-areas", missingAddress, 400),
+            ("FA sửa khu thiếu địa chỉ", AppRoles.FarmAdministrator, AdminA, HttpMethod.Put, $"/api/farming-areas/{AreaA}", missingAddress, 400),
             ("FA khu A sửa khu A", AppRoles.FarmAdministrator, AdminA, HttpMethod.Put, $"/api/farming-areas/{AreaA}", rename, 200),
             ("FA khu A sửa khu B", AppRoles.FarmAdministrator, AdminA, HttpMethod.Put, $"/api/farming-areas/{AreaB}", rename, 403),
             ("FM khu A xem khu B", AppRoles.FarmManager, ManagerA, HttpMethod.Get, $"/api/farming-areas/{AreaB}", null, 403),

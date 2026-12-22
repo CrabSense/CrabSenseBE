@@ -8,6 +8,14 @@ namespace CrabSenseBE.Domain.Entities;
 /// </summary>
 public class CameraRail : BaseEntity
 {
+    public const string Hardware = "Hardware";
+    public const string Simulation = "Simulation";
+    public string OperationMode { get; set; } = Hardware;
+    // Local rack axes: right, towards the aisle, up. These are not machine stops.
+    public decimal OffsetXmm { get; set; }
+    public decimal OffsetYmm { get; set; }
+    public decimal OffsetZmm { get; set; }
+    public string CalibrationStatus { get; set; } = "Unverified";
     public Guid FarmingAreaId { get; set; }
     public Guid? FarmingRowId { get; set; }
     public Guid? ControllerDeviceId { get; set; }

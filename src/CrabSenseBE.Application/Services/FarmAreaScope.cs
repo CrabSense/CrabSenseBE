@@ -70,9 +70,19 @@ public sealed class FarmAreaScope
 
     public async Task<HashSet<Guid>?> SelectionAsync(
         Guid? requestedAreaId,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyCollection<Guid>? requestedAreaIds = null)
     {
         ct.ThrowIfCancellationRequested();
+
+        // The simulation overview requests just the areas on its current page.
+        if (requestedAreaIds is { Count: > 0 })
+        {
+            if (requestedAreaId.HasValue || requestedAreaIds.Contains(Guid.Empty))
+                throw AppException.BadRequest("Chỉ chọn một khu hoặc một danh sách mã khu hợp lệ.");
+            await EnsureAllAssignedAsync(requestedAreaIds, ct);
+            return requestedAreaIds.ToHashSet();
+        }
 
         if (requestedAreaId is Guid areaId)
         {

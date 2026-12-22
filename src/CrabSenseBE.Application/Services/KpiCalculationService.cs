@@ -3,6 +3,7 @@ using CrabSenseBE.Application.DTOs.Dashboard;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -68,9 +69,7 @@ public sealed class KpiCalculationService
         HashSet<Guid>? lotIds = null;
         if (areaIds is not null)
         {
-            var areaLinks = await _uow.CrabLotAreas.GetAllAsync(ct);
-            lotIds = areaLinks
-                .Where(link => areaIds.Contains(link.FarmingAreaId))
+            lotIds = (await _uow.CrabLotAreas.FindAsync(link => areaIds.Contains(link.FarmingAreaId), ct))
                 .Select(link => link.CrabLotId)
                 .ToHashSet();
         }
@@ -83,17 +82,36 @@ public sealed class KpiCalculationService
         }
 
         // Tập cua duy nhất sau khi lọc theo khu, lô và mốc dữ liệu.
-        var crabs = (await _uow.Crabs.GetAllAsync(ct))
-            .Where(crab => crab.StockedAt < asOfUtc
-                && (lotIds is null || lotIds.Contains(crab.CrabLotId)))
+        var crabQuery = _uow.Crabs.Query().AsNoTracking().Where(crab => crab.StockedAt < asOfUtc);
+        if (lotIds is not null)
+            crabQuery = crabQuery.Where(crab => lotIds.Contains(crab.CrabLotId));
+        var crabs = (await crabQuery.ReadListAsync(ct))
             .GroupBy(crab => crab.Id)
             .Select(group => group.First())
             .ToList();
         var crabIds = crabs.Select(crab => crab.Id).ToHashSet();
 
         // Lịch sử cho phép dựng lại trạng thái cua tại đầu kỳ và cuối kỳ.
-        var statusHistory = (await _uow.CrabStatusHistories.GetAllAsync(ct))
-            .Where(history => crabIds.Contains(history.CrabId))
+        var historyQuery = _uow.CrabStatusHistories.Query().AsNoTracking()
+            .Where(h => crabIds.Contains(h.CrabId));
+        // StatusAt uses the last transition before the window and, if there
+        // was no earlier transition, the old status of the first later one.
+        var inWindow = historyQuery.Where(h => h.ChangedAt < asOfUtc);
+        if (periodStartUtc is DateTime start)
+            inWindow = inWindow.Where(h => h.ChangedAt >= start);
+        var changes = await inWindow.ReadListAsync(ct);
+        if (periodStartUtc is DateTime before)
+            changes.AddRange(await historyQuery.Where(h => h.ChangedAt < before)
+                .GroupBy(h => h.CrabId)
+                .Select(g => g.OrderByDescending(h => h.ChangedAt).ThenByDescending(h => h.Id).First())
+                .ReadListAsync(ct));
+        var missingHistory = crabIds.Except(changes.Select(h => h.CrabId)).ToArray();
+        if (missingHistory.Length > 0)
+            changes.AddRange(await historyQuery.Where(h => missingHistory.Contains(h.CrabId) && h.ChangedAt >= asOfUtc)
+                .GroupBy(h => h.CrabId)
+                .Select(g => g.OrderBy(h => h.ChangedAt).ThenBy(h => h.Id).First())
+                .ReadListAsync(ct));
+        var statusHistory = changes
             .GroupBy(history => history.CrabId)
             .ToDictionary(
                 group => group.Key,
@@ -130,7 +148,9 @@ public sealed class KpiCalculationService
         var denominator = cohort.Count;
 
         // Tử số chết: cua duy nhất có bản ghi tử vong trong kỳ, hoặc toàn lịch sử.
-        var allDeathRecords = (await _uow.CrabMortalityRecords.GetAllAsync(ct)).ToList();
+        var allDeathRecords = await _uow.CrabMortalityRecords.Query().AsNoTracking()
+            .Where(d => crabIds.Contains(d.CrabId) && d.MortalityDate <= asOfUtc)
+            .ReadListAsync(ct);
         var deathIds = allDeathRecords
             .Where(record => cohortIds.Contains(record.CrabId)
                 && IsInPeriod(record.MortalityDate, periodStartUtc, periodEndUtc, asOfUtc))
@@ -138,7 +158,9 @@ public sealed class KpiCalculationService
             .ToHashSet();
 
         // Chỉ ghi nhận lột thành công và chưa bị hủy.
-        var allMoltingRecords = (await _uow.MoltingRecords.GetAllAsync(ct)).ToList();
+        var allMoltingRecords = await _uow.MoltingRecords.Query().AsNoTracking()
+            .Where(m => crabIds.Contains(m.CrabId) && (m.CompletedAt ?? m.MoltTime) <= asOfUtc)
+            .ReadListAsync(ct);
         var successfulMoltsByCrab = allMoltingRecords
             .Where(record => cohortIds.Contains(record.CrabId)
                 && !record.IsVoided
@@ -165,7 +187,9 @@ public sealed class KpiCalculationService
             .ToHashSet();
 
         // Tử số thu hoạch và khối lượng dùng cùng các bản ghi cua thu hoạch trong cohort.
-        var allHarvestHistory = (await _uow.CrabHarvestHistories.GetAllAsync(ct)).ToList();
+        var allHarvestHistory = await _uow.CrabHarvestHistories.Query().AsNoTracking()
+            .Where(h => crabIds.Contains(h.CrabId) && h.HarvestedAt <= asOfUtc)
+            .ReadListAsync(ct);
         var harvestRecords = allHarvestHistory
             .Where(record => cohortIds.Contains(record.CrabId)
                 && IsInPeriod(record.HarvestedAt, periodStartUtc, periodEndUtc, asOfUtc))

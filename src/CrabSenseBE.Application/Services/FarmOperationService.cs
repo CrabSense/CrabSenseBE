@@ -25,7 +25,10 @@ public class FarmOperationService : IFarmOperationService
     {
         var end = DateTime.UtcNow.Date.AddDays(1);
         var start = end.AddDays(-(Math.Clamp(days, 1, 31)));
-        var operations = await OperationsInScopeAsync(ct);
+        var query = _uow.FarmOperations.Filter(startDate: start)
+            .Where(o => o.Timestamp < end && (o.Type.ToLower() == "feeding"
+                || (o.Type.ToLower() == "inspection" && o.Appetite != null && o.Appetite != "")));
+        var operations = await OperationsInScopeAsync(query, 1, null, ct);
         var totals = Enumerable.Range(0, (end.Date - start.Date).Days)
             .Select(offset => start.Date.AddDays(offset))
             .ToDictionary(date => date, _ => new int[3]);
@@ -35,14 +38,6 @@ public class FarmOperationService : IFarmOperationService
 
         foreach (var operation in operations)
         {
-            var isFeedingRecord =
-                string.Equals(operation.Type, "feeding", StringComparison.OrdinalIgnoreCase) ||
-                (string.Equals(operation.Type, "inspection", StringComparison.OrdinalIgnoreCase) &&
-                 !string.IsNullOrWhiteSpace(operation.Appetite));
-            if (!isFeedingRecord ||
-                operation.Timestamp < start ||
-                operation.Timestamp >= end)
-                continue;
 
             var appetite = operation.Appetite?.Trim().ToLowerInvariant();
             var bucket = appetite switch
@@ -87,21 +82,9 @@ public class FarmOperationService : IFarmOperationService
         int page = 1, int limit = 50, string? type = null,
         DateTime? startDate = null, DateTime? endDate = null, CancellationToken ct = default)
     {
-        var all = (await OperationsInScopeAsync(ct)).AsEnumerable();
-        if (!string.IsNullOrWhiteSpace(type))
-            all = all.Where(o => string.Equals(o.Type, type, StringComparison.OrdinalIgnoreCase));
-        if (startDate.HasValue)
-            all = all.Where(o => o.Timestamp >= startDate.Value);
-        if (endDate.HasValue)
-            all = all.Where(o => o.Timestamp <= endDate.Value);
-
-        var pageSize = limit <= 0 ? 50 : limit;
-        var pageNum = page <= 0 ? 1 : page;
-        var items = all.OrderByDescending(o => o.Timestamp)
-            .Skip((pageNum - 1) * pageSize)
-            .Take(pageSize)
-            .Select(Map)
-            .ToList();
+        var query = _uow.FarmOperations.Filter(type, startDate, endDate);
+        var operations = await OperationsInScopeAsync(query, page, limit <= 0 ? 50 : limit, ct);
+        var items = operations.Select(Map).ToList();
         return ApiResponse<IEnumerable<FarmOperationDto>>.Ok(items);
     }
 
@@ -110,24 +93,11 @@ public class FarmOperationService : IFarmOperationService
         DateTime? startDate = null, DateTime? endDate = null, CancellationToken ct = default)
     {
         await _areas.EnsureBoxAsync(boxId, manage: false, ct);
-        var boxKey = boxId.ToString();
-        var crabKeys = await OccupantCrabKeysAsync(boxId, ct);
-        var all = (await _uow.FarmOperations.GetAllAsync(ct)).AsEnumerable();
-        all = all.Where(o => MatchesBox(o, boxKey, crabKeys));
-        if (!string.IsNullOrWhiteSpace(type))
-            all = all.Where(o => string.Equals(o.Type, type, StringComparison.OrdinalIgnoreCase));
-        if (startDate.HasValue)
-            all = all.Where(o => o.Timestamp >= startDate.Value);
-        if (endDate.HasValue)
-            all = all.Where(o => o.Timestamp <= endDate.Value);
-
-        var pageSize = limit <= 0 ? 50 : limit;
-        var pageNum = page <= 0 ? 1 : page;
-        var items = all.OrderByDescending(o => o.Timestamp)
-            .Skip((pageNum - 1) * pageSize)
-            .Take(pageSize)
-            .Select(Map)
-            .ToList();
+        var crabKeys = (await _uow.Crabs.FindAsync(c => c.BoxId == boxId, ct))
+            .Select(c => c.Id.ToString()).ToArray();
+        var operations = await _uow.FarmOperations.Filter(type, startDate, endDate)
+            .ForOccupants(boxId, crabKeys).ReadPageAsync(page, limit <= 0 ? 50 : limit, ct);
+        var items = operations.Select(Map).ToList();
         return ApiResponse<IEnumerable<FarmOperationDto>>.Ok(items);
     }
 
@@ -276,22 +246,11 @@ public class FarmOperationService : IFarmOperationService
     {
         await EnsureCrabInScopeAsync(crabId, ct);
         var allocs = (await _uow.CrabBoxAllocations.FindAsync(a => a.CrabId == crabId, ct)).ToList();
-        var all = (await _uow.FarmOperations.GetAllAsync(ct)).AsEnumerable();
-        all = all.Where(o => MatchesCrab(o, crabId, allocs));
-        if (!string.IsNullOrWhiteSpace(type))
-            all = all.Where(o => string.Equals(o.Type, type, StringComparison.OrdinalIgnoreCase));
-        if (startDate.HasValue)
-            all = all.Where(o => o.Timestamp >= startDate.Value);
-        if (endDate.HasValue)
-            all = all.Where(o => o.Timestamp <= endDate.Value);
-
-        var pageSize = limit <= 0 ? 50 : limit;
-        var pageNum = page <= 0 ? 1 : page;
-        var items = all.OrderByDescending(o => o.Timestamp)
-            .Skip((pageNum - 1) * pageSize)
-            .Take(pageSize)
-            .Select(Map)
-            .ToList();
+        var operations = await _uow.FarmOperations.Filter(type, startDate, endDate)
+            .ForCrab(crabId, allocs)
+            .ReadPageAsync(page, limit <= 0 ? 50 : limit, ct,
+                batch => Task.FromResult(batch.Where(o => MatchesCrab(o, crabId, allocs)).ToList()));
+        var items = operations.Select(Map).ToList();
         return ApiResponse<IEnumerable<FarmOperationDto>>.Ok(items);
     }
 
@@ -325,9 +284,9 @@ public class FarmOperationService : IFarmOperationService
         var granularity = hourly ? "hour" : "day";
 
         var allocs = (await _uow.CrabBoxAllocations.FindAsync(a => a.CrabId == crabId, ct)).ToList();
-        var all = (await _uow.FarmOperations.GetAllAsync(ct))
-            .Where(o => IsFeedingOp(o) && MatchesCrab(o, crabId, allocs))
-            .ToList();
+        var records = await _uow.FarmOperations.Filter("feeding", start - span)
+            .Where(o => o.Timestamp < end).ForCrab(crabId, allocs).ReadListAsync(ct);
+        var all = records.Where(o => MatchesCrab(o, crabId, allocs)).ToList();
 
         var current = all.Where(o => o.Timestamp >= start && o.Timestamp < end)
             .OrderByDescending(o => o.Timestamp)
@@ -395,9 +354,6 @@ public class FarmOperationService : IFarmOperationService
 
     private const int FinishThreshold = 80;
 
-    private static bool IsFeedingOp(FarmOperation o) =>
-        string.Equals(o.Type, "feeding", StringComparison.OrdinalIgnoreCase);
-
     /// <summary>feedingPercent = eaten / served × 100 (clamp 0–100); fallback appetite many/little/none → 100/40/0.</summary>
     private static int? FeedingPercentOf(FarmOperation o)
     {
@@ -458,28 +414,48 @@ public class FarmOperationService : IFarmOperationService
         return ("AI nhận định: Mức ăn và vận động ổn định trong kỳ.", "ok");
     }
 
-    private async Task<IReadOnlyList<FarmOperation>> OperationsInScopeAsync(
-        CancellationToken ct)
+    private async Task<HashSet<Guid>?> AllowedBoxIdsAsync(CancellationToken ct)
     {
-        var operations = await _uow.FarmOperations.GetAllAsync(ct);
         var allowedAreas = await _areas.AreaIdsAsync(ct);
-        if (allowedAreas is null)
-            return operations.ToList();
+        if (allowedAreas is null) return null;
+        if (allowedAreas.Count == 0) return [];
+        var rowIds = (await _uow.FarmingRows.FindAsync(r => allowedAreas.Contains(r.FarmingAreaId), ct))
+            .Select(r => r.Id).ToArray();
+        return (await _uow.Boxes.FindAsync(b => rowIds.Contains(b.FarmingRowId), ct))
+            .Select(b => b.Id).ToHashSet();
+    }
 
-        var rowIds = (await _uow.FarmingRows.GetAllAsync(ct))
-            .Where(row => allowedAreas.Contains(row.FarmingAreaId))
-            .Select(row => row.Id)
-            .ToHashSet();
-        var allowedBoxIds = (await _uow.Boxes.GetAllAsync(ct))
-            .Where(box => rowIds.Contains(box.FarmingRowId))
-            .Select(box => box.Id)
-            .ToHashSet();
-        var currentBoxes = (await _uow.Crabs.GetAllAsync(ct))
-            .Where(crab => crab.BoxId.HasValue)
-            .ToDictionary(crab => crab.Id, crab => crab.BoxId!.Value);
-        var allocations = (await _uow.CrabBoxAllocations.GetAllAsync(ct))
-            .GroupBy(item => item.CrabId)
-            .ToDictionary(group => group.Key, group => group.ToList());
+    private async Task<List<FarmOperation>> OperationsInScopeAsync(
+        IQueryable<FarmOperation> query, int page, int? limit, CancellationToken ct)
+    {
+        var allowed = await AllowedBoxIdsAsync(ct);
+        if (allowed is null) return await query.ReadPageAsync(page, limit, ct);
+        if (allowed.Count == 0) return [];
+        return await query.ForBoxes(allowed, includeCrabs: true)
+            .ReadPageAsync(page, limit, ct, batch => AuthorizedAsync(batch, allowed, ct));
+    }
+
+    private async Task<List<FarmOperation>> AuthorizedAsync(
+        List<FarmOperation> operations, HashSet<Guid> allowedBoxIds, CancellationToken ct)
+    {
+        var parsed = operations.Select(operation => new
+        {
+            Operation = operation,
+            Boxes = ParseGuidSet(operation.BoxIdsJson),
+            Crabs = ParseGuidSet(operation.CrabIdsJson)
+        }).Where(o => (o.Boxes.Count > 0 || o.Crabs.Count > 0)
+            && o.Boxes.All(allowedBoxIds.Contains)).ToList();
+        var ids = parsed.SelectMany(o => o.Crabs).Distinct().ToArray();
+        if (ids.Length == 0) return parsed.Select(o => o.Operation).ToList();
+
+        var first = parsed.Min(o => o.Operation.Timestamp);
+        var last = parsed.Max(o => o.Operation.Timestamp);
+        var currentBoxes = (await _uow.Crabs.FindAsync(c => ids.Contains(c.Id) && c.BoxId.HasValue, ct))
+            .ToDictionary(c => c.Id, c => c.BoxId!.Value);
+        var allocations = (await _uow.CrabBoxAllocations.FindAsync(a => ids.Contains(a.CrabId)
+                && a.StartTime <= last && (!a.EndTime.HasValue || a.EndTime.Value > first), ct))
+            .GroupBy(a => a.CrabId).ToDictionary(g => g.Key, g => g.ToList());
+
         bool CrabWasInScope(Guid crabId, DateTime at)
         {
             var boxAtOperation = allocations.GetValueOrDefault(crabId)?
@@ -495,22 +471,16 @@ public class FarmOperationService : IFarmOperationService
                 && allowedBoxIds.Contains(boxAtOperation.Value);
         }
 
-        return operations.Where(operation =>
-        {
-            var boxIds = ParseGuidSet(operation.BoxIdsJson);
-            var crabIds = ParseGuidSet(operation.CrabIdsJson);
-            if (boxIds.Count == 0 && crabIds.Count == 0)
-                return false;
-            return boxIds.All(allowedBoxIds.Contains)
-                && crabIds.All(crabId => CrabWasInScope(crabId, operation.Timestamp));
-        }).ToList();
+        return parsed.Where(o => o.Crabs.All(id => CrabWasInScope(id, o.Operation.Timestamp)))
+            .Select(o => o.Operation).ToList();
     }
 
     private async Task EnsureOperationInScopeAsync(
         FarmOperation operation,
         CancellationToken ct)
     {
-        if (!(await OperationsInScopeAsync(ct)).Any(item => item.Id == operation.Id))
+        var allowed = await AllowedBoxIdsAsync(ct);
+        if (allowed is not null && (await AuthorizedAsync([operation], allowed, ct)).Count == 0)
             throw AppException.Forbidden("Không xác định được khu của bản ghi nghiệp vụ.");
     }
 
@@ -738,27 +708,6 @@ public class FarmOperationService : IFarmOperationService
             }
         }
         return filled;
-    }
-
-    private async Task<HashSet<string>> OccupantCrabKeysAsync(Guid boxId, CancellationToken ct)
-    {
-        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var occupants = await _uow.Crabs.FindAsync(c => c.BoxId == boxId, ct);
-        foreach (var crab in occupants)
-            keys.Add(crab.Id.ToString());
-        return keys;
-    }
-
-    private static bool MatchesBox(FarmOperation o, string boxKey, HashSet<string> crabKeys)
-    {
-        if (o.BoxIdsJson.Contains(boxKey, StringComparison.OrdinalIgnoreCase))
-            return true;
-        foreach (var key in crabKeys)
-        {
-            if (o.CrabIdsJson.Contains(key, StringComparison.OrdinalIgnoreCase))
-                return true;
-        }
-        return false;
     }
 
     private static bool MatchesCrab(

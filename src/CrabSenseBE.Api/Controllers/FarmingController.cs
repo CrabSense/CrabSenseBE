@@ -1,6 +1,7 @@
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.Farm;
 using CrabSenseBE.Application.Interfaces;
+using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -20,6 +21,29 @@ public class FarmingAreasController : ControllerBase
     private readonly IFarmingService _service;
 
     public FarmingAreasController(IFarmingService service) => _service = service;
+
+    /// <summary>Danh mục miền, vùng, tỉnh thành và xã/phường/đặc khu cho địa chỉ khu nuôi.</summary>
+    [HttpGet("administrative-units")]
+    public IActionResult GetAdministrativeUnits()
+        => Ok(ApiResponse<IReadOnlyList<Region>>.Ok(VietnamAddressCatalog.Regions));
+
+    /// <summary>Bản đồ tất cả khu được giao, kể cả khu tạm ngừng và chưa có tọa độ.</summary>
+    [HttpGet("map")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> GetMap(CancellationToken ct)
+        => Ok(await _service.GetAreasAsync(new FarmingAreaFilter(), ct));
+
+    /// <summary>Gợi ý địa chỉ trong xã/phường/đặc khu và tỉnh thành đã chọn.</summary>
+    [HttpPost("address-suggestions")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> SuggestAddresses([FromBody] AreaGeocodeRequest request, [FromServices] IAreaGeocoder geocoder, CancellationToken ct)
+        => Ok(ApiResponse<AreaSuggestionResult>.Ok(await VietnamAddressCatalog.SuggestAsync(geocoder, request, ct)));
+
+    /// <summary>Tra tọa độ theo mã địa điểm Goong đã chọn hoặc địa chỉ nhập tay.</summary>
+    [HttpPost("geocode")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> Geocode([FromBody] AreaGeocodeRequest request, [FromServices] IAreaGeocoder geocoder, CancellationToken ct)
+        => Ok(ApiResponse<AreaGeocodeResult>.Ok(await VietnamAddressCatalog.GeocodeAsync(geocoder, request, ct)));
 
     /// <summary>[READ] Liệt kê khu; Farm Administrator chỉ thấy khu được gán.</summary>
     [HttpGet]
@@ -154,6 +178,7 @@ public class FarmingRowsController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetAll(
         [FromQuery] Guid? farmingAreaId = null,
+        [FromQuery] Guid[]? farmingAreaIds = null,
         [FromQuery] string? search = null,
         [FromQuery] bool? isActive = null,
         [FromQuery] string? status = null,
@@ -161,7 +186,7 @@ public class FarmingRowsController : ControllerBase
         [FromQuery] int? pageSize = null,
         CancellationToken ct = default)
         => Ok(await _service.GetRowsAsync(
-            new FarmingRowFilter(farmingAreaId, search, isActive, status, page, pageSize), ct));
+            new FarmingRowFilter(farmingAreaId, search, isActive, status, page, pageSize, farmingAreaIds), ct));
 
     /// <summary>[READ] Next dãy code (DAY-A01…) — not sent on create</summary>
     [HttpGet("next-code")]
@@ -173,7 +198,7 @@ public class FarmingRowsController : ControllerBase
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
         => Ok(await _service.GetRowByIdAsync(id, ct));
 
-    /// <summary>[CREATE] Create dãy — body: farmingAreaId + name; code auto DAY-xxx</summary>
+    /// <summary>[CREATE] Tạo khung dãy trống theo số tầng và số cột, tự tính sức chứa.</summary>
     [HttpPost]
     [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Create([FromBody] CreateFarmingRowRequest req, CancellationToken ct)
@@ -216,12 +241,12 @@ public class FarmingRowsController : ControllerBase
         => Ok(await _service.CreateBoxAsync(
             (req ?? new CreateBoxRequest(rowId)) with { FarmingRowId = rowId }, ct));
 
-    /// <summary>[CREATE] Create N empty boxes in row. Codes auto BOX-####. Body: { quantity }.</summary>
+    /// <summary>[CREATE] Tạo hộp theo số lượng hoặc danh sách vị trí chọn trong dãy.</summary>
     [HttpPost("{rowId:guid}/boxes/bulk")]
     [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> CreateBoxesBulk(
         Guid rowId, [FromBody] CreateBoxesBulkRequest? req, CancellationToken ct)
-        => Ok(await _service.CreateBoxesBulkAsync(rowId, req?.Quantity ?? 0, ct));
+        => Ok(await _service.CreateBoxesBulkAsync(rowId, req?.Quantity ?? 0, req?.Positions, ct));
 }
 
 /// <summary>CRUD Crab Farm Boxes</summary>
@@ -250,6 +275,7 @@ public class BoxesController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> GetAll(
         [FromQuery] Guid? farmingAreaId = null,
+        [FromQuery] Guid[]? farmingAreaIds = null,
         [FromQuery] Guid? farmingRowId = null,
         [FromQuery] string? code = null,
         [FromQuery] string? status = null,
@@ -258,7 +284,7 @@ public class BoxesController : ControllerBase
         [FromQuery] int? pageSize = null,
         CancellationToken ct = default)
         => Ok(await _service.GetBoxesAsync(
-            new BoxFilter(farmingAreaId, farmingRowId, code, status, isOccupied, page, pageSize), ct));
+            new BoxFilter(farmingAreaId, farmingRowId, code, status, isOccupied, page, pageSize, farmingAreaIds), ct));
 
     /// <summary>
     /// [READ] Enriched Boxes tab overview — health score, water, devices, alerts, AI tips, map layout.

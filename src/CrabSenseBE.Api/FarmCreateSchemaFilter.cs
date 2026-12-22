@@ -1,4 +1,5 @@
 using CrabSenseBE.Application.DTOs.Farm;
+using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -23,6 +24,61 @@ public sealed class FarmCreateSchemaFilter : ISchemaFilter
     public void Apply(OpenApiSchema schema, SchemaFilterContext context)
     {
         var t = context.Type;
+        if (t == typeof(CreateFarmingAreaRequest) || t == typeof(UpdateFarmingAreaRequest))
+        {
+            var creating = t == typeof(CreateFarmingAreaRequest);
+            void Dimension(string key, decimal minimum, decimal maximum)
+            {
+                if (!schema.Properties.TryGetValue(key, out var property)) return;
+                property.Minimum = minimum;
+                property.Maximum = maximum;
+                property.MultipleOf = 0.001m;
+                property.Nullable = !creating;
+            }
+            Dimension("lengthMeters", FarmingArea.MinLengthMeters, FarmingArea.MaxLengthMeters);
+            Dimension("widthMeters", FarmingArea.MinWidthMeters, FarmingArea.MaxWidthMeters);
+            Dimension("heightMeters", FarmingArea.MinHeightMeters, FarmingArea.MaxHeightMeters);
+            string[] addressFields = ["regionCode", "subRegionCode", "provinceCode", "communeCode", "address"];
+            foreach (var key in addressFields)
+            {
+                if (!schema.Properties.TryGetValue(key, out var field)) continue;
+                field.Nullable = false;
+                field.MinLength = 1;
+            }
+            if (creating)
+                SetRequired(schema, addressFields);
+            else
+            {
+                schema.Description = "Bắt buộc chọn đủ bốn cấp địa chỉ và nhập địa chỉ chi tiết khi sửa khu. statusOnly=true chỉ đổi trạng thái.";
+                schema.AnyOf.Add(new OpenApiSchema { Required = new HashSet<string>(addressFields) });
+                schema.AnyOf.Add(new OpenApiSchema
+                {
+                    Required = new HashSet<string> { "statusOnly" },
+                    Properties = { ["statusOnly"] = new OpenApiSchema { Type = "boolean", Enum = { new OpenApiBoolean(true) } } }
+                });
+            }
+            Describe(schema, "address", "Địa chỉ chi tiết nhập tay, không được để trống hoặc chỉ có khoảng trắng.");
+            Describe(schema, "regionCode", "Mã miền từ GET /api/farming-areas/administrative-units.");
+            Describe(schema, "subRegionCode", "Mã vùng thuộc miền.");
+            Describe(schema, "provinceCode", "Mã tỉnh/thành phố, giữ số 0 ở đầu.");
+            Describe(schema, "communeCode", "Mã xã/phường/đặc khu gồm 5 chữ số.");
+        }
+        if (t == typeof(CreateBoxesBulkRequest))
+        {
+            Describe(schema, "quantity", "Số hộp cần tạo trong một lần, từ 1 đến 100 và không vượt số ô còn trống.");
+            Describe(schema, "positions", "Bỏ qua để tự xếp. Khi chọn thủ công, gửi đủ các ô theo thứ tự cấp mã. Nếu có ô không hợp lệ, cả nhóm sẽ không được tạo.");
+        }
+        if (t == typeof(BoxPositionRequest))
+        {
+            SetRequired(schema, "tierNumber", "columnNumber");
+            Describe(schema, "tierNumber", "Tầng từ dưới lên, bắt đầu từ 1.");
+            Describe(schema, "columnNumber", "Cột từ trái qua phải khi nhìn vào mặt trước kệ, bắt đầu từ 1.");
+        }
+        if (t == typeof(CreateBoxRequest) || t == typeof(UpdateBoxRequest))
+        {
+            Describe(schema, "tierNumber", "Tầng tính từ dưới lên, bắt đầu từ 1. Gửi cùng columnNumber.");
+            Describe(schema, "columnNumber", "Cột tính từ trái qua phải khi nhìn vào mặt trước kệ. Bỏ qua cả hai để tự xếp khi tạo hoặc giữ vị trí khi sửa.");
+        }
         if (t != typeof(CreateFarmingAreaRequest)
             && t != typeof(CreateFarmingRowRequest)
             && t != typeof(CreateBoxRequest)
@@ -36,20 +92,30 @@ public sealed class FarmCreateSchemaFilter : ISchemaFilter
         {
             schema.Description =
                 "Create KHU.\n" +
-                "Required: name.\n" +
+                "Required: name, regionCode, subRegionCode, provinceCode, communeCode, address, lengthMeters, widthMeters, heightMeters.\n" +
                 "Code is NOT in body — API assigns AREA-A01, AREA-A02… from existing areas in DB.\n" +
                 "Farm Administrator is NOT in body — API assigns from JWT.\n" +
                 "Status: Active | Suspended | Closed (default Active).";
-            SetRequired(schema, "name");
+            SetRequired(schema, "name", "lengthMeters", "widthMeters", "heightMeters");
             schema.Example = Obj(
                 ("name", new OpenApiString("Khu nuôi nhà 1")),
                 ("location", new OpenApiString("Nhà nuôi số 1 - Tầng 1")),
-                ("areaSquareMeters", new OpenApiDouble(100)),
+                ("regionCode", new OpenApiString("NORTH")),
+                ("subRegionCode", new OpenApiString("RED_RIVER_DELTA")),
+                ("provinceCode", new OpenApiString("01")),
+                ("communeCode", new OpenApiString("00004")),
+                ("address", new OpenApiString("12 đường Điện Biên Phủ")),
+                ("lengthMeters", new OpenApiDouble(10)),
+                ("widthMeters", new OpenApiDouble(5)),
+                ("heightMeters", new OpenApiDouble(3)),
                 ("description", new OpenApiString("Khu nuôi cua lột")),
                 ("status", new OpenApiString("Active")));
             Describe(schema, "name", "Tên khu — bắt buộc.");
             Describe(schema, "location", "Vị trí trong cơ sở. Ví dụ: Nhà nuôi số 1 - Tầng 1. Tùy chọn.");
-            Describe(schema, "areaSquareMeters", "Diện tích khu (m²). Tùy chọn.");
+            Describe(schema, "lengthMeters", "Chiều dài (m). Gửi cùng chiều rộng và chiều cao, tối đa 3 chữ số thập phân.");
+            Describe(schema, "widthMeters", "Chiều rộng (m).");
+            Describe(schema, "heightMeters", "Chiều cao tường (m).");
+            Describe(schema, "areaSquareMeters", "BE tự tính diện tích (m²) theo chiều dài và chiều rộng khi có số đo.");
             Describe(schema, "description", "Mô tả ngắn. Tùy chọn.");
             Describe(schema, "status", "Active = đang hoạt động; Suspended = tạm ngưng; Closed = ngừng hoạt động.");
             return;
@@ -58,24 +124,23 @@ public sealed class FarmCreateSchemaFilter : ISchemaFilter
         if (t == typeof(CreateFarmingRowRequest))
         {
             schema.Description =
-                "Create DÃY.\n" +
-                "Required: farmingAreaId + name.\n" +
-                "Code is NOT in body — API assigns DAY-A01, DAY-A02…\n" +
-                "capacity = số hộp tối đa (0 = không giới hạn). Không tạo hộp sẵn.";
+                "Tạo khung dãy trống. Mã dãy tự sinh. Sức chứa = số tầng × số cột, tối đa 500 hộp. " +
+                "Nếu bỏ qua cả hai trường, mặc định 3 tầng và 5 cột.";
             SetRequired(schema, "farmingAreaId", "name");
             schema.Example = Obj(
                 ("farmingAreaId", Uuid(sample.AreaId)),
                 ("name", new OpenApiString("Dãy A")),
                 ("location", new OpenApiString("Bên trái")),
-                ("capacity", new OpenApiInteger(20)),
+                ("tierCount", new OpenApiInteger(3)),
+                ("columnCount", new OpenApiInteger(5)),
                 ("description", new OpenApiString("Dãy nuôi cua lột")),
                 ("status", new OpenApiString("Active")));
             Describe(schema, "farmingAreaId",
                 $"Parent khu id — required. Sample: {sample.AreaName} ({sample.AreaId})");
             Describe(schema, "name", "Tên dãy — bắt buộc.");
             Describe(schema, "location", "Vị trí trong khu. Ví dụ: Bên trái. Tùy chọn.");
-            Describe(schema, "capacity",
-                "Số hộp tối đa. 0 = không giới hạn. Không tạo hộp khi tạo dãy.");
+            Describe(schema, "tierCount", "Số tầng của khung, số nguyên dương.");
+            Describe(schema, "columnCount", "Số cột trên mỗi tầng, số nguyên dương.");
             Describe(schema, "description", "Mô tả ngắn. Tùy chọn.");
             Describe(schema, "status", "Active | Suspended | Closed (default Active).");
             ForceUuid(schema, "farmingAreaId");

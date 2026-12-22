@@ -1,5 +1,6 @@
 using CrabSenseBE.Application.DTOs.IoT;
 using CrabSenseBE.Application.Interfaces;
+using CrabSenseBE.Domain;
 using CrabSenseBE.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -46,6 +47,28 @@ public class AreaRasFlowController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> AddNode(Guid areaId, [FromBody] CreateRasFlowNodeRequest req, CancellationToken ct)
         => Ok(await _service.AddNodeAsync(areaId, req, ct));
+
+    /// <summary>Khởi tạo hệ tuần hoàn theo mẫu 3D cho khu chưa có thành phần.</summary>
+    [HttpPost("{areaId:guid}/ras-flow/template")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> CreateFromTemplate(Guid areaId, CancellationToken ct)
+        => Ok(await _service.CreateFromTemplateAsync(areaId, ct));
+
+    [HttpPost("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/equipment")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> AddEquipment(Guid areaId, Guid nodeId, [FromBody] RasEquipmentSpec req, CancellationToken ct)
+        => Ok(await _service.SaveEquipmentAsync(areaId, nodeId, null, req, ct));
+
+    [HttpPut("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/equipment/{equipmentId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> UpdateEquipment(Guid areaId, Guid nodeId, Guid equipmentId,
+        [FromBody] RasEquipmentSpec req, CancellationToken ct)
+        => Ok(await _service.SaveEquipmentAsync(areaId, nodeId, equipmentId, req, ct));
+
+    [HttpDelete("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/equipment/{equipmentId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> DeleteEquipment(Guid areaId, Guid nodeId, Guid equipmentId, CancellationToken ct)
+        => Ok(await _service.DeleteEquipmentAsync(areaId, nodeId, equipmentId, ct));
 
     [HttpPut("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/relay")]
     [Authorize(Roles = AppRoles.Platform)]

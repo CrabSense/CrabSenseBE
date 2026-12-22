@@ -350,9 +350,7 @@ public class IotService : IIotService
                 && s.WaterSystemId == waterSystemId
                 && s.IsActive, ct);
         if (sensor is null) return null;
-        var latest = (await _uow.WaterMeasurements.FindAsync(m => m.SensorId == sensor.Id, ct))
-            .OrderByDescending(m => m.MeasuredAt)
-            .FirstOrDefault();
+        var latest = (await _uow.WaterMeasurements.LatestBySensorAsync([sensor.Id], ct)).GetValueOrDefault(sensor.Id);
         return latest is not null
             && sensor.LastSeenAt is DateTime lastSeenAt
             && IsFreshMeasurement(lastSeenAt, now)
@@ -1144,13 +1142,7 @@ public class IotService : IIotService
             .OrderBy(s => s.SensorCode)
             .ToList();
         var sensorIds = sensorEntities.Select(s => s.Id).ToList();
-        var latestBySensor = sensorIds.Count == 0
-            ? new Dictionary<Guid, WaterMeasurement>()
-            : (await _uow.WaterMeasurements.FindAsync(m => sensorIds.Contains(m.SensorId), ct))
-                .GroupBy(m => m.SensorId)
-                .ToDictionary(
-                    g => g.Key,
-                    g => g.OrderByDescending(m => m.MeasuredAt).First());
+        var latestBySensor = await _uow.WaterMeasurements.LatestBySensorAsync(sensorIds, ct);
         var sensors = sensorEntities.Select(s =>
         {
             latestBySensor.TryGetValue(s.Id, out var latest);

@@ -32,6 +32,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Data/vietnam_regions_provinces_34_communes_3321.json" LogicalName="CrabSense.Vietnam.json" />
     <InternalsVisibleTo Include="CrabSenseBE.UnitTests" />
   </ItemGroup>
 

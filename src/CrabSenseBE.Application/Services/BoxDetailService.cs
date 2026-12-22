@@ -216,10 +216,7 @@ public class BoxDetailService : IBoxDetailService
             var sensors = (await _uow.Sensors.FindAsync(
                     s => s.WaterSystemId != null && wsIds.Contains(s.WaterSystemId.Value), ct))
                 .ToList();
-            var allMeas = await _uow.WaterMeasurements.GetAllAsync(ct);
-            var latestBySensor = allMeas
-                .GroupBy(m => m.SensorId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.MeasuredAt).First());
+            var latestBySensor = await _uow.WaterMeasurements.LatestBySensorAsync(sensors.Select(s => s.Id), ct);
 
             foreach (var s in sensors)
             {

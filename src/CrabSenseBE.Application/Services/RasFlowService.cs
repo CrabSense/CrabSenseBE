@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Application.Services;
 
-public class RasFlowService : IRasFlowService
+public partial class RasFlowService : IRasFlowService
 {
     private readonly IUnitOfWork _uow;
     private readonly IEdgeCommandService _edgeCommands;
@@ -51,11 +51,16 @@ public class RasFlowService : IRasFlowService
         if (string.IsNullOrWhiteSpace(req.DisplayLabel))
             throw AppException.BadRequest("displayLabel is required.");
 
-        await _areas.EnsureAsync(areaId, manage: true, ct);
-        var area = await RequireAreaAsync(areaId, ct);
-        var ws = await EnsureSystemAsync(area, ct);
-        await EnsureDefaultPipelineAsync(ws, ct);
+        if (req.NodeCode.Trim().Length > 64 || req.DisplayLabel.Trim().Length > 128 ||
+            req.Type?.Trim().Length > 32 || req.Capacity is <= 0 or > 9999999999.99m ||
+            req.Capacity is decimal capacity && decimal.Round(capacity, 2) != capacity)
+            throw AppException.BadRequest("Kiểm tra mã, tên, loại và dung tích thành phần.");
 
+        return await ChangeStructureAsync(areaId, (ws, token) => AddComponentAsync(areaId, ws, req, token), ct);
+    }
+
+    private async Task AddComponentAsync(Guid areaId, WaterSystem ws, CreateRasFlowNodeRequest req, CancellationToken ct)
+    {
         var code = req.NodeCode.Trim();
         var existing = (await _uow.RasComponents.FindAsync(c => c.WaterSystemId == ws.Id, ct)).ToList();
         if (existing.Any(c => string.Equals(c.Code, code, StringComparison.OrdinalIgnoreCase)))
@@ -73,7 +78,7 @@ public class RasFlowService : IRasFlowService
         {
             if (req.RelayDeviceId is not Guid relayId) throw AppException.BadRequest("Controller is required.");
             var relay = await _uow.Devices.GetByIdAsync(relayId, ct) ?? throw AppException.NotFound("Controller");
-            EnsureDeviceArea(relay, area.Id);
+            EnsureDeviceArea(relay, areaId);
             discoveredPort = await ControllerPortPolicy.ResolveOutputAsync(_uow, relay, req.RelayChannel, null, ct);
         }
         var node = new RasComponent
@@ -86,7 +91,8 @@ public class RasFlowService : IRasFlowService
             Position = position,
             Capacity = req.Capacity,
             Description = req.Description,
-            NodeType = string.IsNullOrWhiteSpace(req.NodeType) ? "equipment" : req.NodeType.Trim(),
+            NodeType = type == RasComponentCatalog.SourceTank ? "source" :
+                string.IsNullOrWhiteSpace(req.NodeType) ? "equipment" : req.NodeType.Trim(),
             IconKey = RasComponentCatalog.DefaultIcon(type, code),
             ControllerPortId = discoveredPort?.Id,
             RelayDeviceId = req.RelayDeviceId,
@@ -96,8 +102,6 @@ public class RasFlowService : IRasFlowService
             IsOn = false
         };
         await _uow.RasComponents.AddAsync(node, ct);
-        await _uow.SaveChangesAsync(ct);
-        return ApiResponse<RasFlowDiagramDto>.Ok(await BuildDiagramAsync(area, ws, ct), "Node added.");
     }
 
     public async Task<ApiResponse<RasFlowDiagramDto>> UpdateNodeRelayAsync(
@@ -387,9 +391,11 @@ public class RasFlowService : IRasFlowService
         var system = await _uow.WaterSystems.GetByIdAsync(waterSystemId, ct) ?? throw AppException.NotFound("WaterSystem");
         if (system.FarmingAreaId is Guid componentAreaId)
             await _areas.EnsureReadAsync(componentAreaId, ct);
-        var list = (await _uow.RasComponents.FindAsync(c => c.WaterSystemId == waterSystemId, ct))
+        var components = await _uow.RasComponents.FindAsync(c => c.WaterSystemId == waterSystemId, ct);
+        var equipment = await EquipmentByComponentAsync(components, ct);
+        var list = components
             .OrderBy(c => c.Position)
-            .Select(MapComponent)
+            .Select(c => MapComponent(c) with { Equipment = equipment[c.Id].ToArray() })
             .ToList();
         return ApiResponse<IReadOnlyList<RasComponentDto>>.Ok(list);
     }
@@ -456,69 +462,26 @@ public class RasFlowService : IRasFlowService
         return ws;
     }
 
-    private async Task EnsureDefaultPipelineAsync(WaterSystem ws, CancellationToken ct)
-    {
-        if (await _uow.RasComponents.AnyAsync(c => c.WaterSystemId == ws.Id, ct))
-            return;
-
-        var created = new List<RasComponent>();
-        var i = 0;
-        foreach (var (code, name, type) in RasComponentCatalog.DefaultPipeline)
-        {
-            var node = new RasComponent
-            {
-                WaterSystemId = ws.Id,
-                Code = code,
-                Name = name,
-                Type = type,
-                Status = "active",
-                Position = i,
-                NodeType = code == "crab_boxes" ? "source" : "equipment",
-                IconKey = code,
-                HasRelay = code is "drum" or "skimmer" or "bio" or "pump",
-                IsOn = code is "drum" or "skimmer" or "bio"
-            };
-            await _uow.RasComponents.AddAsync(node, ct);
-            created.Add(node);
-            i++;
-        }
-        await _uow.SaveChangesAsync(ct);
-
-        for (var f = 0; f < created.Count - 1; f++)
-        {
-            await _uow.WaterFlows.AddAsync(new WaterFlow
-            {
-                WaterSystemId = ws.Id,
-                FromComponentId = created[f].Id,
-                ToComponentId = created[f + 1].Id,
-                Status = "active",
-                SortOrder = f
-            }, ct);
-        }
-        await _uow.SaveChangesAsync(ct);
-    }
-
     private async Task<RasFlowDiagramDto> BuildDiagramAsync(FarmingArea area, WaterSystem ws, CancellationToken ct)
     {
         var comps = (await _uow.RasComponents.FindAsync(c => c.WaterSystemId == ws.Id, ct))
             .OrderBy(c => c.Position).ThenBy(c => c.CreatedAt).ToList();
+        var equipment = await EquipmentByComponentAsync(comps, ct);
         var flows = (await _uow.WaterFlows.FindAsync(f => f.WaterSystemId == ws.Id, ct))
             .OrderBy(f => f.SortOrder).ToList();
         var sensors = (await _uow.Sensors.FindAsync(
             s => s.WaterSystemId == ws.Id || (s.RasComponentId != null && comps.Select(c => c.Id).Contains(s.RasComponentId.Value)),
             ct)).ToList();
         var sensorIds = sensors.Select(s => s.Id).ToHashSet();
-        var latest = sensorIds.Count == 0
-            ? new Dictionary<Guid, WaterMeasurement>()
-            : (await _uow.WaterMeasurements.GetAllAsync(ct))
-                .Where(m => sensorIds.Contains(m.SensorId))
-                .GroupBy(m => m.SensorId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.MeasuredAt).First());
+        var latest = await _uow.WaterMeasurements.LatestBySensorAsync(sensorIds, ct);
 
         var nodes = new List<RasFlowNodeDto>(comps.Count);
         foreach (var component in comps)
         {
-            var mapped = MapNode(component, sensors, latest, flows);
+            var mapped = MapNode(component, sensors, latest, flows) with
+            {
+                Equipment = equipment[component.Id].ToArray()
+            };
             if (component.HasRelay && component.RelayDeviceId is Guid relayId)
             {
                 var device = await _uow.Devices.GetByIdAsync(relayId, ct);
@@ -571,7 +534,7 @@ public class RasFlowService : IRasFlowService
             nodes.Sum(n => n.PowerW ?? 0),
             nodes.Count(n => n.IsOn == true),
             nodes.Count(n => n.HasRelay),
-            nodes.Count(n => n.IsOnline != false),
+            nodes.Count(n => n.IsOnline == true),
             nodes.Count(n => n.HasRelay && n.IsOn == false),
             nodes.Count(n => n.Status is "alarm" or "error" or "unknown" or "unsafe"
                 || n.IsOnline == false),
@@ -590,7 +553,8 @@ public class RasFlowService : IRasFlowService
             ?? FirstValue(attached, latest, "Flow", "flow");
         decimal? level = FirstValue(attached, latest, "Level", "level");
         var metric = BuildMetric(c, temp, flowLph, attached, latest);
-        var online = c.Status is not "stopped" and not "offline";
+        bool? online = c.Status is "stopped" or "offline" ? false :
+            c.LastReportedAt.HasValue || attached.Any(s => s.LastSeenAt.HasValue) ? true : null;
         return new RasFlowNodeDto(
             c.Id,
             c.Code,
@@ -606,7 +570,7 @@ public class RasFlowService : IRasFlowService
             c.HasRelay,
             c.HasRelay && c.LastReportedAt.HasValue ? c.IsOn : null,
             online,
-            online ? "Online" : "Offline",
+            online switch { true => "Online", false => "Offline", null => "Chưa có dữ liệu" },
             c.ControlMode,
             c.Status == "alarm" ? c.Description : null,
             PowerW: null,
@@ -728,6 +692,9 @@ public class RasFlowService : IRasFlowService
                         && sensor.IsActive
                         && sensor.WaterSystemId == pump.WaterSystemId, ct))
                 .ToList();
+            var latestBySensor = await _uow.WaterMeasurements.LatestBySensorAsync(
+                sensors.Where(s => requiredCodes.Contains(s.SensorCode, StringComparer.OrdinalIgnoreCase))
+                    .Select(s => s.Id), ct);
             var readings = new Dictionary<string, decimal>(
                 StringComparer.OrdinalIgnoreCase);
             var evidenceInvalid = false;
@@ -751,10 +718,7 @@ public class RasFlowService : IRasFlowService
                         || (sensor.BusPortId.HasValue && port.PortType is not ("I2C" or "RS485" or "UART")))
                     { evidenceInvalid = true; break; }
                 }
-                var reading = (await _uow.WaterMeasurements.FindAsync(
-                        measurement => measurement.SensorId == sensor.Id, ct))
-                    .OrderByDescending(measurement => measurement.MeasuredAt)
-                    .FirstOrDefault();
+                var reading = latestBySensor.GetValueOrDefault(sensor.Id);
                 var maxAge = SensorFreshness(sensor.SensorType);
                 if (reading is null || reading.DataQuality is "Backfill" or "Unknown"
                     || sensor.LastSeenAt is not DateTime sensorSeenAt

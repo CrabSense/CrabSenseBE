@@ -190,6 +190,7 @@ public class AppDbContext : DbContext
     // IoT
     public DbSet<WaterSystem> WaterSystems => Set<WaterSystem>();
     public DbSet<RasComponent> RasComponents => Set<RasComponent>();
+    public DbSet<RasEquipment> RasEquipment => Set<RasEquipment>();
     public DbSet<WaterFlow> WaterFlows => Set<WaterFlow>();
     public DbSet<Sensor> Sensors => Set<Sensor>();
     public DbSet<SensorCalibration> SensorCalibrations => Set<SensorCalibration>();
@@ -846,6 +847,14 @@ public class AppDbContext : DbContext
             .Property(a => a.AreaSquareMeters)
             .HasPrecision(12, 2);
 
+        modelBuilder.Entity<FarmingArea>(b =>
+        {
+            b.Property(a => a.CommuneCode).HasMaxLength(5);
+            b.Property(a => a.LengthMeters).HasPrecision(8, 3);
+            b.Property(a => a.WidthMeters).HasPrecision(8, 3);
+            b.Property(a => a.HeightMeters).HasPrecision(8, 3);
+        });
+
         // Farm map layout: ratios 0–1 on the map image.
         modelBuilder.Entity<FarmingArea>(b =>
         {
@@ -861,6 +870,11 @@ public class AppDbContext : DbContext
         });
         modelBuilder.Entity<Box>(b =>
         {
+            b.HasIndex(x => x.FarmingRowId);
+            b.HasIndex(x => new { x.FarmingRowId, x.TierNumber, x.ColumnNumber })
+                .IsUnique().HasDatabaseName("UX_Boxes_RackPosition");
+            b.ToTable(t => t.HasCheckConstraint("CK_Boxes_RackPosition",
+                """("TierNumber" IS NULL AND "ColumnNumber" IS NULL) OR ("TierNumber" IS NOT NULL AND "ColumnNumber" IS NOT NULL AND "TierNumber" > 0 AND "ColumnNumber" > 0)"""));
             b.Property(x => x.ConcurrencyVersion).HasDefaultValue(0L).ValueGeneratedOnAddOrUpdate().IsConcurrencyToken();
             b.Property(x => x.MapX).HasPrecision(7, 4);
             b.Property(x => x.MapY).HasPrecision(7, 4);
@@ -2012,6 +2026,18 @@ modelBuilder.Entity<CrabBoxAllocation>()
             .HasForeignKey(c => c.RelayDeviceId)
             .OnDelete(DeleteBehavior.SetNull);
 
+        modelBuilder.Entity<RasEquipment>(b =>
+        {
+            b.ToTable("RasEquipment", t => t.HasCheckConstraint(
+                "CK_RasEquipment_SpeedLevels", "\"SpeedLevels\" IS NULL OR \"SpeedLevels\" > 0"));
+            b.Property(e => e.Code).HasMaxLength(64);
+            b.Property(e => e.Name).HasMaxLength(128);
+            b.Property(e => e.Type).HasMaxLength(32);
+            b.HasIndex(e => new { e.RasComponentId, e.Code }).IsUnique();
+            b.HasOne<RasComponent>().WithMany().HasForeignKey(e => e.RasComponentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<WaterFlow>()
             .Property(f => f.FlowRate)
             .HasPrecision(12, 2);
@@ -2376,6 +2402,13 @@ modelBuilder.Entity<CrabBoxAllocation>()
 
         modelBuilder.Entity<CameraRail>(entity =>
         {
+            entity.Property(x => x.OperationMode).HasMaxLength(16).HasDefaultValue(CameraRail.Hardware);
+            entity.Property(x => x.OffsetXmm).HasPrecision(8, 2).HasDefaultValue(0m);
+            entity.Property(x => x.OffsetYmm).HasPrecision(8, 2).HasDefaultValue(0m);
+            entity.Property(x => x.OffsetZmm).HasPrecision(8, 2).HasDefaultValue(0m);
+            entity.Property(x => x.CalibrationStatus).HasMaxLength(24).HasDefaultValue("Unverified");
+            entity.ToTable(t => t.HasCheckConstraint("CK_CameraRails_Mode",
+                """("OperationMode" = 'Hardware' OR ("OperationMode" = 'Simulation' AND "FarmingRowId" IS NOT NULL AND "ControllerDeviceId" IS NULL AND "CameraDeviceId" IS NULL AND "KioskId" IS NULL))"""));
             entity.Property(x => x.Code).HasMaxLength(40);
             // 2026-11-30 23:39 (+07): mỗi trại đặt mã khung riêng, chỉ không trùng trong cùng một khu.
             entity.HasIndex(x => new { x.FarmingAreaId, x.Code }).IsUnique();

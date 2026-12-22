@@ -746,10 +746,58 @@ uow.SetupAuthorizationGraph(
         return (uow, current);
     }
 
+    [Fact]
+    public async Task Operations_PageAfterCheckingEveryBoxAndCrabAtOperationTime()
+    {
+        var f = new StaffReassignmentScopeFixture();
+        var uow = f.UnitOfWork;
+        uow.Setup(u => u.FarmingRows).Returns(RepositoryWithAll(f.OldRow, f.NewRow).Object);
+        uow.Setup(u => u.Boxes).Returns(RepositoryWithAll(f.OldBox, f.NewBox).Object);
+        var now = DateTime.UtcNow;
+        var crab = new Crab { BoxId = f.NewBox.Id };
+        uow.Setup(u => u.Crabs).Returns(RepositoryWithAll(crab).Object);
+        uow.Setup(u => u.CrabBoxAllocations).Returns(RepositoryWithAll(
+            new CrabBoxAllocation { CrabId = crab.Id, BoxId = f.OldBox.Id,
+                StartTime = now.AddDays(-1), EndTime = now }).Object);
+        var mixed = new FarmOperation { BoxIdsJson = $"[\"{f.OldBox.Id}\",\"{f.NewBox.Id}\"]", Timestamp = now };
+        var outside = new FarmOperation { CrabIdsJson = $"[\"{crab.Id}\"]", Timestamp = now };
+        var inside = new FarmOperation { CrabIdsJson = outside.CrabIdsJson, Timestamp = now.AddMinutes(-1) };
+        var oldest = new FarmOperation { BoxIdsJson = $"[\"{f.OldBox.Id}\"]", Timestamp = now.AddMinutes(-2) };
+        var operations = RepositoryWithAll(oldest, inside, outside, mixed);
+        uow.Setup(u => u.FarmOperations).Returns(operations.Object);
+        var service = new FarmOperationService(uow.Object, f.CurrentUser.Object);
+
+        var first = await service.ListAllAsync(page: 1, limit: 1);
+        var second = await service.ListAllAsync(page: 2, limit: 1, type: "NOTE");
+        first.Data.Should().ContainSingle(o => o.Id == inside.Id);
+        second.Data.Should().ContainSingle(o => o.Id == oldest.Id);
+        operations.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RecentLogs_ApplyAreaBeforeLimit_IncludingDeviceDetails()
+    {
+        var f = new StaffReassignmentScopeFixture();
+        f.UnitOfWork.Setup(u => u.FarmingRows).Returns(RepositoryWithAll(f.OldRow, f.NewRow).Object);
+        f.UnitOfWork.Setup(u => u.Boxes).Returns(RepositoryWithAll(f.OldBox, f.NewBox).Object);
+        var now = DateTime.UtcNow;
+        var device = new OperationLog { EntityType = "Device", Details = f.OldRow.FarmingAreaId.ToString("N"),
+            CreatedAt = now.AddSeconds(-1) };
+        var logs = RepositoryWithAll(
+            new OperationLog { EntityId = f.NewBox.Id, CreatedAt = now }, device,
+            new OperationLog { EntityId = f.OldBox.Id, CreatedAt = now.AddSeconds(-2) });
+        f.UnitOfWork.Setup(u => u.OperationLogs).Returns(logs.Object);
+        var service = new OperationLogService(f.UnitOfWork.Object, f.CurrentUser.Object);
+        var result = await service.GetRecentAsync(limit: 1);
+        result.Data.Should().ContainSingle(log => log.Id == device.Id.ToString());
+        logs.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     private static Mock<IRepository<T>> RepositoryWithAll<T>(params T[] items)
         where T : BaseEntity
     {
         var repository = new Mock<IRepository<T>>();
+        repository.Setup(repo => repo.Query()).Returns(() => items.AsQueryable());
         repository.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(items);
         repository.Setup(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))

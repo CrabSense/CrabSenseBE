@@ -1,0 +1,144 @@
+using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.IoT;
+using CrabSenseBE.Domain;
+using CrabSenseBE.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace CrabSenseBE.Application.Services;
+
+public partial class RasFlowService
+{
+    // Include the empty-system check in the transaction. Concurrent first adds or
+    // template requests must not produce two water systems or a partial circuit.
+    private async Task<ApiResponse<RasFlowDiagramDto>> ChangeStructureAsync(Guid areaId,
+        Func<WaterSystem, CancellationToken, Task> change, CancellationToken ct)
+    {
+        try
+        {
+            var (area, ws) = await _uow.ExecuteSerializableAsync(async token =>
+            {
+                await _areas.EnsureAsync(areaId, manage: true, token);
+                var area = await RequireAreaAsync(areaId, token);
+                var system = await EnsureSystemAsync(area, token);
+                await change(system, token);
+                await _uow.SaveChangesAsync(token);
+                return (area, system);
+            }, ct);
+            return ApiResponse<RasFlowDiagramDto>.Ok(await BuildDiagramAsync(area, ws, ct));
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw AppException.Conflict("Cấu hình RAS vừa thay đổi. Hãy tải lại trước khi lưu.");
+        }
+        catch (DbUpdateException ex) when (ex.Entries.Any(e => e.Entity is RasEquipment))
+        {
+            throw AppException.Conflict("Không thể lưu thiết bị. Hãy kiểm tra thành phần và mã thiết bị.");
+        }
+    }
+
+    public Task<ApiResponse<RasFlowDiagramDto>> CreateFromTemplateAsync(Guid areaId, CancellationToken ct = default)
+        => ChangeStructureAsync(areaId, AddTemplateAsync, ct);
+
+    private async Task AddTemplateAsync(WaterSystem ws, CancellationToken ct)
+    {
+        if (await _uow.RasComponents.AnyAsync(c => c.WaterSystemId == ws.Id, ct) ||
+            await _uow.WaterFlows.AnyAsync(f => f.WaterSystemId == ws.Id, ct))
+            throw AppException.Conflict("Chỉ có thể tạo theo mẫu khi hệ RAS của khu còn trống.");
+
+        var template = RasComponentCatalog.SimulationTemplate;
+        var ids = new Dictionary<string, Guid>();
+        foreach (var part in template.Nodes)
+        {
+            var node = new RasComponent
+            {
+                WaterSystemId = ws.Id, Code = part.Code, Name = part.Name, Type = part.Type,
+                Capacity = part.Capacity, IconKey = part.Code, Position = ids.Count,
+                NodeType = part.Type == RasComponentCatalog.SourceTank ? "source" : "equipment"
+            };
+            ids.Add(part.Code, node.Id);
+            await _uow.RasComponents.AddAsync(node, ct);
+            foreach (var spec in part.Equipment)
+            {
+                var equipment = new RasEquipment { RasComponentId = node.Id };
+                SetEquipment(equipment, spec);
+                await _uow.RasEquipment.AddAsync(equipment, ct);
+            }
+        }
+
+        for (var i = 0; i < template.Flows.Count; i++)
+        {
+            var flow = template.Flows[i];
+            await _uow.WaterFlows.AddAsync(new WaterFlow
+            {
+                WaterSystemId = ws.Id, FromComponentId = ids[flow.From],
+                ToComponentId = ids[flow.To], SortOrder = i
+            }, ct);
+        }
+    }
+
+    public Task<ApiResponse<RasFlowDiagramDto>> SaveEquipmentAsync(Guid areaId, Guid nodeId, Guid? equipmentId,
+        RasEquipmentSpec req, CancellationToken ct = default)
+        => ChangeStructureAsync(areaId, async (ws, token) =>
+        {
+            await RequireComponentAsync(ws, nodeId, token);
+            var item = equipmentId is Guid id
+                ? await RequireEquipmentAsync(nodeId, id, token)
+                : new RasEquipment { RasComponentId = nodeId };
+            SetEquipment(item, req);
+            if (await _uow.RasEquipment.AnyAsync(e =>
+                e.RasComponentId == nodeId && e.Id != item.Id && e.Code == item.Code, token))
+                throw AppException.Conflict("Mã thiết bị đã được dùng trong thành phần này.");
+            if (equipmentId.HasValue) _uow.RasEquipment.Update(item);
+            else await _uow.RasEquipment.AddAsync(item, token);
+        }, ct);
+
+    public Task<ApiResponse<RasFlowDiagramDto>> DeleteEquipmentAsync(Guid areaId, Guid nodeId, Guid equipmentId,
+        CancellationToken ct = default)
+        => ChangeStructureAsync(areaId, async (ws, token) =>
+        {
+            await RequireComponentAsync(ws, nodeId, token);
+            var item = await RequireEquipmentAsync(nodeId, equipmentId, token);
+            _uow.RasEquipment.Remove(item);
+        }, ct);
+
+    private async Task RequireComponentAsync(WaterSystem ws, Guid nodeId, CancellationToken ct)
+    {
+        if (!await _uow.RasComponents.AnyAsync(c => c.Id == nodeId && c.WaterSystemId == ws.Id, ct))
+            throw AppException.NotFound("Thành phần RAS");
+    }
+
+    private async Task<RasEquipment> RequireEquipmentAsync(Guid nodeId, Guid id, CancellationToken ct) =>
+        await _uow.RasEquipment.FirstOrDefaultAsync(e => e.Id == id && e.RasComponentId == nodeId, ct)
+            ?? throw AppException.NotFound("Thiết bị trong thành phần RAS");
+
+    private static void SetEquipment(RasEquipment item, RasEquipmentSpec spec)
+    {
+        var code = spec.Code?.Trim().ToUpperInvariant();
+        var name = spec.Name?.Trim();
+        var type = spec.Type?.Trim().ToUpperInvariant();
+        if (string.IsNullOrEmpty(code) || code.Length > 64 || string.IsNullOrEmpty(name) || name.Length > 128)
+            throw AppException.BadRequest("Mã thiết bị cần từ 1 đến 64 ký tự, tên thiết bị từ 1 đến 128 ký tự.");
+        if (type is not (RasComponentCatalog.Pump or "AIR_PUMP" or "WASH_PUMP" or "SKIMMER_PUMP" or
+            "DRUM_MOTOR" or "INLET_VALVE" or "DRAIN_VALVE" or RasComponentCatalog.Valve or
+            RasComponentCatalog.Uv or RasComponentCatalog.Heater or RasComponentCatalog.Ozone or "OTHER"))
+            throw AppException.BadRequest("Loại thiết bị không hợp lệ.");
+        if (spec.SpeedLevels is not null && (spec.SpeedLevels <= 0 ||
+            type is not (RasComponentCatalog.Pump or "AIR_PUMP" or "WASH_PUMP" or "SKIMMER_PUMP" or "DRUM_MOTOR")))
+            throw AppException.BadRequest("Số cấp tốc độ phải là số nguyên dương và chỉ dùng cho bơm, máy sủi hoặc động cơ.");
+        item.Code = code;
+        item.Name = name;
+        item.Type = type;
+        item.SpeedLevels = spec.SpeedLevels;
+    }
+
+    private async Task<ILookup<Guid, RasEquipmentDto>> EquipmentByComponentAsync(
+        IEnumerable<RasComponent> components, CancellationToken ct)
+    {
+        var ids = components.Select(c => c.Id).ToArray();
+        var items = ids.Length == 0 ? Array.Empty<RasEquipment>() :
+            await _uow.RasEquipment.FindAsync(e => ids.Contains(e.RasComponentId), ct);
+        return items.OrderBy(e => e.CreatedAt).ThenBy(e => e.Code)
+            .Select(e => new RasEquipmentDto(e.Id, e.RasComponentId, e.Code, e.Name, e.Type, e.SpeedLevels))
+            .ToLookup(e => e.RasComponentId);
+    }
+}

@@ -32,6 +32,54 @@ public sealed class CrabMoltingDetectionClientTests
             Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
         };
 
+    [Theory]
+    [InlineData("normal", "molt", 0.91, 2, "newMolt", "newMolt")]
+    [InlineData("molt", "molt", 0.91, 2, "stillMolt", "stillMolt")]
+    [InlineData("normal", "normal", 0.92, 1, "normal", "normal")]
+    [InlineData("normal", "molt", 0.60, 2, "newMolt", "review")]
+    [InlineData("normal", "molt", 0.89, 0, "newMolt", "review")]
+    [InlineData("uncertain", "molt", 0.93, 2, "newMolt", "review")]
+    [InlineData("normal", "normal", 0.95, 1, "newMolt", "review")]
+    public async Task PreviewSendsOnlyTheTwoImagesAndRequiresConsistentPredictions(string before, string after,
+        double score, int count, string decision, string expected)
+    {
+        byte[] previous = [1, 2], current = [3, 4];
+        using var http = new HttpClient(new Handler(async request =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("https://crab-ai.internal/api/v1/preview/compare", request.RequestUri!.AbsoluteUri);
+            Assert.Equal(ApiKey, request.Headers.GetValues("X-API-Key").Single());
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            Assert.Equal(2, body.RootElement.EnumerateObject().Count());
+            Assert.Equal(previous, body.RootElement.GetProperty("previous").GetBytesFromBase64());
+            Assert.Equal(current, body.RootElement.GetProperty("current").GetBytesFromBase64());
+            return JsonResponse(new
+            {
+                decision, modelVersion = "test-v1",
+                previous = new { label = before, confidence = 0.92m, objectCount = 1 },
+                current = new { label = after, confidence = score, objectCount = count }
+            });
+        }));
+        var result = await new CrabMoltingDetectionClient(http, Configuration()).ComparePreviewAsync(previous, current);
+        Assert.Equal(expected, result.Decision);
+    }
+
+    [Fact]
+    public async Task PreviewDoesNotFallBackToAnEndpointThatSavesPhotos()
+    {
+        int calls = 0;
+        using var http = new HttpClient(new Handler(request =>
+        {
+            calls++;
+            Assert.Equal("/api/v1/preview/compare", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }));
+        var client = new CrabMoltingDetectionClient(http, Configuration());
+        var error = await Assert.ThrowsAsync<AppException>(() => client.ComparePreviewAsync([1], [2]));
+        Assert.Equal(503, error.StatusCode);
+        Assert.Equal(1, calls);
+    }
+
     [Fact]
     public async Task DetectSendsImageWithServerCredentialAndReturnsAnnotationUrl()
     {
@@ -155,18 +203,63 @@ public sealed class CrabMoltingDetectionClientTests
     }
 
     [Fact]
+    public async Task LocalPreviewUsesOnlyTheDevelopmentEndpointAndItsOwnKey()
+    {
+        const string localKey = "test-local-ai-only-01234567890123456789";
+        var config = Configuration();
+        config["CrabMoltingDetection:LocalBaseUrl"] = "http://127.0.0.1:8000";
+        config["CrabMoltingDetection:LocalApiKey"] = localKey;
+        var stored = new FakeSettingsStore(new MoltingServiceConnection("https://stored.example", ApiKey, DateTime.UtcNow));
+        var host = new Moq.Mock<Microsoft.Extensions.Hosting.IHostEnvironment>();
+        host.SetupGet(h => h.EnvironmentName).Returns("Development");
+        using var http = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal("http://127.0.0.1:8000/api/v1/preview/compare", request.RequestUri!.AbsoluteUri);
+            Assert.Equal(localKey, request.Headers.GetValues("X-API-Key").Single());
+            return Task.FromResult(JsonResponse(new
+            {
+                decision = "newMolt", modelVersion = "local-test",
+                previous = new { label = "normal", confidence = .91m, objectCount = 1 },
+                current = new { label = "molt", confidence = .90m, objectCount = 2 }
+            }));
+        }));
+        var client = new CrabMoltingDetectionClient(http, config, stored, host.Object);
+        Assert.Equal("newMolt", (await client.ComparePreviewAsync([1], [2])).Decision);
+        config["CrabMoltingDetection:LocalBaseUrl"] = "https://other.example";
+        Assert.False((await client.CheckAsync()).Configured);
+    }
+
+    [Fact]
+    public async Task ProductionIgnoresDevelopmentModelEvenWithLocalSettings()
+    {
+        var config = Configuration();
+        config["CrabMoltingDetection:LocalBaseUrl"] = "http://127.0.0.1:8000";
+        var host = new Moq.Mock<Microsoft.Extensions.Hosting.IHostEnvironment>();
+        host.SetupGet(h => h.EnvironmentName).Returns("Production");
+        var stored = new FakeSettingsStore(new MoltingServiceConnection("https://stored.example", ApiKey, DateTime.UtcNow));
+        using var http = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal("https://stored.example/health/ready", request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(JsonResponse(new { ready = true }));
+        }));
+        var status = await new CrabMoltingDetectionClient(http, config, stored, host.Object).CheckAsync();
+        Assert.Equal("database", status.Source);
+    }
+
+    [Fact]
     public async Task CheckUsesStoredSettingsBeforeEnvironmentAndReportsSource()
     {
         using var http = new HttpClient(new Handler(request =>
         {
             Assert.Equal("https://stored.example/health/ready", request.RequestUri!.AbsoluteUri);
-            return Task.FromResult(JsonResponse(new { ready = true }));
+            return Task.FromResult(JsonResponse(new { ready = true, previewComparison = true }));
         }));
         var stored = new FakeSettingsStore(new MoltingServiceConnection("https://stored.example", ApiKey, DateTime.UtcNow));
 
         var status = await new CrabMoltingDetectionClient(http, Configuration(), stored).CheckAsync();
 
         Assert.True(status.Ready);
+        Assert.True(status.PreviewComparison);
         Assert.Equal("database", status.Source);
         Assert.Equal("https://stored.example", status.Endpoint);
     }

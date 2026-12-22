@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
@@ -79,13 +80,7 @@ public sealed class PermissionSuiteTests : IAsyncLifetime
             .Callback<AlertThreshold, CancellationToken>((item, _) => thresholds.Add(item))
             .Returns(Task.CompletedTask);
 
-        var settingRepo = new Mock<IRepository<FarmSettings>>();
-        settingRepo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => settings.ToList());
-        settingRepo.Setup(r => r.FirstOrDefaultAsync(
-                It.IsAny<System.Linq.Expressions.Expression<Func<FarmSettings, bool>>>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync((System.Linq.Expressions.Expression<Func<FarmSettings, bool>> predicate, CancellationToken _) =>
-                settings.FirstOrDefault(predicate.Compile()));
+        var settingRepo = AuthorizationRepository(() => settings);
         settingRepo.Setup(r => r.AddAsync(It.IsAny<FarmSettings>(), It.IsAny<CancellationToken>()))
             .Callback<FarmSettings, CancellationToken>((item, _) => settings.Add(item))
             .Returns(Task.CompletedTask);
@@ -256,6 +251,61 @@ public sealed class PermissionSuiteTests : IAsyncLifetime
         var ok = expected == 200 ? actual is 200 or 201 or 204 : actual == expected;
         if (!ok)
             failures.Add($"{name}: mong đợi {expected}, nhận {actual}. {await response.Content.ReadAsStringAsync()}");
+    }
+
+    [Fact]
+    public async Task RasLayout_SaveAndReload_IsScopedToTheManagedArea()
+    {
+        const string path = "/api/settings/ras-layout-v1";
+        static string Payload(Guid area, int x) => JsonSerializer.Serialize(new
+        {
+            farmingAreaId = area, category = "ras-layout",
+            value = JsonSerializer.Serialize(new
+            {
+                version = 1, mode = "horizontal",
+                items = new object[]
+                {
+                    new { id = RowA, x, z = 1500, angle = 0 },
+                    new { id = "ras", x = 3000, z = 400, angle = 0, width = 4100, depth = 800 }
+                }
+            })
+        });
+
+        foreach (var x in new[] { 2500, 2600 })
+        {
+            using var response = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Put, path, Payload(AreaA, x));
+            response.EnsureSuccessStatusCode();
+            using var result = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var setting = result.RootElement.GetProperty("data");
+            Assert.Equal(AreaA, setting.GetProperty("farmingAreaId").GetGuid());
+            Assert.Equal("ras-layout-v1", setting.GetProperty("key").GetString());
+            using var sent = JsonDocument.Parse(Payload(AreaA, x));
+            Assert.Equal(sent.RootElement.GetProperty("value").GetString(), setting.GetProperty("value").GetString());
+        }
+        using var denied = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Put, path, Payload(AreaB, 2700));
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, denied.StatusCode);
+
+        foreach (var suffix in new[] { "", "&farmingAreaId=" + AreaA, "&farmingAreaIds=" + AreaA })
+        {
+            using var read = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+                "/api/settings?category=ras-layout" + suffix, null);
+            read.EnsureSuccessStatusCode();
+            using var result = JsonDocument.Parse(await read.Content.ReadAsStringAsync());
+            var setting = Assert.Single(result.RootElement.GetProperty("data").EnumerateArray());
+            using var layout = JsonDocument.Parse(setting.GetProperty("value").GetString()!);
+            Assert.Equal(2600, layout.RootElement.GetProperty("items")[0].GetProperty("x").GetInt32());
+        }
+    }
+
+    [Theory]
+    [InlineData("farming-rows")]
+    [InlineData("boxes")]
+    [InlineData("settings")]
+    public async Task An_overview_page_must_only_contain_assigned_areas(string resource)
+    {
+        var path = $"/api/{resource}?farmingAreaIds={AreaA}&farmingAreaIds={AreaB}&page=1&pageSize=100";
+        using var read = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, path, null);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, read.StatusCode);
     }
 
     private Task<HttpResponseMessage> Send(string? role, Guid? userId, HttpMethod method, string path, string? json)

@@ -3,6 +3,7 @@ using CrabSenseBE.Application.DTOs.Dashboard;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Application.Services;
 
@@ -114,20 +115,17 @@ public class OperationLogService : IOperationLogService
     {
         limit = Math.Clamp(limit, 1, 100);
         var allowedAreas = await _areas.SelectionAsync(farmingAreaId, ct);
-        var boxIds = (await GetBoxesForAreasAsync(allowedAreas, ct)).Select(b => b.Id).ToHashSet();
-        var logs = (await _uow.OperationLogs.GetAllAsync(ct))
-            .OrderByDescending(l => l.CreatedAt)
-            .Where(l =>
-            {
-                if (allowedAreas is null) return true;
-                if (l.EntityId is Guid eid && boxIds.Contains(eid)) return true;
-                if (l.EntityType is "RasComponent" or "Device")
-                    return l.Details != null
-                           && allowedAreas.Any(id => l.Details.Contains(id.ToString("N")));
-                return false;
-            })
-            .Take(limit)
-            .ToList();
+        var query = _uow.OperationLogs.Query().AsNoTracking();
+        if (allowedAreas is not null)
+        {
+            var boxIds = (await GetBoxesForAreasAsync(allowedAreas, ct)).Select(b => b.Id).ToArray();
+            var areaKeys = allowedAreas.Select(id => id.ToString("N")).ToArray();
+            query = query.Where(l => (l.EntityId.HasValue && boxIds.Contains(l.EntityId.Value))
+                || ((l.EntityType == "RasComponent" || l.EntityType == "Device")
+                    && l.Details != null && areaKeys.Any(key => l.Details.Contains(key))));
+        }
+        var logs = await query.OrderByDescending(l => l.CreatedAt).ThenByDescending(l => l.Id)
+            .Take(limit).ReadListAsync(ct);
 
         var items = logs.Select(l =>
         {
@@ -142,13 +140,14 @@ public class OperationLogService : IOperationLogService
 
         if (items.Count == 0)
         {
-            var sensorIds = await GetSensorIdsForAreasAsync(allowedAreas, ct);
-            var alerts = (await _uow.Alerts.GetAllAsync(ct))
-                .Where(a => allowedAreas is null
-                            || (a.SensorId is Guid sid && sensorIds.Contains(sid)))
-                .OrderByDescending(a => a.CreatedAt)
-                .Take(limit)
-                .ToList();
+            var alertQuery = _uow.Alerts.Query().AsNoTracking();
+            if (allowedAreas is not null)
+            {
+                var sensorIds = await GetSensorIdsForAreasAsync(allowedAreas, ct);
+                alertQuery = alertQuery.Where(a => a.SensorId.HasValue && sensorIds.Contains(a.SensorId.Value));
+            }
+            var alerts = await alertQuery.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id)
+                .Take(limit).ReadListAsync(ct);
             items = alerts.Select(a => new RecentActivityDto(
                 Id: a.Id.ToString(),
                 Title: "Cảnh báo hệ thống",

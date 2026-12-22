@@ -3,10 +3,12 @@ using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Domain.Interfaces;
 using CrabSenseBE.Infrastructure.Persistence;
 using CrabSenseBE.Infrastructure.Repositories;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Moq;
 
 namespace CrabSenseBE.UnitTests.Application;
 
@@ -58,6 +60,65 @@ public partial class RailReadApiTests
         await db.SaveChangesAsync();
         (await Desk(db, farm.AdminId).PlatformListAsync()).Single().Online.Should().BeFalse();
         (await Desk(db, farm.FarmAdminId).StatusAsync(farm.RailId)).Online.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Layouts_can_be_limited_to_one_assigned_area()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A");
+        var b = await Farm.AddAsync(db, "B");
+        await Forbidden(() => Desk(db, a.FarmAdminId).LayoutsAsync(b.AreaId));
+
+        var area = await db.FarmingAreas.Include(x => x.Administrators).SingleAsync(x => x.Id == b.AreaId);
+        area.Administrators.Clear();
+        area.Administrators.Add(await db.Set<AppUser>().SingleAsync(x => x.Id == a.FarmAdminId));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var desk = Desk(db, a.FarmAdminId);
+        (await desk.LayoutsAsync()).Select(x => x.Id).Should().Equal(a.RailId, b.RailId);
+        (await desk.LayoutsAsync(a.AreaId)).Select(x => x.Id).Should().Equal(a.RailId);
+        (await desk.LayoutsAsync(b.AreaId)).Select(x => x.Id).Should().Equal(b.RailId);
+        var second = await desk.LayoutPageAsync(null, [a.AreaId, b.AreaId], 2, 1, default);
+        second.TotalCount.Should().Be(2);
+        second.Items.Single().Id.Should().Be(b.RailId);
+        second.HasNext.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Simulation_pages_filter_before_counting_and_keep_crab_locations()
+    {
+        await using var db = NewDb();
+        var a = await Farm.AddAsync(db, "A");
+        await Farm.AddAsync(db, "B");
+        var row = await db.FarmingRows.SingleAsync(r => r.FarmingAreaId == a.AreaId);
+        var extra = Enumerable.Range(1, 100).Select(i => new Box { FarmingRowId = row.Id, Code = $"A-{i:D3}" }).ToList();
+        db.AddRange(extra);
+        var crab = new Crab { Status = CrabStatus.Alive };
+        db.Add(crab);
+        db.Add(new CrabBoxAllocation { CrabId = crab.Id, BoxId = extra.Last().Id });
+        db.Add(new FarmingRow { FarmingAreaId = a.AreaId, Code = "Z", Name = "Z" });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var service = new FarmingService(new UnitOfWork(db), Mock.Of<IBoxQrService>(),
+            Mock.Of<IPublicImageStorage>(), new FixedUser(a.FarmAdminId));
+        var rows = (await service.GetRowsAsync(new(FarmingAreaId: a.AreaId, IsActive: true, PageSize: 1))).Data!;
+        rows.TotalCount.Should().Be(2);
+        rows.HasNext.Should().BeTrue();
+        rows.Items.Single().Code.Should().Be("DAY-A");
+        var first = (await service.GetBoxesAsync(new(FarmingAreaId: a.AreaId, PageSize: 100))).Data!;
+        first.TotalCount.Should().Be(101);
+        first.HasNext.Should().BeTrue();
+        first.Items.Select(x => x.Id).Should().Equal(a.Boxes.Concat(extra.Take(99).Select(b => b.Id)));
+        var second = (await service.GetBoxesAsync(new(FarmingAreaIds: [a.AreaId], Page: 2, PageSize: 100))).Data!;
+        second.HasNext.Should().BeFalse();
+        second.Items.Single().CrabId.Should().Be(crab.Id);
+        second.Items.Single().Id.Should().Be(extra.Last().Id);
+        var empty = (await service.GetBoxesAsync(new(FarmingAreaId: a.AreaId, Page: 3, PageSize: 100))).Data!;
+        empty.Items.Should().BeEmpty();
+        empty.TotalCount.Should().Be(101);
     }
 
     [Fact]

@@ -673,13 +673,15 @@ if (registeredCrab.InitialRegistrationDataVersion is 1 or 2 &&
         var dayCount = Math.Clamp(days, 1, 31);
         var today = DateTime.UtcNow.Date;
         var allowedBoxIds = await ScopedBoxIdsAsync(ct);
-        var boxes = (await _uow.Boxes.GetAllAsync(ct))
-            .Where(box => allowedBoxIds is null || allowedBoxIds.Contains(box.Id))
-            .ToList();
-        var crabs = await _uow.Crabs.GetAllAsync(ct);
+        var boxQuery = _uow.Boxes.Query().AsNoTracking();
+        if (allowedBoxIds is not null)
+            boxQuery = boxQuery.Where(b => allowedBoxIds.Contains(b.Id));
+        var boxes = await boxQuery.Select(b => new { b.Id, b.Status, b.IsOccupied }).ReadListAsync(ct);
+        var boxIds = boxes.Select(b => b.Id).ToArray();
+        var crabs = await _uow.Crabs.Query().AsNoTracking()
+            .Where(c => c.BoxId.HasValue && boxIds.Contains(c.BoxId.Value))
+            .Select(c => new { c.BoxId, c.Condition }).ReadListAsync(ct);
         var conditionsByBox = crabs
-            .Where(c => c.BoxId.HasValue
-                && (allowedBoxIds is null || allowedBoxIds.Contains(c.BoxId.Value)))
             .GroupBy(c => c.BoxId!.Value)
             .ToDictionary(
                 group => group.Key,
@@ -687,11 +689,12 @@ if (registeredCrab.InitialRegistrationDataVersion is 1 or 2 &&
                     .Select(c => (CrabCondition?)c.Condition)
                     .OrderByDescending(ConditionPriority)
                     .FirstOrDefault());
-        var events = (await _uow.BoxStatusHistories.GetAllAsync(ct))
-            .Where(h => (allowedBoxIds is null || allowedBoxIds.Contains(h.BoxId))
-                && h.ChangedAt >= today.AddDays(-(dayCount - 1)))
-            .OrderByDescending(h => h.ChangedAt)
-            .ToList();
+        var start = today.AddDays(1 - dayCount);
+        var end = today.AddDays(1);
+        var events = await _uow.BoxStatusHistories.Query().AsNoTracking()
+            .Where(h => boxIds.Contains(h.BoxId) && h.ChangedAt >= start && h.ChangedAt < end)
+            .OrderByDescending(h => h.ChangedAt).ThenByDescending(h => h.Id)
+            .ReadListAsync(ct);
         var states = boxes.ToDictionary(
             b => b.Id,
             b => (
@@ -736,23 +739,23 @@ if (registeredCrab.InitialRegistrationDataVersion is 1 or 2 &&
         var allowedBoxIds = await ScopedBoxIdsAsync(ct);
         // Current snapshot reports must not reveal a crab that has moved out
         // of the actor's area merely because it once occupied an allowed box.
-        var latestAllocationByCrab = allowedBoxIds is null ? null
-            : (await _uow.CrabBoxAllocations.GetAllAsync(ct))
-                .GroupBy(a => a.CrabId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(a => a.StartTime)
-                    .ThenByDescending(a => a.Id).First().BoxId);
-        var crabs = (await _uow.Crabs.GetAllAsync(ct))
-            .Where(crab => allowedBoxIds is null
-                || (crab.BoxId is Guid boxId
-                    ? allowedBoxIds.Contains(boxId)
-                    : latestAllocationByCrab!.TryGetValue(crab.Id, out var lastBox) && allowedBoxIds.Contains(lastBox)))
-            .ToList();
-        var crabIds = crabs.Select(crab => crab.Id).ToHashSet();
-        var events = (await _uow.CrabStatusHistories.GetAllAsync(ct))
-            .Where(h => crabIds.Contains(h.CrabId)
-                && h.ChangedAt >= today.AddDays(-(dayCount - 1)))
-            .OrderByDescending(h => h.ChangedAt)
-            .ToList();
+        var crabQuery = _uow.Crabs.Query().AsNoTracking();
+        if (allowedBoxIds is not null)
+        {
+            var allocations = _uow.CrabBoxAllocations.Query();
+            crabQuery = crabQuery.Where(c => allowedBoxIds.Contains(c.BoxId ??
+                allocations.Where(a => a.CrabId == c.Id)
+                    .OrderByDescending(a => a.StartTime).ThenByDescending(a => a.Id)
+                    .Select(a => (Guid?)a.BoxId).FirstOrDefault() ?? Guid.Empty));
+        }
+        var crabs = await crabQuery.Select(c => new { c.Id, c.Status, c.Condition }).ReadListAsync(ct);
+        var crabIds = crabs.Select(c => c.Id).ToArray();
+        var start = today.AddDays(1 - dayCount);
+        var end = today.AddDays(1);
+        var events = await _uow.CrabStatusHistories.Query().AsNoTracking()
+            .Where(h => crabIds.Contains(h.CrabId) && h.ChangedAt >= start && h.ChangedAt < end)
+            .OrderByDescending(h => h.ChangedAt).ThenByDescending(h => h.Id)
+            .ReadListAsync(ct);
         var states = crabs.ToDictionary(
             c => c.Id,
             c => (status: c.Status, condition: c.Condition));
@@ -1106,14 +1109,10 @@ if (registeredCrab.InitialRegistrationDataVersion is 1 or 2 &&
     {
         var allowedAreas = await _areas.AreaIdsAsync(ct);
         if (allowedAreas is null) return null;
-        var rowIds = (await _uow.FarmingRows.GetAllAsync(ct))
-            .Where(row => allowedAreas.Contains(row.FarmingAreaId))
-            .Select(row => row.Id)
-            .ToHashSet();
-        return (await _uow.Boxes.GetAllAsync(ct))
-            .Where(box => rowIds.Contains(box.FarmingRowId))
-            .Select(box => box.Id)
-            .ToHashSet();
+        var rowIds = (await _uow.FarmingRows.FindAsync(row => allowedAreas.Contains(row.FarmingAreaId), ct))
+            .Select(row => row.Id).ToArray();
+        return (await _uow.Boxes.FindAsync(box => rowIds.Contains(box.FarmingRowId), ct))
+            .Select(box => box.Id).ToHashSet();
     }
 
     private static bool IsBoxUnusable(string? status)

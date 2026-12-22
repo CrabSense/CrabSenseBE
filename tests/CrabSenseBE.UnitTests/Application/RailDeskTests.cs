@@ -511,6 +511,15 @@ public class RailDeskTests
         await desk.Awaiting(d => d.SetAreaAsync(railId, foreign.Id)).Should().ThrowAsync<AppException>();
         await platform.Awaiting(d => d.SetAreaAsync(railId, second.Id)).Should().ThrowAsync<AppException>();
 
+        // A rack now needs a fresh, approved connection before it can start homing.
+        var controller = await db.Devices.SingleAsync(x => x.DeviceCode == "RailCam-Move");
+        controller.KioskId = oldKiosk.Id;
+        controller.MacAddress = "AA:BB:CC:DD:EE:01";
+        controller.Status = DeviceStatus.Online;
+        controller.EdgeState = "Approved";
+        oldKiosk.Status = "Online";
+        controller.LastSeenAt = oldKiosk.LastSeenAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
         await desk.HomeAsync(railId);
         await desk.Awaiting(d => d.SetAreaAsync(railId, second.Id)).Should().ThrowAsync<AppException>()
             .WithMessage("BR-78");

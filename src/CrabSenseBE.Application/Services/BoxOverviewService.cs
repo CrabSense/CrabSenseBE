@@ -118,16 +118,7 @@ public class BoxOverviewService : IBoxOverviewService
             .GroupBy(m => m.BoxId!.Value)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.MoltTime).First());
 
-        var lastOpByBox = new Dictionary<Guid, DateTime>();
-        foreach (var op in await _uow.FarmOperations.GetAllAsync(ct))
-        {
-            foreach (var raw in JsonStringList.Parse(op.BoxIdsJson))
-            {
-                if (!Guid.TryParse(raw, out var bid) || !boxIds.Contains(bid)) continue;
-                if (!lastOpByBox.TryGetValue(bid, out var prev) || op.Timestamp > prev)
-                    lastOpByBox[bid] = op.Timestamp;
-            }
-        }
+        var lastOpByBox = await _uow.FarmOperations.LatestByBoxAsync(boxIds, ct);
 
         // Layout indices: group by area then row
         var layoutIndex = BuildLayoutIndices(boxList, rowMap);
@@ -266,7 +257,6 @@ public class BoxOverviewService : IBoxOverviewService
         var allDevices = (await _uow.Devices.GetAllAsync(ct)).ToDictionary(d => d.Id);
         var systems = (await _uow.WaterSystems.GetAllAsync(ct)).ToDictionary(w => w.Id);
         var components = (await _uow.RasComponents.GetAllAsync(ct)).ToDictionary(c => c.Id);
-        var allMeas = (await _uow.WaterMeasurements.GetAllAsync(ct)).ToList();
         var activeAlerts = (await _uow.Alerts.FindAsync(a => a.Status == AlertStatus.Active, ct)).ToList();
         var locations = new Dictionary<Guid, SensorHistoryLocation>();
         foreach (var sensor in allSensors)
@@ -279,10 +269,11 @@ public class BoxOverviewService : IBoxOverviewService
             if (location is not null) locations[sensor.Id] = location;
         }
 
+        var latestBySensor = await _uow.WaterMeasurements.LatestBySensorAsync(
+            locations.Where(p => requiredAreas.Contains(p.Value.AreaId)).Select(p => p.Key), ct);
         foreach (var area in requiredAreas)
         {
             var sensors = allSensors.Where(s => locations.GetValueOrDefault(s.Id)?.AreaId == area).ToList();
-            var sensorIds = sensors.Select(s => s.Id).ToHashSet();
             // Explicit area/row configuration only; conflicting or unassigned devices
             // never inherit the global inventory through an empty association.
             var devices = allDevices.Values.Where(d =>
@@ -290,10 +281,9 @@ public class BoxOverviewService : IBoxOverviewService
                     && rowMap.GetValueOrDefault(rowId)?.FarmingAreaId == area))
                 && (d.FarmingRowId is null || rowMap.GetValueOrDefault(d.FarmingRowId.Value)?.FarmingAreaId == area))
                 .ToList();
-            var meas = allMeas.Where(m => sensorIds.Contains(m.SensorId)).ToList();
             // Use the captured area; do not reassign old alerts if a sensor moved.
             var alerts = activeAlerts.Where(a => a.FarmingAreaId == area).ToList();
-            var water = BuildWaterSnapshot(sensors, meas, locations, area);
+            var water = BuildWaterSnapshot(sensors, latestBySensor, locations, area);
             var deviceSnap = BuildDeviceSnapshot(devices);
             result[area] = new AreaIoT(water, deviceSnap, alerts);
         }
@@ -301,14 +291,12 @@ public class BoxOverviewService : IBoxOverviewService
     }
 
     private static BoxWaterSnapshotDto BuildWaterSnapshot(
-        List<Sensor> sensors, List<WaterMeasurement> measurements,
+        List<Sensor> sensors, IReadOnlyDictionary<Guid, WaterMeasurement> latestBySensor,
         Dictionary<Guid, SensorHistoryLocation> locations, Guid area)
     {
         // The legacy scalar contract cannot represent multiple sources of one
         // metric. Only a unique qualified sensor can populate each scalar.
         var now = DateTime.UtcNow;
-        var latestBySensor = measurements.GroupBy(m => m.SensorId)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.MeasuredAt).First());
         var qualified = new List<(string Kind, WaterMeasurement Measurement)>();
         var alarms = new List<string>();
         foreach (var sensor in sensors.Where(s => s.IsActive))
