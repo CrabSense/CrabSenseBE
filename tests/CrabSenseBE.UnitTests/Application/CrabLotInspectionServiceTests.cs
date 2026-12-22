@@ -2051,7 +2051,12 @@ private void VerifyStaffInspectionPreservedInboundData()
             new(_managerId, first.Version), default);
         (await reassignSubmitted.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
         first.Status.Should().Be("Submitted");
-        await _service.ReviewAreaInspectionAsync(_lot.Id, _areaA, new(first.Version, true, null), default);
+        await notifyingService.ReviewAreaInspectionAsync(_lot.Id, _areaA, new(first.Version, true, null), default);
+        notifications.Verify(x => x.NotifyAsync(NotificationTypeCodes.CrabLotInspectionReportApproved,
+            It.IsAny<string>(), null, _areaA, null, It.IsAny<IReadOnlyDictionary<string, string?>?>(),
+            It.IsAny<CancellationToken>(),
+            It.Is<IReadOnlyCollection<Guid>?>(ids => ids != null && ids.Count == 1 && ids.Contains(_staffAId))),
+            Times.Once);
         _lot.Status.Should().Be(CrabLotStatuses.Pending);
         await _service.AssignAreaInspectionAsync(_lot.Id, _areaB, new(_managerId, second.Version), default);
         SetInspectionActor(_staffBId);

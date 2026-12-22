@@ -329,8 +329,10 @@ public sealed partial class CrabLotInspectionService
             return task;
         }, ct);
 
-    public Task<CrabLotAreaInspection> ReviewAreaInspectionAsync(Guid lotId, Guid areaId,
-        AreaInspectionReview request, CancellationToken ct) => _uow.ExecuteSerializableAsync(async token =>
+    public async Task<CrabLotAreaInspection> ReviewAreaInspectionAsync(Guid lotId, Guid areaId,
+        AreaInspectionReview request, CancellationToken ct)
+    {
+        var (reviewed, lotCode) = await _uow.ExecuteSerializableAsync(async token =>
         {
             var (context, areas) = await AreaContextAsync(lotId, token);
             AreaPending(context.Lot);
@@ -374,6 +376,32 @@ public sealed partial class CrabLotInspectionService
             context.Lot.UpdatedAt = DateTime.UtcNow;
             _uow.CrabLots.Update(context.Lot);
             await _uow.SaveChangesAsync(token);
-            return task;
+            return (task, context.Lot.LotCode);
         }, ct);
+
+        if (request.Accept && _notifications is not null && reviewed.StaffUserId != reviewed.ManagerUserId)
+        {
+            try
+            {
+                await _notifications.NotifyAsync(
+                    NotificationTypeCodes.CrabLotInspectionReportApproved,
+                    $"Báo cáo kiểm tra lô {lotCode} tại khu đã được quản lý duyệt.",
+                    areaId: reviewed.FarmingAreaId,
+                    tokens: new Dictionary<string, string?>
+                    {
+                        ["targetType"] = "crab_lot_area_inspection",
+                        ["targetId"] = reviewed.Id.ToString(),
+                        ["lotCode"] = lotCode
+                    },
+                    ct: CancellationToken.None,
+                    recipientUserIds: [reviewed.StaffUserId]);
+            }
+            catch (Exception exception)
+            {
+                _logger?.LogError(exception, "Failed to notify staff {StaffId} of approved inspection {TaskId}.",
+                    reviewed.StaffUserId, reviewed.Id);
+            }
+        }
+        return reviewed;
+    }
 }
