@@ -2,6 +2,9 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using CrabSenseBE.Application.Services;
+using CrabSenseBE.Application.Common;
+using CrabSenseBE.Application.DTOs.Kiosk;
+using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
@@ -10,6 +13,7 @@ using CrabSenseBE.Infrastructure.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
 
 namespace CrabSenseBE.UnitTests.Api;
 
@@ -17,6 +21,70 @@ namespace CrabSenseBE.UnitTests.Api;
 public sealed class RailApiTests
 {
     private const string EdgeKey = "test-edge-key";
+
+    [Fact]
+    public async Task Rail_jobs_accept_only_the_kiosk_bound_to_the_controller()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        var seed = await SeedAsync(options);
+        var owningKiosk = Guid.NewGuid();
+        var otherKiosk = Guid.NewGuid();
+        await using (var db = new AppDbContext(options))
+        {
+            var device = await db.Devices.SingleAsync(x => x.DeviceCode == seed.DeviceCode);
+            var rail = await db.CameraRails.SingleAsync(x => x.Id == seed.RailId);
+            device.KioskId = owningKiosk;
+            device.EdgeState = "Approved";
+            device.Status = DeviceStatus.Online;
+            rail.KioskId = owningKiosk;
+            await db.SaveChangesAsync();
+        }
+
+        var sessions = new Mock<IKioskProvisioningService>();
+        sessions.Setup(x => x.GetSessionAsync("owning-secret", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ApiResponse<KioskSessionDto>.Ok(new(owningKiosk, "KIOSK-A", "AREA-H", "Online")));
+        sessions.Setup(x => x.GetSessionAsync("other-secret", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ApiResponse<KioskSessionDto>.Ok(new(otherKiosk, "KIOSK-B", "AREA-H", "Online")));
+        await using var api = PermissionApiFactory.Create(services =>
+        {
+            services.AddScoped(_ => new AppDbContext(options));
+            services.AddScoped<IUnitOfWork, UnitOfWork>();
+            services.AddScoped<RailDesk>();
+            services.AddSingleton(sessions.Object);
+            services.AddSingleton<RailCornerStore>();
+            services.AddSingleton<RailPreviewStore>();
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["EdgeSync:ApiKey"] = EdgeKey })
+                .Build());
+        });
+
+        var jobs = "/api/rails/jobs?deviceCode=" + seed.DeviceCode;
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await api.SendAsync(null, null, HttpMethod.Get, jobs)).StatusCode);
+        api.Client.DefaultRequestHeaders.Add("X-Kiosk-Key", "owning-secret");
+        Assert.Equal(HttpStatusCode.OK,
+            (await api.SendAsync(null, null, HttpMethod.Get, jobs)).StatusCode);
+        MultipartFormDataContent Preview()
+        {
+            var file = new ByteArrayContent([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 0xFF, 0xD9]);
+            file.Headers.ContentType = new("image/jpeg");
+            return new MultipartFormDataContent
+            {
+                { new StringContent(seed.DeviceCode), "deviceCode" },
+                { file, "file", "preview.jpg" }
+            };
+        }
+        Assert.Equal(HttpStatusCode.OK,
+            (await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/preview", Preview())).StatusCode);
+        api.Client.DefaultRequestHeaders.Remove("X-Kiosk-Key");
+        api.Client.DefaultRequestHeaders.Add("X-Kiosk-Key", "other-secret");
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await api.SendAsync(null, null, HttpMethod.Get, jobs)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await api.SendAsync(null, null, HttpMethod.Post, "/api/rails/jobs/preview", Preview())).StatusCode);
+    }
 
     [Fact]
     public async Task Rail_endpoints_check_roles_and_carry_the_request_id_and_picture()

@@ -7,6 +7,7 @@ using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace CrabSenseBE.Api.Controllers;
 
@@ -25,6 +26,18 @@ public sealed class RailsController : ControllerBase
     {
         _desk = desk;
         _configuration = configuration;
+    }
+
+    private async Task<IActionResult?> CheckRailCredentialAsync(string deviceCode, CancellationToken ct)
+    {
+        var kioskSecret = Request.Headers["X-Kiosk-Key"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(kioskSecret))
+            return EdgeKeyGuard.Check(Request, _configuration);
+
+        var kiosks = HttpContext.RequestServices.GetRequiredService<IKioskProvisioningService>();
+        var session = await kiosks.GetSessionAsync(kioskSecret, ct);
+        await _desk.EnsureKioskDeviceAsync(deviceCode, session.Data?.KioskId ?? Guid.Empty, ct);
+        return null;
     }
 
     // 2026-11-30 23:39 (+07): quản trị hệ thống chỉ thêm, nối, cho dùng hoặc khóa, gỡ. Quản trị viên trại thiết lập và
@@ -425,7 +438,7 @@ public sealed class RailsController : ControllerBase
         [FromQuery] string deviceCode, [FromServices] RailPreviewStore preview,
         [FromQuery] string? corners, [FromServices] RailCornerStore cornerStore, CancellationToken ct)
     {
-        var denied = EdgeKeyGuard.Check(Request, _configuration);
+        var denied = await CheckRailCredentialAsync(deviceCode, ct);
         if (denied is not null)
             return denied;
         var job = await _desk.JobForDeviceAsync(deviceCode, ct);
@@ -476,7 +489,7 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> PreviewFrame(
         [FromForm] RailPreviewForm form, [FromServices] RailPreviewStore preview, CancellationToken ct)
     {
-        var denied = EdgeKeyGuard.Check(Request, _configuration);
+        var denied = await CheckRailCredentialAsync(form.DeviceCode, ct);
         if (denied is not null)
             return denied;
         if (form.File is not { Length: > 0 and <= RailPreviewStore.MaxBytes })
@@ -496,7 +509,7 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Report(
         [FromBody] RailReportBody body, [FromServices] RailAiQueue ai, CancellationToken ct)
     {
-        var denied = EdgeKeyGuard.Check(Request, _configuration);
+        var denied = await CheckRailCredentialAsync(body.DeviceCode, ct);
         if (denied is not null)
             return denied;
         await _desk.ReportAsync(new RailReport(
@@ -519,7 +532,7 @@ public sealed class RailsController : ControllerBase
         [FromServices] RailAiQueue ai,
         CancellationToken ct)
     {
-        var denied = EdgeKeyGuard.Check(Request, _configuration);
+        var denied = await CheckRailCredentialAsync(form.DeviceCode, ct);
         if (denied is not null)
             return denied;
         if (form.File is not { Length: > 0 })

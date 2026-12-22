@@ -787,6 +787,16 @@ public sealed class RailDesk
     public async Task<Guid> RailOfDeviceAsync(string deviceCode, CancellationToken ct = default)
         => (await ControllerAsync(deviceCode, ct)).Rail.Id;
 
+    public async Task EnsureKioskDeviceAsync(string deviceCode, Guid kioskId, CancellationToken ct = default)
+    {
+        var (device, rail) = await ControllerAsync(deviceCode, ct);
+        if (kioskId == Guid.Empty || device.KioskId != kioskId || rail.KioskId != kioskId ||
+            device.FarmingAreaId != rail.FarmingAreaId ||
+            device.EdgeState is not ("Approved" or "Online") ||
+            device.Status == DeviceStatus.Maintenance)
+            throw AppException.Forbidden("Mạch không thuộc Kiosk đã xác thực.");
+    }
+
     public async Task MoveSlotAsync(Guid railId, Guid boxId, int tier, int column, CancellationToken ct = default)
     {
         var rail = await LoadRailAsync(railId, ct);
