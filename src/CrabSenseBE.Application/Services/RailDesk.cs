@@ -43,7 +43,9 @@ public sealed record RailStatus(
     bool Enabled,
     string? ErrorReason = null,
     // 2026-12-01 22:00 (+07): bốn góc controller đang giữ; null khi mất kết nối hoặc controller chưa báo.
-    string? Corners = null);
+    string? Corners = null,
+    bool? LimitsEnabled = null,
+    int? LimitOpen = null);
 
 // 2026-11-30 23:39 (+07): quản trị hệ thống chỉ thấy khung nào của khu nào, nối với thiết bị gì, đang cho dùng và còn kết nối
 // không. Không có vị trí, hộp, cua, lịch hay ảnh.
@@ -96,7 +98,11 @@ public sealed record RailReport(
     Guid? RunId = null,
     decimal? X = null,
     decimal? Z = null,
-    string? Reason = null);
+    string? Reason = null,
+    bool? LimitsEnabled = null,
+    int? LimitOpen = null,
+    decimal? MeasuredMaxX = null,
+    decimal? MeasuredMaxZ = null);
 
 /// <summary>Thông tin cần để lưu ảnh từ trại. ExistingMediaId khác null nghĩa là ảnh đã nhận rồi.</summary>
 public sealed record RailUploadTicket(
@@ -673,7 +679,10 @@ public sealed class RailDesk
     {
         // 2026-11-30 23:49 (+07): xét quyền trước, để người không được điều khiển nhận đúng báo cấm.
         await RequireSetupAsync(railId, ct);
-        if (!(await StatusAsync(railId, ct)).Online)
+        var status = await StatusAsync(railId, ct);
+        if (status.LimitsEnabled == true)
+            throw AppException.Conflict("Công tắc hành trình đã bật. Hãy dùng Tự tìm gốc và đo khung.");
+        if (!status.Online)
             throw AppException.Conflict("Khung ray đang mất kết nối, chưa đặt gốc được.");
         await ChangeAsync(railId, manage: true,
             (rig, role) => rig.RequestSetZero(role), ct);
@@ -1257,6 +1266,23 @@ public sealed class RailDesk
         // 2026-12-03 15:40 (+07): báo cáo từ mạch cũng đưa controller về Online.
         MarkOnline(device);
         device.LastSeenAt = DateTime.UtcNow;
+        if (report.LimitsEnabled is bool limitsEnabled) rail.LimitsEnabled = limitsEnabled;
+        if (report.LimitOpen is int open && open is >= 0 and <= 15) rail.LimitOpen = open;
+        if (evt == "limits")
+        {
+            _uow.CameraRails.Update(rail);
+            if (rail.LimitsEnabled == true && rail.LimitOpen is > 0 && _alerts is not null)
+                await _alerts.RaiseOnceAsync("rail_limit", "CameraRail", rail.Id.ToString("D"),
+                    "Công tắc hành trình khung " + rail.Code + " đang tác động hoặc dây bị hở. ESP đã dừng chuyển động; kiểm tra bốn công tắc trước khi chạy lại.",
+                    NotificationTypeCodes.RailCaptureFailed, rail.FarmingAreaId,
+                    new Dictionary<string, string?> { ["targetType"] = "cameraRail", ["targetId"] = rail.Id.ToString("D") }, ct);
+            else if (rail.LimitOpen == 0 && _alerts is not null)
+                await _alerts.ClearAsync("rail_limit", "CameraRail", rail.Id.ToString("D"), ct);
+            await _uow.SaveChangesAsync(ct);
+            return;
+        }
+        if (evt == "fault") rail.FaultReason = report.Reason;
+        if (evt == "homed") rail.FaultReason = null;
         if (evt == "position")
         {
             StampPosition(rail, report);
@@ -1299,7 +1325,15 @@ public sealed class RailDesk
         if (!decision.Ok && decision.Code is not ("BR-84" or "BR-85"))
             throw AppException.BadRequest(decision.Code);
         if (decision.Code == "homed")
+        {
             StampHomed(rail);
+            if (report.LimitsEnabled == true && report.MeasuredMaxX is >= 20 and <= 10000
+                && report.MeasuredMaxZ is >= 20 and <= 10000)
+            {
+                var dimensions = rig.SetLimits(RailRole.FarmAdmin, report.MeasuredMaxX.Value, report.MeasuredMaxZ.Value);
+                if (!dimensions.Ok) throw AppException.BadRequest(dimensions.Code);
+            }
+        }
         StampPosition(rail, report);
         await SaveRigAsync(rail, rig, ct);
         var gaps = new List<string>();
@@ -1307,6 +1341,14 @@ public sealed class RailDesk
         await RaiseGapAlertAsync(rail, gaps, ct);
         await RaiseLostAlertAsync(rail, decision.Code, ct);
         await _uow.SaveChangesAsync(ct);
+        if (evt == "homed" && _alerts is not null)
+            await _alerts.ClearAsync("rail_motion_fault", "CameraRail", rail.Id.ToString("D"), ct);
+        if (evt == "fault" && _alerts is not null)
+            await _alerts.RaiseOnceAsync("rail_motion_fault", "CameraRail", rail.Id.ToString("D"),
+                "Khung ray " + rail.Code + " đã dừng do lỗi: " + (report.Reason ?? "Chưa rõ nguyên nhân") +
+                ". Kiểm tra mạch, công tắc và vị trí trước khi tự tìm gốc lại.",
+                NotificationTypeCodes.RailCaptureFailed, rail.FarmingAreaId,
+                new Dictionary<string, string?> { ["targetType"] = "cameraRail", ["targetId"] = rail.Id.ToString("D") }, ct);
         if (makeupBox is Guid failedBox && decision.Code is "BR-84" or "BR-85" && rig.Current == null)
             await RaiseMakeupFailedAsync(rail, failedBox, ct);
     }
@@ -2144,10 +2186,10 @@ public sealed class RailDesk
         var device = rail.ControllerDeviceId is Guid controllerId ? await _uow.Devices.GetByIdAsync(controllerId, ct) : null;
         var run = rail.CurrentKind is null ? null : await OpenRunAsync(rail.Id, ct);
         var seen = device?.LastSeenAt;
-        string? errorReason = null;
+        string? errorReason = rail.InError ? rail.FaultReason : null;
         if (rail.InError)
         {
-            errorReason = (await _uow.RailCaptureRuns.FindAsync(
+            errorReason ??= (await _uow.RailCaptureRuns.FindAsync(
                     x => x.CameraRailId == rail.Id && x.Reason != null, ct))
                 .OrderByDescending(x => x.FinishedAt ?? x.StartedAt)
                 .Select(x => x.Reason)
@@ -2161,7 +2203,8 @@ public sealed class RailDesk
             rail.FarmingAreaId, rail.FarmingRowId, rail.ControllerDeviceId, rail.KioskId, rail.CameraDeviceId,
             rail.CurrentPhase, run?.Id, rail.PositionXmm, rail.PositionZmm, rail.LastHomedAt, seen,
             seen is DateTime last && last > DateTime.UtcNow.AddSeconds(-OnlineSeconds),
-            rail.MotorsReleased, rail.IsEnabled, errorReason);
+            rail.MotorsReleased, rail.IsEnabled, errorReason, null,
+            rail.LimitsEnabled, rail.LimitOpen);
     }
 
     // 2026-11-29 20:15 (+07): BR-91 ghi giá trị cũ và mới của giới hạn, kích thước giá, ô và điểm dừng.

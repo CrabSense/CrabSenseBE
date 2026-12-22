@@ -156,6 +156,24 @@ public class RailDeviceFlowTests
         (await farm.Db.Alerts.CountAsync()).Should().Be(0);
     }
 
+    [Fact]
+    public async Task Home_from_limit_switches_updates_the_measured_frame_size()
+    {
+        var farm = await Farm.CreateAsync("measured-frame");
+        await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+        await farm.FarmAdmin.HomeAsync(farm.RailId);
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "homed", RunId: job.RunId,
+            X: -5, Z: -5, LimitsEnabled: true, LimitOpen: 0,
+            MeasuredMaxX: 625, MeasuredMaxZ: 795));
+
+        var rail = await farm.Rail();
+        rail.IsHomed.Should().BeTrue();
+        rail.MaxXmm.Should().Be(625);
+        rail.MaxZmm.Should().Be(795);
+    }
+
     // 2026-11-30 17:07 (+07): đặt gốc và báo mất gốc.
     [Fact]
     public async Task Set_zero_is_a_job_that_homes_the_rail_and_clears_the_error()
@@ -439,6 +457,27 @@ public class RailDeviceFlowTests
             new RailReport(farm.DeviceCode, "fault", RunId: Guid.NewGuid(), Reason: "Chạm công tắc giới hạn"));
         (await farm.Rail()).InError.Should().BeTrue();
         (await farm.Db.RailCaptureRuns.SingleAsync()).Reason.Should().Be("Chạm công tắc giới hạn");
+    }
+
+    [Fact]
+    public async Task Limit_switch_telemetry_is_saved_and_a_trip_faults_the_rail()
+    {
+        var farm = await Farm.CreateAsync("limits", homed: true);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "limits",
+            LimitsEnabled: true, LimitOpen: 0));
+        (await farm.Rail()).LimitsEnabled.Should().BeTrue();
+        (await farm.Rail()).LimitOpen.Should().Be(0);
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "fault",
+            Reason: "Công tắc biên phải tác động hoặc dây hở", LimitsEnabled: true, LimitOpen: 2));
+        var rail = await farm.Rail();
+        rail.LimitOpen.Should().Be(2);
+        rail.InError.Should().BeTrue();
+        rail.IsHomed.Should().BeFalse();
+        var status = await farm.FarmAdmin.StatusAsync(farm.RailId);
+        status.LimitsEnabled.Should().BeTrue();
+        status.LimitOpen.Should().Be(2);
+        status.ErrorReason.Should().Contain("biên phải");
     }
 
     [Fact]

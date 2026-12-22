@@ -2388,6 +2388,7 @@ modelBuilder.Entity<CrabBoxAllocation>()
             entity.Property(x => x.SpeedPercent).HasDefaultValue(20);
             entity.Property(x => x.JogAxis).HasMaxLength(1);
             entity.Property(x => x.ScheduleRound).HasMaxLength(80);
+            entity.Property(x => x.FaultReason).HasMaxLength(500);
             entity.Property(x => x.JogDistanceMm).HasPrecision(8, 2);
             // 2026-12-01 10:33 (+07): điểm đến của lệnh đưa camera tới điểm.
             entity.Property(x => x.TargetXmm).HasPrecision(8, 2);

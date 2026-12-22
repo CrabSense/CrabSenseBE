@@ -26,6 +26,9 @@ public class CameraRail : BaseEntity
     public int SpeedPercent { get; set; } = 20;
     // 2026-11-30 22:47 (+07): mạch báo đang chỉnh tay (động cơ nhả lực).
     public bool MotorsReleased { get; set; }
+    public bool? LimitsEnabled { get; set; }
+    public int? LimitOpen { get; set; }
+    public string? FaultReason { get; set; }
     public int SettleMs { get; set; } = 300;
     public bool UseIrLamp { get; set; }
     public int CaptureRetries { get; set; } = 2;

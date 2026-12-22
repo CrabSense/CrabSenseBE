@@ -155,14 +155,6 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
-    [HttpPost("{id:guid}/homed")]
-    [Authorize(Roles = AppRoles.FarmManage)]
-    public async Task<IActionResult> Homed(Guid id, CancellationToken ct)
-    {
-        await _desk.MarkHomedAsync(id, ct);
-        return Ok(ApiResponse.Ok());
-    }
-
     [HttpGet("{id:guid}/status")]
     [Authorize(Roles = FarmReaders)]
     public async Task<IActionResult> Status(Guid id, [FromServices] RailCornerStore corners, CancellationToken ct)
@@ -514,7 +506,8 @@ public sealed class RailsController : ControllerBase
             return denied;
         await _desk.ReportAsync(new RailReport(
             body.DeviceCode, body.Event, body.BoxId, body.MediaAssetId,
-            body.RunId, body.X, body.Z, body.Reason), ct);
+            body.RunId, body.X, body.Z, body.Reason, body.LimitsEnabled, body.LimitOpen,
+            body.MeasuredMaxX, body.MeasuredMaxZ), ct);
         if (body.MediaAssetId is Guid media && string.Equals(body.Event, "image", StringComparison.OrdinalIgnoreCase))
             await ai.TryQueueAsync(media, ct);
         return Ok(ApiResponse.Ok());
@@ -723,7 +716,9 @@ public sealed record MoveToBody(decimal XMm, decimal ZMm);
 public sealed record RailAreaBody(Guid FarmingAreaId);
 public sealed record RailReportBody(
     string DeviceCode, string Event, Guid? BoxId, Guid? MediaAssetId = null,
-    Guid? RunId = null, decimal? X = null, decimal? Z = null, string? Reason = null);
+    Guid? RunId = null, decimal? X = null, decimal? Z = null, string? Reason = null,
+    bool? LimitsEnabled = null, int? LimitOpen = null,
+    decimal? MeasuredMaxX = null, decimal? MeasuredMaxZ = null);
 
 public sealed class RailImageForm
 {

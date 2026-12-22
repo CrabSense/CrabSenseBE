@@ -903,6 +903,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("FarmingRowId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("FaultReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<bool>("InError")
                         .HasColumnType("boolean");
 
@@ -925,6 +929,12 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("LastHomedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("LimitOpen")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("LimitsEnabled")
+                        .HasColumnType("boolean");
 
                     b.Property<decimal>("MaxXmm")
                         .HasPrecision(8, 2)
