@@ -223,8 +223,10 @@ public sealed partial class CrabLotInspectionService
         return result;
     }
 
-    public Task<CrabLotAreaInspection> SubmitAreaInspectionAsync(Guid taskId, AreaInspectionSubmission request,
-        CancellationToken ct) => _uow.ExecuteSerializableAsync(async token =>
+    public async Task<CrabLotAreaInspection> SubmitAreaInspectionAsync(Guid taskId, AreaInspectionSubmission request,
+        CancellationToken ct)
+    {
+        var (submitted, lotCode) = await _uow.ExecuteSerializableAsync(async token =>
         {
             var task = await RequireAreaStaffTaskAsync(taskId, token);
             var lot = await _uow.CrabLots.GetByIdAsync(task.CrabLotId, token)
@@ -237,8 +239,46 @@ public sealed partial class CrabLotInspectionService
             ApplyAreaSubmission(task, request, task.StaffUserId);
             _uow.CrabLotAreaInspections.Update(task);
             await _uow.SaveChangesAsync(token);
-            return task;
+            return (task, lot.LotCode);
         }, ct);
+
+        // Notify only after the submission transaction has committed.
+        await NotifyManagerAreaInspectionSubmittedAsync(submitted, lotCode);
+        return submitted;
+    }
+
+    private async Task NotifyManagerAreaInspectionSubmittedAsync(CrabLotAreaInspection task, string lotCode)
+    {
+        if (_notifications is null || task.ManagerUserId == Guid.Empty ||
+            task.ManagerUserId == task.StaffUserId)
+            return;
+
+        try
+        {
+            await _notifications.NotifyAsync(
+                NotificationTypeCodes.CrabLotInspectionReportSubmitted,
+                $"Nhân viên đã gửi báo cáo kiểm tra lô cua. Mã lô: {lotCode}; " +
+                $"LotId: {task.CrabLotId}; AreaId: {task.FarmingAreaId}.",
+                areaId: task.FarmingAreaId,
+                tokens: new Dictionary<string, string?>
+                {
+                    ["lotCode"] = lotCode,
+                    ["lotId"] = task.CrabLotId.ToString(),
+                    ["areaId"] = task.FarmingAreaId.ToString(),
+                    ["targetType"] = "crab_lot_inspection_report",
+                    ["targetId"] = task.CrabLotId.ToString(),
+                    ["taskId"] = task.Id.ToString()
+                },
+                ct: CancellationToken.None,
+                recipientUserIds: [task.ManagerUserId]);
+        }
+        catch (Exception exception)
+        {
+            _logger?.LogError(exception,
+                "Failed to notify manager {ManagerId} of submitted area inspection {TaskId}.",
+                task.ManagerUserId, task.Id);
+        }
+    }
 
     private static void ApplyAreaSubmission(CrabLotAreaInspection task, AreaInspectionSubmission request, Guid actor)
     {

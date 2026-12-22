@@ -2025,6 +2025,9 @@ private void VerifyStaffInspectionPreservedInboundData()
             new(_staffAId, null), default);
         var second = await _service.AssignAreaInspectionAsync(_lot.Id, _areaB,
             new(_staffBId, null), default);
+        _uow.SetupSerializableExecution<(CrabLotAreaInspection, string)>();
+        var notifications = new Mock<INotificationService>();
+        var notifyingService = new CrabLotInspectionService(_uow.Object, _currentUser.Object, notifications.Object);
         SetInspectionActor(_staffAId);
         var overCapacity = () => _service.SubmitAreaInspectionAsync(first.Id,
             new(first.Version, 101, 0, "Good", null, 101, 0, 0), default);
@@ -2035,7 +2038,14 @@ private void VerifyStaffInspectionPreservedInboundData()
         var missingInjuryNotes = () => _service.SubmitAreaInspectionAsync(first.Id,
             new(first.Version, 40, 1, "Good", null, 38, 0, 1), default);
         (await missingInjuryNotes.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
-        await _service.SubmitAreaInspectionAsync(first.Id, new(first.Version, 40, 1, "Good", null, 39, 0, 0), default);
+        await notifyingService.SubmitAreaInspectionAsync(first.Id, new(first.Version, 40, 1, "Good", null, 39, 0, 0), default);
+        notifications.Verify(x => x.NotifyAsync(NotificationTypeCodes.CrabLotInspectionReportSubmitted,
+            It.IsAny<string>(), null, _areaA, null,
+            It.Is<IReadOnlyDictionary<string, string?>?>(t => t != null &&
+                t["targetId"] == _lot.Id.ToString() && t["taskId"] == first.Id.ToString()),
+            It.IsAny<CancellationToken>(),
+            It.Is<IReadOnlyCollection<Guid>?>(ids => ids != null && ids.Count == 1 && ids.Contains(_managerId))),
+            Times.Once);
         SetInspectionActor(_managerId);
         await _service.ReviewAreaInspectionAsync(_lot.Id, _areaA, new(first.Version, true, null), default);
         _lot.Status.Should().Be(CrabLotStatuses.Pending);
