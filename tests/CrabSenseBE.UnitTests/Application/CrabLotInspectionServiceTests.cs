@@ -2016,18 +2016,24 @@ private void VerifyStaffInspectionPreservedInboundData()
         var second = await _service.AssignAreaInspectionAsync(_lot.Id, _areaB,
             new(_staffBId, null), default);
         SetInspectionActor(_staffAId);
-        await _service.SubmitAreaInspectionAsync(first.Id, new(first.Version, 40, 1, "Good", null), default);
+        var invalidCounts = () => _service.SubmitAreaInspectionAsync(first.Id,
+            new(first.Version, 40, 1, "Good", null, 38, 0, 0), default);
+        (await invalidCounts.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
+        var missingInjuryNotes = () => _service.SubmitAreaInspectionAsync(first.Id,
+            new(first.Version, 40, 1, "Good", null, 38, 0, 1), default);
+        (await missingInjuryNotes.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
+        await _service.SubmitAreaInspectionAsync(first.Id, new(first.Version, 40, 1, "Good", null, 39, 0, 0), default);
         SetInspectionActor(_managerId);
         await _service.ReviewAreaInspectionAsync(_lot.Id, _areaA, new(first.Version, true, null), default);
         _lot.Status.Should().Be(CrabLotStatuses.Pending);
         await _service.AssignAreaInspectionAsync(_lot.Id, _areaB, new(_managerId, second.Version), default);
         SetInspectionActor(_staffBId);
         var formerStaff = () => _service.SubmitAreaInspectionAsync(second.Id,
-            new(second.Version, 60, 0, "Good", null), default);
+            new(second.Version, 60, 0, "Good", null, 60, 0, 0), default);
         (await formerStaff.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(403);
         SetInspectionActor(_managerId);
         await _service.SubmitManagerAreaInspectionAsync(_lot.Id, _areaB,
-            new(second.Version, 60, 0, "Good", null), default);
+            new(second.Version, 60, 0, "Good", null, 60, 0, 0), default);
         await _service.ReviewAreaInspectionAsync(_lot.Id, _areaB, new(second.Version, true, null), default);
         _lot.Status.Should().Be(CrabLotStatuses.Allocating);
         _createdReports.Should().ContainSingle().Which.ActualQuantity.Should().Be(100);
