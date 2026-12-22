@@ -307,7 +307,8 @@ public partial class NotificationService : INotificationService
             .ToArray();
         if (critical) roles = [UserRole.FarmAdministrator, UserRole.FarmManager, UserRole.FarmStaff];
         if (code == NotificationTypeCodes.CrabMolting ||
-            code == NotificationTypeCodes.CrabLotAreaInspectionOverdue) roles = [UserRole.FarmManager];
+            code == NotificationTypeCodes.CrabLotAreaInspectionOverdue ||
+            code == NotificationTypeCodes.CrabLotInspectionReportSubmitted) roles = [UserRole.FarmManager];
         var equipmentDisconnect = NotificationTypeCodes.EquipmentDisconnectTypes.Contains(code);
         if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
         if (code is NotificationTypeCodes.RailCaptureFailed or NotificationTypeCodes.RailAiFailed)
@@ -335,6 +336,8 @@ public partial class NotificationService : INotificationService
         var values = BuildTokens(code, message, severity, tokens);
         var title = tokens?.GetValueOrDefault("targetType") == "crab_lot_area_inspection_revoked"
             ? "Thu hồi phân công kiểm tra lô cua"
+            : code == NotificationTypeCodes.CrabLotInspectionReportSubmitted
+            ? "Báo cáo kiểm tra cần duyệt"
             : code == NotificationTypeCodes.CrabLotAreaInspectionOverdue
             ? "Nhắc kiểm tra lô cua quá 10 phút"
             : tokens is not null && tokens.TryGetValue("targetType", out var targetKind)
