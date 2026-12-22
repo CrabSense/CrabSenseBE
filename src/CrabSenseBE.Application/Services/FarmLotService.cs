@@ -2165,7 +2165,4 @@ return assignment.TargetQuantity;
     private static string? TrimOrNull(string? v)
         => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
 
-    private static decimal? PositiveOrNull(decimal? v)
-        => v is > 0 ? v : null;
-
 }

@@ -54,12 +54,28 @@ public sealed partial class CrabLotInspectionService
         return tasks;
     }
 
+    private async Task<int> CountInspectionBoxesAsync(IReadOnlyCollection<Guid> areaIds, CancellationToken ct)
+    {
+        var rows = (await _uow.FarmingRows.FindAsync(r => areaIds.Contains(r.FarmingAreaId), ct))
+            .Select(r => r.Id).ToArray();
+        if (rows.Length == 0) return 0;
+        return (await _uow.Boxes.FindAsync(b => rows.Contains(b.FarmingRowId), ct)).Count();
+    }
+
+    private async Task EnsureInspectionBoxLimitAsync(int quantity, IReadOnlyCollection<Guid> areaIds, CancellationToken ct)
+    {
+        var count = await CountInspectionBoxesAsync(areaIds, ct);
+        if (quantity > count)
+            throw AppException.BadRequest($"Số cua thực nhận không được vượt quá {count} hộp trong khu vực.");
+    }
+
     private async Task LabelAreaTasksAsync(IEnumerable<CrabLotAreaInspection> tasks, CancellationToken ct)
     {
         foreach (var task in tasks)
         {
             task.LotCode = (await _uow.CrabLots.GetByIdAsync(task.CrabLotId, ct))?.LotCode;
             task.AreaName = (await _uow.FarmingAreas.GetByIdAsync(task.FarmingAreaId, ct))?.Name;
+            task.TotalBoxCount = await CountInspectionBoxesAsync(new[] { task.FarmingAreaId }, ct);
         }
     }
 
@@ -217,6 +233,7 @@ public sealed partial class CrabLotInspectionService
             AreaVersion(task, request.ExpectedVersion);
             if (task.Status is not ("Assigned" or "ChangesRequested"))
                 throw AppException.Conflict("Nhiệm vụ không nhận báo cáo mới.");
+            await EnsureInspectionBoxLimitAsync(request.ActualQuantity, new[] { task.FarmingAreaId }, token);
             ApplyAreaSubmission(task, request, task.StaffUserId);
             _uow.CrabLotAreaInspections.Update(task);
             await _uow.SaveChangesAsync(token);
@@ -265,6 +282,7 @@ public sealed partial class CrabLotInspectionService
             AreaVersion(task, request.ExpectedVersion);
             if (task.Status is not ("Assigned" or "ChangesRequested"))
                 throw AppException.Conflict("Nhiệm vụ không nhận báo cáo mới.");
+            await EnsureInspectionBoxLimitAsync(request.ActualQuantity, new[] { task.FarmingAreaId }, token);
             ApplyAreaSubmission(task, request, context.Manager.Id);
             _uow.CrabLotAreaInspections.Update(task);
             await _uow.SaveChangesAsync(token);

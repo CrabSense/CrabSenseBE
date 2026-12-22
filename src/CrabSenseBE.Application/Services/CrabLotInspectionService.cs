@@ -114,6 +114,7 @@ public sealed partial class CrabLotInspectionService
 
         var manager = authorization.Manager;
         var lot = authorization.Lot;
+        await EnsureInspectionBoxLimitAsync(request.ActualQuantity, authorization.FarmingAreaIds, ct);
 
         // Determine the canonical workflow transition.
         var nextStatus = ResolveNextStatus(request.Result);

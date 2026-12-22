@@ -908,22 +908,6 @@ private async Task EnsureAreaCanBeDeletedAsync(
         return $"BOX-{n:D4}";
     }
 
-    private async Task<int> MaxGlobalBoxNumberAsync(CancellationToken ct)
-    {
-        const string prefix = "BOX-";
-        var boxes = await _uow.Boxes.GetAllAsync(ct);
-        var max = 0;
-        foreach (var b in boxes)
-        {
-            if (string.IsNullOrWhiteSpace(b.Code)) continue;
-            if (!b.Code.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-            var suffix = b.Code[prefix.Length..];
-            if (int.TryParse(suffix, out var n) && n > max)
-                max = n;
-        }
-        return max;
-    }
-
     /// <summary>Next free BOX-#### number (first unused, then max+1).</summary>
     private async Task<int> NextGlobalBoxNumberAsync(CancellationToken ct)
     {
@@ -2974,12 +2958,6 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
         }
 
         return q.OrderBy(b => b.Code, StringComparer.OrdinalIgnoreCase).ToList();
-    }
-
-    private async Task<Box?> PickEmptyBoxAsync(Guid farmingAreaId, Guid? farmingRowId, CancellationToken ct)
-    {
-        var empty = await ListEmptyBoxesAsync(farmingAreaId, farmingRowId, ct);
-        return empty.FirstOrDefault();
     }
 
     private async Task<FarmAvailabilityDto> BuildAvailabilityAsync(

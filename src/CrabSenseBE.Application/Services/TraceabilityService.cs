@@ -407,54 +407,6 @@ private async Task<string> AllocateFallbackQrCodeAsync(
     // Private helpers — Build traceability per entity type
     // ─────────────────────────────────────────────────────────────────────────
 
-    private async Task<TraceabilityPublicDto> BuildBoxTraceabilityAsync(
-        QrCode qr,
-        CancellationToken ct)
-    {
-        // QR gắn với box → lấy box + tìm harvest voucher gần nhất
-        var boxId = qr.BoxId ?? throw AppException.BadRequest("QR does not link to a box.");
-
-        var box = await _uow.Boxes.GetByIdAsync(boxId, ct)
-            ?? throw AppException.NotFound("Box");
-
-        // Tìm harvest voucher thông qua HarvestLine
-        var harvestLine = await _uow.HarvestLines.FirstOrDefaultAsync(
-            l => l.BoxId == boxId,
-            ct);
-
-        string? frozenLotCode = null;
-        string? voucherCode = null;
-        DateTime? harvestDate = null;
-        string? grade = null;
-
-        if (harvestLine is not null)
-        {
-            var voucher = await _uow.HarvestVouchers.GetByIdAsync(
-                harvestLine.HarvestVoucherId, ct);
-
-            voucherCode = voucher?.VoucherCode;
-            harvestDate = voucher?.HarvestDate;
-            grade = harvestLine.Grade;
-
-            // Tìm frozen lot tham chiếu
-            if (voucher is not null)
-            {
-                var frozenLot = await _uow.FrozenLots.FirstOrDefaultAsync(
-                    l => l.HarvestVoucherId == voucher.Id,
-                    ct);
-                frozenLotCode = frozenLot?.LotCode;
-            }
-        }
-
-        return new TraceabilityPublicDto(
-            Code: qr.Code,
-            FrozenLotCode: frozenLotCode,
-            HarvestVoucherCode: voucherCode,
-            FrozenDate: null,
-            HarvestDate: harvestDate,
-            Grade: grade);
-    }
-
     private async Task<TraceabilityPublicDto> BuildFrozenLotTraceabilityAsync(
         QrCode qr,
         CancellationToken ct)

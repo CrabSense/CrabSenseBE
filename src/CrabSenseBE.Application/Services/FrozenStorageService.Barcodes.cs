@@ -584,11 +584,6 @@ ConfirmHarvestVoucherInboundAsync(
         }
     }
 
-    private static string NormalizeLotCode(string lotCode)
-    {
-        return lotCode.Trim().ToUpperInvariant();
-    }
-
     private static string? NormalizeGrade(string? grade)
     {
         return string.IsNullOrWhiteSpace(grade)
