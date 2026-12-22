@@ -23,6 +23,11 @@ public sealed class CrabLotAreaInspection : BaseEntity
     public DateTime? SubmittedAt { get; set; }
     public DateTime? ReviewedAt { get; set; }
     public long Version { get; set; }
+    // Null until a reviewed report has an explicit disposition.
+    public string? Disposition { get; set; }
+    public int? AcceptedLiveQuantity { get; set; }
+    public string? DispositionNotes { get; set; }
+    public DateTime? DispositionAt { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string HistoryJson { get; set; } = "[]";
     [System.ComponentModel.DataAnnotations.Schema.NotMapped]

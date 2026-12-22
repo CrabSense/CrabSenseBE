@@ -11,6 +11,7 @@ public sealed record AreaInspectionAssignmentRequest(Guid StaffUserId, long? Exp
 public sealed record AreaInspectionSubmission(long ExpectedVersion, int ActualQuantity, int DeadQuantity,
     string Result, string? Notes, int? HealthyQuantity = null, int? WeakQuantity = null, int? InjuredQuantity = null);
 public sealed record AreaInspectionReview(long ExpectedVersion, bool Accept, string? Notes);
+public sealed record AreaInspectionDisposition(long ExpectedVersion, string Decision, int AcceptedLiveQuantity, string Notes);
 public sealed record AreaInspectionEvent(string Action, Guid ActorId, DateTime At, Guid StaffUserId,
     int? ActualQuantity, int? DeadQuantity, string? Result, string? Notes, int? HealthyQuantity = null, int? WeakQuantity = null, int? InjuredQuantity = null);
 
@@ -120,10 +121,10 @@ public sealed partial class CrabLotInspectionService
             else
             {
                 AreaVersion(task, request.ExpectedVersion);
-                if (task.ManagerUserId != context.Manager.Id || task.Status is not ("Assigned" or "ChangesRequested"))
+                if (task.ManagerUserId != context.Manager.Id || !(task.Status is "Assigned" or "ChangesRequested" || (task.Status == "Accepted" && task.Result == "Bad" && task.Disposition is null)))
                     throw AppException.Conflict("Chỉ được đổi nhân viên khi nhiệm vụ đang chờ kiểm tra hoặc cần kiểm tra lại.");
-                recheckReason = task.Status == "ChangesRequested" ? task.ReviewNotes : null;
-                if (task.Status == "ChangesRequested" && request.StaffUserId == task.StaffUserId &&
+                recheckReason = task.Status == "ChangesRequested" ? task.ReviewNotes : task.Status == "Accepted" ? "Báo cáo không đạt cần kiểm tra lại." : null;
+                if (task.Status is "ChangesRequested" or "Accepted" && request.StaffUserId == task.StaffUserId &&
                     request.StaffUserId != context.Manager.Id)
                     throw AppException.Conflict("Hãy chọn nhân viên khác hoặc tự kiểm tra.");
                 AreaEvent(task, "Reassigned", context.Manager.Id, recheckReason);
@@ -358,27 +359,13 @@ public sealed partial class CrabLotInspectionService
             task.Version = checked(task.Version + 1);
             AreaEvent(task, task.Status, context.Manager.Id, task.ReviewNotes);
             _uow.CrabLotAreaInspections.Update(task);
-            if (tasks.Count == areas.Count && tasks.All(x => x.Status == "Accepted"))
+            if (request.Accept && task.Result == "Good")
             {
-                if (tasks.Any(x => x.ManagerUserId != context.Manager.Id ||
-                    !areas.Any(a => a.FarmingAreaId == x.FarmingAreaId && a.PlannedQuantity == x.PlannedQuantity)) ||
-                    await _uow.CrabLotInspectionAssignments.AnyAsync(x => x.CrabLotId == lotId, token))
-                    throw AppException.Conflict("Kế hoạch kiểm tra đã thay đổi.");
-                await EnsureNoExistingCrabsAsync(lotId, token);
-                var quantity = checked(tasks.Sum(x => x.ActualQuantity!.Value));
-                var dead = checked(tasks.Sum(x => x.DeadQuantity!.Value));
-                var result = tasks.All(x => x.Result == "Good") ? CrabLotInspectionResult.Good : CrabLotInspectionResult.Bad;
-                var next = ResolveNextStatus(result);
-                EnsureLotEligibility(context.Lot, next);
-                var now = DateTime.UtcNow;
-                var assignment = CrabLotInspectionAssignment.CreateCompletedSelfInspection(lotId, context.Manager.Id, now);
-                var report = CrabLotInspectionReport.CreateAcceptedSelfInspection(context.Lot, assignment, quantity,
-                    dead, result, now, "Tổng hợp các báo cáo kiểm tra đã duyệt theo khu.",
-                    result == CrabLotInspectionResult.Bad ? "Có khu kiểm tra không đạt." : null);
-                await _uow.CrabLotInspectionAssignments.AddAsync(assignment, token);
-                await _uow.CrabLotInspectionReports.AddAsync(report, token);
-                context.Lot.Status = next;
+                task.Disposition = "Accepted";
+                task.AcceptedLiveQuantity = checked(task.ActualQuantity!.Value - task.DeadQuantity!.Value);
+                task.DispositionAt = DateTime.UtcNow;
             }
+            await FinalizeAreaInspectionsAsync(context.Lot, context.Manager.Id, areas, tasks, token);
             context.Lot.ConcurrencyVersion = checked(context.Lot.ConcurrencyVersion + 1);
             context.Lot.UpdatedAt = DateTime.UtcNow;
             _uow.CrabLots.Update(context.Lot);
@@ -414,4 +401,125 @@ public sealed partial class CrabLotInspectionService
         }
         return reviewed;
     }
+    private async Task FinalizeAreaInspectionsAsync(CrabLot lot, Guid managerId,
+        IReadOnlyCollection<CrabLotArea> areas, List<CrabLotAreaInspection> tasks, CancellationToken ct)
+    {
+        // Reports reviewed before the disposition feature may lack a decision.
+        foreach (var item in tasks.Where(x => x.Status == "Accepted" && x.Result == "Good" && x.Disposition is null))
+        {
+            item.Disposition = "Accepted";
+            item.AcceptedLiveQuantity = checked(item.ActualQuantity!.Value - item.DeadQuantity!.Value);
+            item.DispositionAt = item.ReviewedAt ?? DateTime.UtcNow;
+            _uow.CrabLotAreaInspections.Update(item);
+        }
+        if (tasks.Count != areas.Count || tasks.Any(x => x.Status != "Accepted" ||
+            x.Disposition is null || !x.AcceptedLiveQuantity.HasValue))
+            return;
+        if (tasks.Any(x => x.ManagerUserId != managerId ||
+            !areas.Any(a => a.FarmingAreaId == x.FarmingAreaId && a.PlannedQuantity == x.PlannedQuantity)) ||
+            await _uow.CrabLotInspectionAssignments.AnyAsync(x => x.CrabLotId == lot.Id, ct))
+            throw AppException.Conflict("Kế hoạch kiểm tra đã thay đổi.");
+
+        await EnsureNoExistingCrabsAsync(lot.Id, ct);
+        var live = checked(tasks.Sum(x => x.AcceptedLiveQuantity!.Value));
+        var hasException = tasks.Any(x => x.Disposition != "Accepted");
+        // The area reports retain the original counts. The canonical Good report
+        // authorizes only the live quantity explicitly accepted for stocking.
+        var quantity = hasException && live > 0 ? live : checked(tasks.Sum(x => x.ActualQuantity!.Value));
+        var dead = hasException && live > 0 ? 0 : checked(tasks.Sum(x => x.DeadQuantity!.Value));
+        var result = live > 0 ? CrabLotInspectionResult.Good : CrabLotInspectionResult.Bad;
+        var next = ResolveNextStatus(result);
+        EnsureLotEligibility(lot, next);
+        var now = DateTime.UtcNow;
+        var assignment = CrabLotInspectionAssignment.CreateCompletedSelfInspection(lot.Id, managerId, now);
+        var report = CrabLotInspectionReport.CreateAcceptedSelfInspection(lot, assignment, quantity, dead,
+            result, now, "Tổng hợp quyết định xử lý theo khu.",
+            result == CrabLotInspectionResult.Bad ? "Không có cua sống được tiếp nhận." : null);
+        await _uow.CrabLotInspectionAssignments.AddAsync(assignment, ct);
+        await _uow.CrabLotInspectionReports.AddAsync(report, ct);
+        lot.Status = next;
+    }
+
+    public async Task<CrabLotAreaInspection> DecideAreaInspectionAsync(Guid lotId, Guid areaId,
+        AreaInspectionDisposition request, CancellationToken ct)
+    {
+        var (decided, affectedTasks, lotCode) = await _uow.ExecuteSerializableAsync(async token =>
+        {
+            var (context, areas) = await AreaContextAsync(lotId, token);
+            AreaPending(context.Lot);
+            var tasks = (await _uow.CrabLotAreaInspections.FindAsync(x => x.CrabLotId == lotId, token)).ToList();
+            var task = tasks.SingleOrDefault(x => x.FarmingAreaId == areaId)
+                ?? throw AppException.NotFound("CrabLotAreaInspection");
+            AreaVersion(task, request.ExpectedVersion);
+            if (task.ManagerUserId != context.Manager.Id || task.Status != "Accepted" ||
+                task.Result != "Bad" || task.Disposition is not null)
+                throw AppException.Conflict("Báo cáo khu chưa đủ điều kiện xử lý.");
+            var live = checked(task.ActualQuantity!.Value - task.DeadQuantity!.Value);
+            if (request.Decision is not ("Accept" or "Partial" or "RejectArea" or "RejectLot") ||
+                request.AcceptedLiveQuantity < 0 || request.AcceptedLiveQuantity > live ||
+                (request.Decision == "Accept" && (live == 0 || request.AcceptedLiveQuantity != live)) ||
+                (request.Decision == "Partial" && (request.AcceptedLiveQuantity <= 0 || request.AcceptedLiveQuantity >= live)) ||
+                (request.Decision is "RejectArea" or "RejectLot" && request.AcceptedLiveQuantity != 0) ||
+                string.IsNullOrWhiteSpace(request.Notes) || request.Notes.Trim().Length > 2000)
+                throw AppException.BadRequest("Quyết định hoặc số cua tiếp nhận không hợp lệ.");
+            if (request.Decision == "RejectLot" &&
+                (tasks.Count != areas.Count || tasks.Any(x => x.Status != "Accepted")))
+                throw AppException.Conflict("Hãy duyệt tất cả báo cáo khu trước khi từ chối toàn lô.");
+
+            var affected = request.Decision == "RejectLot" ? tasks : [task];
+            foreach (var item in affected)
+            {
+                item.Disposition = request.Decision == "RejectLot" ? "RejectLot" :
+                    request.Decision == "Accept" && task.Result == "Bad" ? "Accept" : request.Decision;
+                item.AcceptedLiveQuantity = request.Decision == "RejectLot" ? 0 : request.AcceptedLiveQuantity;
+                item.DispositionNotes = request.Notes.Trim();
+                item.DispositionAt = DateTime.UtcNow;
+                item.Version = checked(item.Version + 1);
+                item.UpdatedAt = DateTime.UtcNow;
+                AreaEvent(item, "Disposition:" + item.Disposition, context.Manager.Id, item.DispositionNotes);
+                _uow.CrabLotAreaInspections.Update(item);
+            }
+            await FinalizeAreaInspectionsAsync(context.Lot, context.Manager.Id, areas, tasks, token);
+            context.Lot.ConcurrencyVersion = checked(context.Lot.ConcurrencyVersion + 1);
+            context.Lot.UpdatedAt = DateTime.UtcNow;
+            _uow.CrabLots.Update(context.Lot);
+            await _uow.SaveChangesAsync(token);
+            return (task, affected.ToList(), context.Lot.LotCode);
+        }, ct);
+        if (_notifications is not null)
+        {
+            foreach (var item in affectedTasks.Where(x => x.StaffUserId != x.ManagerUserId))
+            {
+                try
+                {
+                    var label = item.Disposition switch
+                    {
+                        "Accept" or "Accepted" => "Tiếp nhận toàn bộ cua sống",
+                        "Partial" => "Tiếp nhận một phần",
+                        "RejectArea" => "Từ chối khu",
+                        "RejectLot" => "Từ chối toàn lô",
+                        _ => item.Disposition
+                    };
+                    await _notifications.NotifyAsync(
+                        NotificationTypeCodes.CrabLotInspectionReportApproved,
+                        $"Quản lý đã chốt xử lý báo cáo lô {lotCode}: {label}. Số cua tiếp nhận: {item.AcceptedLiveQuantity}. Lý do: {item.DispositionNotes}",
+                        areaId: item.FarmingAreaId,
+                        tokens: new Dictionary<string, string?>
+                        {
+                            ["targetType"] = "crab_lot_area_inspection",
+                            ["targetId"] = item.Id.ToString(),
+                            ["lotCode"] = lotCode
+                        },
+                        ct: CancellationToken.None, recipientUserIds: [item.StaffUserId]);
+                }
+                catch (Exception exception)
+                {
+                    _logger?.LogError(exception, "Failed to notify staff {StaffId} of disposition {TaskId}.",
+                        item.StaffUserId, item.Id);
+                }
+            }
+        }
+        return decided;
+    }
+
 }

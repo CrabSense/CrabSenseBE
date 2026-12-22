@@ -230,6 +230,18 @@ public async Task<EligibleCrabLotStockingContext>
         Guid lotId, int acceptedQuantity, CancellationToken ct)
     {
         var links = (await _uow.CrabLotAreas.FindAsync(a => a.CrabLotId == lotId, ct)).ToList();
+        var inspections = (await _uow.CrabLotAreaInspections.FindAsync(x => x.CrabLotId == lotId, ct)).ToList();
+        if (inspections.Any(x => x.Disposition is not null))
+        {
+            if (inspections.Count != links.Count || inspections.Any(x => x.Status != "Accepted" ||
+                x.Disposition is null || x.AcceptedLiveQuantity is null or < 0 ||
+                !links.Any(a => a.FarmingAreaId == x.FarmingAreaId)) ||
+                inspections.Select(x => x.FarmingAreaId).Distinct().Count() != inspections.Count ||
+                inspections.Sum(x => (long)(x.AcceptedLiveQuantity ?? 0)) != acceptedQuantity)
+                throw AppException.Conflict("Số cua tiếp nhận theo khu chưa hợp lệ.");
+            return inspections.Where(x => x.AcceptedLiveQuantity > 0)
+                .ToDictionary(x => x.FarmingAreaId, x => x.AcceptedLiveQuantity!.Value);
+        }
         var planned = links.Where(a => a.PlannedQuantity is > 0).ToList();
         // Historical and single-area lots retain the accepted inspection target.
         if (planned.Count <= 1) return null;

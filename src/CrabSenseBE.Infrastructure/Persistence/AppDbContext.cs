@@ -1068,6 +1068,8 @@ public class AppDbContext : DbContext
             entity.Property(x => x.Result).HasMaxLength(16);
             entity.Property(x => x.Notes).HasMaxLength(2000);
             entity.Property(x => x.ReviewNotes).HasMaxLength(2000);
+            entity.Property(x => x.Disposition).HasMaxLength(32);
+            entity.Property(x => x.DispositionNotes).HasMaxLength(2000);
             entity.HasOne<CrabLot>().WithMany().HasForeignKey(x => x.CrabLotId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<FarmingArea>().WithMany().HasForeignKey(x => x.FarmingAreaId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.StaffUserId).OnDelete(DeleteBehavior.Restrict);
