@@ -119,8 +119,8 @@ public sealed partial class CrabLotInspectionService
             else
             {
                 AreaVersion(task, request.ExpectedVersion);
-                if (task.ManagerUserId != context.Manager.Id || task.Status == "Accepted")
-                    throw AppException.Conflict("Không thể đổi phân công đã duyệt.");
+                if (task.ManagerUserId != context.Manager.Id || task.Status is not ("Assigned" or "ChangesRequested"))
+                    throw AppException.Conflict("Chỉ được đổi nhân viên khi nhiệm vụ đang chờ kiểm tra hoặc cần kiểm tra lại.");
                 AreaEvent(task, "Reassigned", context.Manager.Id, null);
                 task.StaffUserId = request.StaffUserId;
                 task.Status = "Assigned";
