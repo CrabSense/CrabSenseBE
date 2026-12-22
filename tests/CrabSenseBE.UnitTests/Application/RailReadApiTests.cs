@@ -43,6 +43,24 @@ public partial class RailReadApiTests
     }
 
     [Fact]
+    public async Task Rail_connection_stays_online_between_kiosk_heartbeats_and_expires_after_timeout()
+    {
+        await using var db = NewDb();
+        var farm = await Farm.AddAsync(db, "heartbeat");
+        var device = await db.Devices.SingleAsync(x => x.DeviceCode == farm.DeviceCode);
+
+        device.LastSeenAt = DateTime.UtcNow.AddSeconds(-45);
+        await db.SaveChangesAsync();
+        (await Desk(db, farm.AdminId).PlatformListAsync()).Single().Online.Should().BeTrue();
+        (await Desk(db, farm.FarmAdminId).StatusAsync(farm.RailId)).Online.Should().BeTrue();
+
+        device.LastSeenAt = DateTime.UtcNow.AddSeconds(-100);
+        await db.SaveChangesAsync();
+        (await Desk(db, farm.AdminId).PlatformListAsync()).Single().Online.Should().BeFalse();
+        (await Desk(db, farm.FarmAdminId).StatusAsync(farm.RailId)).Online.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Slots_show_box_codes_in_order_to_the_right_people_only()
     {
         await using var db = NewDb();

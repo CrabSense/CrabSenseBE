@@ -186,8 +186,8 @@ public sealed record RailSlotView(
 /// </summary>
 public sealed class RailDesk
 {
-    /// <summary>Kiosk hỏi việc đều đặn. Quá số giây này không hỏi thì coi là mất kết nối.</summary>
-    public const int OnlineSeconds = 30;
+    /// <summary>Thời gian chờ heartbeat RailCam; thống nhất với ngưỡng Offline của danh sách Controller.</summary>
+    public const int OnlineSeconds = 90;
     private const int HeartbeatSeconds = 10;
     private static readonly TimeSpan ReleaseTtl = TimeSpan.FromSeconds(30);
     private const int DefaultRunTake = 200;
