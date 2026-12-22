@@ -2051,12 +2051,27 @@ private void VerifyStaffInspectionPreservedInboundData()
             new(_managerId, first.Version), default);
         (await reassignSubmitted.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
         first.Status.Should().Be("Submitted");
+        await notifyingService.ReviewAreaInspectionAsync(_lot.Id, _areaA, new(first.Version, false, "Recheck counts"), default);
+        first.Status.Should().Be("ChangesRequested");
+        notifications.Verify(x => x.NotifyAsync(NotificationTypeCodes.CrabLotInspectionReportRejected,
+            It.Is<string>(message => message.Contains("Recheck counts")), null, _areaA, null,
+            It.IsAny<IReadOnlyDictionary<string, string?>?>(), It.IsAny<CancellationToken>(),
+            It.Is<IReadOnlyCollection<Guid>?>(ids => ids != null && ids.Count == 1 && ids.Contains(_staffAId))),
+            Times.Once);
+        SetInspectionActor(_staffAId);
+        var rejectedSubmission = () => notifyingService.SubmitAreaInspectionAsync(first.Id,
+            new(first.Version, 40, 1, "Good", null, 39, 0, 0), default);
+        (await rejectedSubmission.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
+        SetInspectionActor(_managerId);
+        await _service.AssignAreaInspectionAsync(_lot.Id, _areaA, new(_managerId, first.Version), default);
+        await _service.SubmitManagerAreaInspectionAsync(_lot.Id, _areaA,
+            new(first.Version, 40, 1, "Good", null, 39, 0, 0), default);
         await notifyingService.ReviewAreaInspectionAsync(_lot.Id, _areaA, new(first.Version, true, null), default);
         notifications.Verify(x => x.NotifyAsync(NotificationTypeCodes.CrabLotInspectionReportApproved,
             It.IsAny<string>(), null, _areaA, null, It.IsAny<IReadOnlyDictionary<string, string?>?>(),
             It.IsAny<CancellationToken>(),
             It.Is<IReadOnlyCollection<Guid>?>(ids => ids != null && ids.Count == 1 && ids.Contains(_staffAId))),
-            Times.Once);
+            Times.Never);
         _lot.Status.Should().Be(CrabLotStatuses.Pending);
         await _service.AssignAreaInspectionAsync(_lot.Id, _areaB, new(_managerId, second.Version), default);
         SetInspectionActor(_staffBId);
