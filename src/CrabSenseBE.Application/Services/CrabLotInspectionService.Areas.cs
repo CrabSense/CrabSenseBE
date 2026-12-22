@@ -86,6 +86,7 @@ public sealed partial class CrabLotInspectionService
         var notify = false;
         Guid? revokedStaff = null;
         string? areaName = null;
+        string? recheckReason = null;
         var assigned = await _uow.ExecuteSerializableAsync(async token =>
         {
             var (context, areas) = await AreaContextAsync(lotId, token);
@@ -121,11 +122,16 @@ public sealed partial class CrabLotInspectionService
                 AreaVersion(task, request.ExpectedVersion);
                 if (task.ManagerUserId != context.Manager.Id || task.Status is not ("Assigned" or "ChangesRequested"))
                     throw AppException.Conflict("Chỉ được đổi nhân viên khi nhiệm vụ đang chờ kiểm tra hoặc cần kiểm tra lại.");
-                AreaEvent(task, "Reassigned", context.Manager.Id, null);
+                recheckReason = task.Status == "ChangesRequested" ? task.ReviewNotes : null;
+                if (task.Status == "ChangesRequested" && request.StaffUserId == task.StaffUserId &&
+                    request.StaffUserId != context.Manager.Id)
+                    throw AppException.Conflict("Hãy chọn nhân viên khác hoặc tự kiểm tra.");
+                AreaEvent(task, "Reassigned", context.Manager.Id, recheckReason);
                 task.StaffUserId = request.StaffUserId;
                 task.Status = "Assigned";
                 task.ActualQuantity = task.DeadQuantity = task.HealthyQuantity = task.WeakQuantity = task.InjuredQuantity = null;
-                task.Result = task.Notes = task.ReviewNotes = null;
+                task.Result = task.Notes = null;
+                task.ReviewNotes = recheckReason;
                 task.SubmittedAt = task.ReviewedAt = null;
                 task.AssignedAt = DateTime.UtcNow;
                 task.Version = checked(task.Version + 1);
@@ -169,7 +175,8 @@ public sealed partial class CrabLotInspectionService
             {
                 await _notifications.NotifyAsync(
                     NotificationTypeCodes.AssignmentAssigned,
-                    $"Bạn được phân công kiểm tra lô cua {lotCode} tại khu được giao.",
+                    $"Bạn được phân công kiểm tra lô cua {lotCode} tại khu được giao." +
+                        (string.IsNullOrWhiteSpace(recheckReason) ? "" : $" Lý do kiểm tra lại: {recheckReason}"),
                     areaId: assigned.FarmingAreaId,
                     tokens: new Dictionary<string, string?>
                     {
@@ -233,8 +240,8 @@ public sealed partial class CrabLotInspectionService
                 ?? throw AppException.NotFound("CrabLot");
             AreaPending(lot);
             AreaVersion(task, request.ExpectedVersion);
-            if (task.Status is not ("Assigned" or "ChangesRequested"))
-                throw AppException.Conflict("Nhiệm vụ không nhận báo cáo mới.");
+            if (task.Status != "Assigned")
+                throw AppException.Conflict("Nhiệm vụ đã bị từ chối hoặc không còn nhận báo cáo mới.");
             await EnsureInspectionBoxLimitAsync(request.ActualQuantity, new[] { task.FarmingAreaId }, token);
             ApplyAreaSubmission(task, request, task.StaffUserId);
             _uow.CrabLotAreaInspections.Update(task);
@@ -379,13 +386,16 @@ public sealed partial class CrabLotInspectionService
             return (task, context.Lot.LotCode);
         }, ct);
 
-        if (request.Accept && _notifications is not null && reviewed.StaffUserId != reviewed.ManagerUserId)
+        if (_notifications is not null && reviewed.StaffUserId != reviewed.ManagerUserId)
         {
             try
             {
                 await _notifications.NotifyAsync(
-                    NotificationTypeCodes.CrabLotInspectionReportApproved,
-                    $"Báo cáo kiểm tra lô {lotCode} tại khu đã được quản lý duyệt.",
+                    request.Accept ? NotificationTypeCodes.CrabLotInspectionReportApproved
+                        : NotificationTypeCodes.CrabLotInspectionReportRejected,
+                    request.Accept
+                        ? $"Báo cáo kiểm tra lô {lotCode} tại khu đã được quản lý duyệt."
+                        : $"Quản lý đã từ chối báo cáo kiểm tra lô {lotCode} tại khu được giao. Lý do: {reviewed.ReviewNotes}",
                     areaId: reviewed.FarmingAreaId,
                     tokens: new Dictionary<string, string?>
                     {
