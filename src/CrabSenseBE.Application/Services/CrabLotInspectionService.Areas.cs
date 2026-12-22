@@ -8,10 +8,11 @@ using CrabSenseBE.Domain.Enums;
 namespace CrabSenseBE.Application.Services;
 
 public sealed record AreaInspectionAssignmentRequest(Guid StaffUserId, long? ExpectedVersion);
-public sealed record AreaInspectionSubmission(long ExpectedVersion, int ActualQuantity, int DeadQuantity, string Result, string? Notes);
+public sealed record AreaInspectionSubmission(long ExpectedVersion, int ActualQuantity, int DeadQuantity,
+    string Result, string? Notes, int? HealthyQuantity = null, int? WeakQuantity = null, int? InjuredQuantity = null);
 public sealed record AreaInspectionReview(long ExpectedVersion, bool Accept, string? Notes);
 public sealed record AreaInspectionEvent(string Action, Guid ActorId, DateTime At, Guid StaffUserId,
-    int? ActualQuantity, int? DeadQuantity, string? Result, string? Notes);
+    int? ActualQuantity, int? DeadQuantity, string? Result, string? Notes, int? HealthyQuantity = null, int? WeakQuantity = null, int? InjuredQuantity = null);
 
 public sealed partial class CrabLotInspectionService
 {
@@ -19,7 +20,7 @@ public sealed partial class CrabLotInspectionService
     {
         var history = JsonSerializer.Deserialize<List<AreaInspectionEvent>>(task.HistoryJson) ?? [];
         history.Add(new(action, actor, DateTime.UtcNow, task.StaffUserId,
-            task.ActualQuantity, task.DeadQuantity, task.Result, notes));
+            task.ActualQuantity, task.DeadQuantity, task.Result, notes, task.HealthyQuantity, task.WeakQuantity, task.InjuredQuantity));
         task.HistoryJson = JsonSerializer.Serialize(history);
     }
 
@@ -107,7 +108,7 @@ public sealed partial class CrabLotInspectionService
                 AreaEvent(task, "Reassigned", context.Manager.Id, null);
                 task.StaffUserId = request.StaffUserId;
                 task.Status = "Assigned";
-                task.ActualQuantity = task.DeadQuantity = null;
+                task.ActualQuantity = task.DeadQuantity = task.HealthyQuantity = task.WeakQuantity = task.InjuredQuantity = null;
                 task.Result = task.Notes = task.ReviewNotes = null;
                 task.SubmittedAt = task.ReviewedAt = null;
                 task.AssignedAt = DateTime.UtcNow;
@@ -224,15 +225,21 @@ public sealed partial class CrabLotInspectionService
 
     private static void ApplyAreaSubmission(CrabLotAreaInspection task, AreaInspectionSubmission request, Guid actor)
     {
-        if (request.ActualQuantity <= 0 || request.DeadQuantity < 0 ||
+        if (request.HealthyQuantity is not int healthy || request.WeakQuantity is not int weak ||
+            request.InjuredQuantity is not int injured || healthy < 0 || weak < 0 || injured < 0 ||
+            (long)healthy + weak + injured + request.DeadQuantity != request.ActualQuantity ||
+            request.ActualQuantity <= 0 || request.DeadQuantity < 0 ||
             request.DeadQuantity > request.ActualQuantity ||
             request.Result is not ("Good" or "Bad") ||
-            (request.Result == "Good" && request.DeadQuantity == request.ActualQuantity) ||
+            (request.Result == "Good" && healthy == 0 && weak == 0 && injured == 0) ||
             (request.Notes?.Length ?? 0) > 2000 ||
-            (request.Result == "Bad" && string.IsNullOrWhiteSpace(request.Notes)))
+            ((request.Result == "Bad" || request.InjuredQuantity > 0) && string.IsNullOrWhiteSpace(request.Notes)))
             throw AppException.BadRequest("Số lượng hoặc kết quả kiểm tra không hợp lệ.");
         task.ActualQuantity = request.ActualQuantity;
         task.DeadQuantity = request.DeadQuantity;
+        task.HealthyQuantity = healthy;
+        task.WeakQuantity = weak;
+        task.InjuredQuantity = injured;
         task.Result = request.Result;
         task.Notes = request.Notes?.Trim();
         task.Status = "Submitted";

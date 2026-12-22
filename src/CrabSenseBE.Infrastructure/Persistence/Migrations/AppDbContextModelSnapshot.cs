@@ -1912,9 +1912,15 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("FarmingAreaId")
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("HealthyQuantity")
+                        .HasColumnType("integer");
+
                     b.Property<string>("HistoryJson")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int?>("InjuredQuantity")
+                        .HasColumnType("integer");
 
                     b.Property<Guid>("ManagerUserId")
                         .HasColumnType("uuid");
@@ -1954,6 +1960,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<long>("Version")
                         .IsConcurrencyToken()
                         .HasColumnType("bigint");
+
+                    b.Property<int?>("WeakQuantity")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id");
 

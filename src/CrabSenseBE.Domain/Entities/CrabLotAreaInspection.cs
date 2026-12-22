@@ -13,6 +13,9 @@ public sealed class CrabLotAreaInspection : BaseEntity
     public string Status { get; set; } = "Assigned";
     public int? ActualQuantity { get; set; }
     public int? DeadQuantity { get; set; }
+    public int? HealthyQuantity { get; set; }
+    public int? WeakQuantity { get; set; }
+    public int? InjuredQuantity { get; set; }
     public string? Result { get; set; }
     public string? Notes { get; set; }
     public string? ReviewNotes { get; set; }
