@@ -25,6 +25,11 @@ public sealed class CrabLotAreaInspectionsController(CrabLotInspectionService se
     public async Task<IActionResult> Review(Guid lotId, Guid areaId, AreaInspectionReview request, CancellationToken ct) =>
         Ok(ApiResponse<CrabLotAreaInspection>.Ok(await service.ReviewAreaInspectionAsync(lotId, areaId, request, ct)));
 
+    [HttpPost("api/crab-lots/{lotId:guid}/area-inspections/{areaId:guid}/disposition")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> Decide(Guid lotId, Guid areaId, AreaInspectionDisposition request, CancellationToken ct) =>
+        Ok(ApiResponse<CrabLotAreaInspection>.Ok(await service.DecideAreaInspectionAsync(lotId, areaId, request, ct)));
+
     [HttpPost("api/crab-lots/{lotId:guid}/area-inspections/{areaId:guid}/submit")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> SubmitAsManager(Guid lotId, Guid areaId, AreaInspectionSubmission request, CancellationToken ct) =>

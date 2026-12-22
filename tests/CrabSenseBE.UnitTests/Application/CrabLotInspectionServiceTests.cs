@@ -2088,6 +2088,44 @@ private void VerifyStaffInspectionPreservedInboundData()
     }
 
     [Fact]
+    public async Task AreaDisposition_PartialAcceptance_OnlyAuthorizesAcceptedLiveCount()
+    {
+        SetupStaffInspectionAuthorization();
+        _lotAreas.Single(x => x.FarmingAreaId == _areaA).PlannedQuantity = 40;
+        _lotAreas.Single(x => x.FarmingAreaId == _areaB).PlannedQuantity = 60;
+        var tasks = new List<CrabLotAreaInspection>();
+        var repo = AuthorizationRepository(() => tasks);
+        repo.Setup(x => x.AddAsync(It.IsAny<CrabLotAreaInspection>(), It.IsAny<CancellationToken>()))
+            .Callback<CrabLotAreaInspection, CancellationToken>((task, _) =>
+            {
+                task.Id = Guid.NewGuid();
+                tasks.Add(task);
+            }).Returns(Task.CompletedTask);
+        _uow.Setup(x => x.CrabLotAreaInspections).Returns(repo.Object);
+        _uow.SetupSerializableExecution<CrabLotAreaInspection>();
+        _uow.SetupSerializableExecution<(CrabLotAreaInspection, string)>();
+        _uow.SetupSerializableExecution<(CrabLotAreaInspection, List<CrabLotAreaInspection>, string)>();
+        SetInspectionActor(_managerId);
+        var a = await _service.AssignAreaInspectionAsync(_lot.Id, _areaA, new(_managerId, null), default);
+        var b = await _service.AssignAreaInspectionAsync(_lot.Id, _areaB, new(_managerId, null), default);
+        await _service.SubmitManagerAreaInspectionAsync(_lot.Id, _areaA,
+            new(a.Version, 40, 0, "Good", null, 40, 0, 0), default);
+        await _service.ReviewAreaInspectionAsync(_lot.Id, _areaA, new(a.Version, true, null), default);
+        await _service.SubmitManagerAreaInspectionAsync(_lot.Id, _areaB,
+            new(b.Version, 60, 10, "Bad", "Quality", 30, 20, 0), default);
+        await _service.ReviewAreaInspectionAsync(_lot.Id, _areaB, new(b.Version, true, null), default);
+        _lot.Status.Should().Be(CrabLotStatuses.Pending);
+        var invalid = () => _service.DecideAreaInspectionAsync(_lot.Id, _areaB,
+            new(b.Version, "Partial", 51, "Quality"), default);
+        (await invalid.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
+        await _service.DecideAreaInspectionAsync(_lot.Id, _areaB,
+            new(b.Version, "Partial", 30, "Quality"), default);
+        b.AcceptedLiveQuantity.Should().Be(30);
+        _lot.Status.Should().Be(CrabLotStatuses.Allocating);
+        _createdReports.Should().ContainSingle().Which.ActualLiveQuantity.Should().Be(70);
+    }
+
+    [Fact]
     public async Task AreaReassignment_NotifiesPreviousAndNewStaff_AndSkipsManagerRecipient()
     {
         SetupStaffInspectionAuthorization();

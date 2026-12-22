@@ -1952,6 +1952,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("AcceptedLiveQuantity")
+                        .HasColumnType("integer");
+
                     b.Property<int?>("ActualQuantity")
                         .HasColumnType("integer");
 
@@ -1966,6 +1969,17 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<int?>("DeadQuantity")
                         .HasColumnType("integer");
+
+                    b.Property<string>("Disposition")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("DispositionAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DispositionNotes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
 
                     b.Property<Guid>("FarmingAreaId")
                         .HasColumnType("uuid");
