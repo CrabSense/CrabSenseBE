@@ -292,18 +292,6 @@ internal sealed class CrabLotStockingCapacityGuard
     ///
     /// No per-box database queries are performed.
     /// </summary>
-    private async Task<int> CountAvailableBoxesAsync(
-    Guid farmingAreaId,
-    CancellationToken ct)
-{
-    var boxes = await GetAvailableBoxesAsync(
-        farmingAreaId,
-        null,
-        ct);
-
-    return boxes.Count;
-}
-
 /// <summary>
 /// Resolves eligible boxes within one execution area.
 /// Does not reserve or mutate physical boxes.

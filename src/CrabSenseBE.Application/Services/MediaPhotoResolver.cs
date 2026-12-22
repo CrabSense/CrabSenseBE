@@ -47,53 +47,6 @@ public static class MediaPhotoResolver
         => uploaded.ShareLink ?? uploaded.WebContentLink ?? uploaded.WebViewLink
            ?? throw AppException.BadRequest("Upload succeeded but no public URL was returned.");
 
-    private static IEnumerable<string> CandidateStorageKeys(string url, string? assetKey)
-    {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrWhiteSpace(assetKey) && seen.Add(assetKey))
-            yield return assetKey;
-
-        foreach (var extracted in ExtractKeysFromUrl(url))
-        {
-            if (seen.Add(extracted))
-                yield return extracted;
-        }
-    }
-
-    private static IEnumerable<string> ExtractKeysFromUrl(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.IsFile)
-            yield break;
-
-        foreach (var part in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var kv = part.Split('=', 2);
-            if (kv.Length == 2 && kv[0].Equals("id", StringComparison.OrdinalIgnoreCase))
-            {
-                var driveId = Uri.UnescapeDataString(kv[1]);
-                if (!string.IsNullOrWhiteSpace(driveId))
-                    yield return driveId;
-            }
-        }
-
-        var path = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
-        if (string.IsNullOrWhiteSpace(path)) yield break;
-        yield return path;
-
-        var slash = path.IndexOf('/');
-        if (slash > 0)
-            yield return path[(slash + 1)..];
-
-        const string fileMarker = "file/d/";
-        var idx = path.IndexOf(fileMarker, StringComparison.OrdinalIgnoreCase);
-        if (idx >= 0)
-        {
-            var rest = path[(idx + fileMarker.Length)..];
-            var end = rest.IndexOf('/');
-            yield return end > 0 ? rest[..end] : rest;
-        }
-    }
-
     private static string GuessContentType(string url, string? fileName)
     {
         var name = fileName ?? url;

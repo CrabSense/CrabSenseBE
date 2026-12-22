@@ -83,6 +83,7 @@ private async Task<ApiResponse<CrabLotInspectionDetailDto>>
 
     var staff = authorization.Staff;
     var lot = authorization.Lot;
+    await EnsureInspectionBoxLimitAsync(request.ActualQuantity, authorization.FarmingAreaIds, ct);
     var assignment = authorization.Assignment;
 
     // Submission is only available for a pending,

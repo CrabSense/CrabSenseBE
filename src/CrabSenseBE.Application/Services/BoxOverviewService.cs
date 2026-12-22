@@ -440,13 +440,6 @@ public class BoxOverviewService : IBoxOverviewService
 
     private static bool IsAlertRelevant(Box box, Alert alert) => MentionsBox(box, alert);
 
-    private static DateTime? MaxDate(DateTime? a, DateTime? b)
-    {
-        if (a is null) return b;
-        if (b is null) return a;
-        return a > b ? a : b;
-    }
-
     private static bool IsLiveCrab(Crab c) =>
         c.Status is CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined
             or CrabStatus.PendingDeath;

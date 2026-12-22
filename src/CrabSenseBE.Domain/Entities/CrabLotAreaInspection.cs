@@ -29,4 +29,6 @@ public sealed class CrabLotAreaInspection : BaseEntity
     public string? LotCode { get; set; }
     [System.ComponentModel.DataAnnotations.Schema.NotMapped]
     public string? AreaName { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public int? TotalBoxCount { get; set; }
 }

@@ -99,6 +99,16 @@ public sealed class CrabLotInspectionServiceTests
             },
             staff: Array.Empty<FarmStaffAssignment>());
 
+        var rows = new[]
+        {
+            new FarmingRow { Id = Guid.NewGuid(), FarmingAreaId = _areaA },
+            new FarmingRow { Id = Guid.NewGuid(), FarmingAreaId = _areaB }
+        };
+        var boxes = rows.SelectMany(row => Enumerable.Range(0, 100)
+            .Select(_ => new Box { Id = Guid.NewGuid(), FarmingRowId = row.Id })).ToArray();
+        _uow.Setup(x => x.FarmingRows).Returns(AuthorizationRepository(() => rows).Object);
+        _uow.Setup(x => x.Boxes).Returns(AuthorizationRepository(() => boxes).Object);
+
         _currentUser.SetupGet(
                 user => user.IsAuthenticated)
             .Returns(true);
@@ -2016,6 +2026,9 @@ private void VerifyStaffInspectionPreservedInboundData()
         var second = await _service.AssignAreaInspectionAsync(_lot.Id, _areaB,
             new(_staffBId, null), default);
         SetInspectionActor(_staffAId);
+        var overCapacity = () => _service.SubmitAreaInspectionAsync(first.Id,
+            new(first.Version, 101, 0, "Good", null, 101, 0, 0), default);
+        (await overCapacity.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
         var invalidCounts = () => _service.SubmitAreaInspectionAsync(first.Id,
             new(first.Version, 40, 1, "Good", null, 38, 0, 0), default);
         (await invalidCounts.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
