@@ -309,6 +309,7 @@ public partial class NotificationService : INotificationService
         if (code == NotificationTypeCodes.CrabMolting ||
             code == NotificationTypeCodes.CrabLotAreaInspectionOverdue ||
             code == NotificationTypeCodes.CrabLotInspectionReportSubmitted) roles = [UserRole.FarmManager];
+        if (code == NotificationTypeCodes.CrabLotInspectionReportApproved) roles = [UserRole.FarmStaff];
         var equipmentDisconnect = NotificationTypeCodes.EquipmentDisconnectTypes.Contains(code);
         if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
         if (code is NotificationTypeCodes.RailCaptureFailed or NotificationTypeCodes.RailAiFailed)
@@ -336,6 +337,8 @@ public partial class NotificationService : INotificationService
         var values = BuildTokens(code, message, severity, tokens);
         var title = tokens?.GetValueOrDefault("targetType") == "crab_lot_area_inspection_revoked"
             ? "Thu hồi phân công kiểm tra lô cua"
+            : code == NotificationTypeCodes.CrabLotInspectionReportApproved
+            ? "Báo cáo kiểm tra đã được duyệt"
             : code == NotificationTypeCodes.CrabLotInspectionReportSubmitted
             ? "Báo cáo kiểm tra cần duyệt"
             : code == NotificationTypeCodes.CrabLotAreaInspectionOverdue

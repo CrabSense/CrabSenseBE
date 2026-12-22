@@ -20,6 +20,7 @@ public static class NotificationTypeCodes
     public const string AssignmentCompleted = "assignment_completed";               // Manager nhận thông báo Staff đã hoàn thành nhiệm vụ
     public const string CrabLotAreaInspectionOverdue = "crab_lot_area_inspection_overdue";
     public const string CrabLotInspectionReportSubmitted = "crab_lot_inspection_report_submitted";
+    public const string CrabLotInspectionReportApproved = "crab_lot_inspection_report_approved";
     public const string CrabLotInspectionReportRejected = "crab_lot_inspection_report_rejected";
     public const string MortalityPending = "mortality_pending";                     // Manager xác nhận báo cáo cua chết
     public const string MortalityRecorded = "mortality_recorded";
