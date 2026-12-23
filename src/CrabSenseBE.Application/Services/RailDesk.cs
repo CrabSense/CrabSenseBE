@@ -1243,8 +1243,10 @@ public sealed partial class RailDesk
         if (pendingRackMove && !(await MapStatusAsync(rail, 0, ct)).Online) return null;
         // Không giao bất kỳ việc có chuyển động nào khi ESP chưa xác nhận bảo vệ NC.
         // Giữ việc để tiếp tục sau khi sửa dây và bật bảo vệ; lệnh Dừng vẫn được giao.
+        var ncOffBlocked = rail.LimitsEnabled == false
+            && !(rail.CurrentKind is "manual" or "goto" || rail.CurrentKind == "home" && rail.IsHomed);
         if (rail.CurrentKind is "home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup"
-            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true && rail.LimitOpen != 0)))
+            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true && rail.LimitOpen != 0) || ncOffBlocked))
         {
             if (heartbeat)
                 await _uow.SaveChangesAsync(ct);
@@ -1356,7 +1358,7 @@ public sealed partial class RailDesk
             if (rail.LimitOpen is > 0 && _alerts is not null)
                 await _alerts.RaiseOnceAsync("rail_limit", "CameraRail", rail.Id.ToString("D"),
                     "Công tắc hành trình khung " + rail.Code + " đang tác động hoặc dây bị hở. " +
-                    (rail.LimitsEnabled == true ? "ESP đã khóa chuyển động. " : "Bảo vệ công tắc đang tắt; không chạy ray. ") +
+                    (rail.LimitsEnabled == true ? "ESP đã khóa chuyển động. " : "Bảo vệ đang tắt; điều khiển tay không có tự dừng ở biên. ") +
                     "Kiểm tra bốn công tắc trước khi chạy lại.",
                     NotificationTypeCodes.RailCaptureFailed, rail.FarmingAreaId,
                     new Dictionary<string, string?> { ["targetType"] = "cameraRail", ["targetId"] = rail.Id.ToString("D") }, ct);
@@ -1619,9 +1621,11 @@ public sealed partial class RailDesk
         var decision = act(rig, role);
         if (!decision.Ok && decision.Code != saveCodes)
             throw AppException.BadRequest(decision.Code);
+        var ncOffBlocked = rail.LimitsEnabled == false
+            && !(rig.Current?.Kind is "manual" or "goto" || rig.Current?.Kind == "home" && rail.IsHomed);
         if (rail.OperationMode == CameraRail.Hardware
             && rig.Current?.Kind is ("home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup")
-            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true && rail.LimitOpen != 0)))
+            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true && rail.LimitOpen != 0) || ncOffBlocked))
             throw AppException.Conflict("Chưa thể chạy khung: chưa nhận trạng thái NC từ ESP, hoặc bảo vệ đang bật và có biên hở.");
         stamp?.Invoke(rail);
         if (rackStep == RackStep.Teach && rail.FarmingRowId != null

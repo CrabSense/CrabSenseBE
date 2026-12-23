@@ -36,6 +36,19 @@ public class RailDeviceFlowTests
     }
 
     [Fact]
+    public async Task Automatic_schedule_is_not_queued_when_nc_protection_is_off()
+    {
+        var farm = await Farm.CreateAsync("motion-nc-schedule-off", homed: true);
+        var rail = await farm.Rail();
+        rail.LimitsEnabled = false;
+        await farm.Db.SaveChangesAsync();
+
+        await farm.FarmAdmin.Awaiting(a => a.RunScheduleNowAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+
+        (await farm.Rail()).CurrentKind.Should().BeNull();
+    }
+
+    [Fact]
     public async Task A_finished_round_queues_only_missing_boxes_once_and_alerts_after_makeup_fails()
     {
         var farm = await Farm.CreateAsync("makeup", homed: true, boxes: 2);
