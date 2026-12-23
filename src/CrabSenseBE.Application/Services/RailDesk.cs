@@ -731,6 +731,24 @@ public sealed partial class RailDesk
             (rig, role) => enabled ? rig.RequestRelease(role) : rig.RequestHold(role), ct, rackStep: RackStep.MotorMode);
     }
 
+    public async Task SetLimitSwitchesAsync(Guid railId, string action, CancellationToken ct = default)
+    {
+        await RequireSetupAsync(railId, ct);
+        var status = await StatusAsync(railId, ct);
+        if (!status.Online)
+            throw AppException.Conflict("Khung ray đang mất kết nối.");
+        if (status.LimitsEnabled is null || status.LimitOpen is null)
+            throw AppException.Conflict("Controller chưa báo trạng thái bốn công tắc. Kiểm tra firmware và Kiosk.");
+        if (action is "on" or "off" && status.LimitOpen != 0)
+            throw AppException.Conflict("Chưa đổi được bảo vệ: công tắc đang hở ở " +
+                string.Join(", ", new[] { (1, "trái"), (2, "phải"), (4, "dưới"), (8, "trên") }
+                    .Where(item => (status.LimitOpen.Value & item.Item1) != 0).Select(item => "biên " + item.Item2)) + ".");
+        if (action == "reset" && (status.LimitsEnabled != true || status.LimitOpen != 0))
+            throw AppException.Conflict("Chỉ xóa lỗi khi bảo vệ đã bật và cả bốn công tắc đã đóng.");
+        await ChangeAsync(railId, manage: true,
+            (rig, role) => rig.RequestLimitSwitches(role, action), ct);
+    }
+
     /// <summary>Quản trị viên trại xác nhận khung đã về gốc khi không có tin báo từ mạch.</summary>
     public Task MarkHomedAsync(Guid railId, CancellationToken ct = default)
         => ChangeAsync(railId, manage: true,
@@ -1225,6 +1243,15 @@ public sealed partial class RailDesk
             return null;
         }
         if (pendingRackMove && !(await MapStatusAsync(rail, 0, ct)).Online) return null;
+        // Không giao bất kỳ việc có chuyển động nào khi ESP chưa xác nhận bảo vệ NC.
+        // Giữ việc để tiếp tục sau khi sửa dây và bật bảo vệ; lệnh Dừng vẫn được giao.
+        if (rail.CurrentKind is "home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup"
+            && (rail.LimitsEnabled != true || rail.LimitOpen != 0))
+        {
+            if (heartbeat)
+                await _uow.SaveChangesAsync(ct);
+            return null;
+        }
         var lease = rail.CurrentKind is not null && rail.CurrentPhase is null or "moving";
         if (lease)
         {
@@ -1323,9 +1350,11 @@ public sealed partial class RailDesk
         if (evt == "limits")
         {
             _uow.CameraRails.Update(rail);
-            if (rail.LimitsEnabled == true && rail.LimitOpen is > 0 && _alerts is not null)
+            if (rail.LimitOpen is > 0 && _alerts is not null)
                 await _alerts.RaiseOnceAsync("rail_limit", "CameraRail", rail.Id.ToString("D"),
-                    "Công tắc hành trình khung " + rail.Code + " đang tác động hoặc dây bị hở. ESP đã dừng chuyển động; kiểm tra bốn công tắc trước khi chạy lại.",
+                    "Công tắc hành trình khung " + rail.Code + " đang tác động hoặc dây bị hở. " +
+                    (rail.LimitsEnabled == true ? "ESP đã khóa chuyển động. " : "Bảo vệ công tắc đang tắt; không chạy ray. ") +
+                    "Kiểm tra bốn công tắc trước khi chạy lại.",
                     NotificationTypeCodes.RailCaptureFailed, rail.FarmingAreaId,
                     new Dictionary<string, string?> { ["targetType"] = "cameraRail", ["targetId"] = rail.Id.ToString("D") }, ct);
             else if (rail.LimitOpen == 0 && _alerts is not null)
@@ -1373,6 +1402,11 @@ public sealed partial class RailDesk
         if (evt == "homed") rail.FaultReason = null;
         var rig = await LoadRigAsync(rail, ct);
         var makeupBox = evt is "fail" or "fault" && rig.Current?.Kind == "makeup" ? rig.Current.BoxId : null;
+        if (evt == "limits_applied" && rig.Current?.Kind is string limitKind
+            && ((limitKind == "limits_on" && report.LimitsEnabled != true)
+                || (limitKind == "limits_off" && report.LimitsEnabled != false)
+                || (limitKind == "limits_reset" && (report.LimitsEnabled != true || report.LimitOpen != 0))))
+            throw AppException.Conflict("ESP chưa xác nhận trạng thái công tắc hành trình.");
         var decision = evt switch
         {
             "stopped" => rig.MarkStoppedAtBox(),
@@ -1385,6 +1419,7 @@ public sealed partial class RailDesk
             "unhomed" => rig.LoseOrigin(),
             "released" => rig.NoteReleased(),
             "locked" => rig.NoteLocked(),
+            "limits_applied" => rig.FinishLimitSwitches(),
             _ => throw AppException.BadRequest("BR-77")
         };
         if (!decision.Ok && decision.Code is not ("BR-84" or "BR-85"))
@@ -1582,6 +1617,10 @@ public sealed partial class RailDesk
         var decision = act(rig, role);
         if (!decision.Ok && decision.Code != saveCodes)
             throw AppException.BadRequest(decision.Code);
+        if (rail.OperationMode == CameraRail.Hardware
+            && rig.Current?.Kind is ("home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup")
+            && (rail.LimitsEnabled != true || rail.LimitOpen != 0))
+            throw AppException.Conflict("Chưa thể chạy khung: bật bảo vệ công tắc NC và kiểm tra cả bốn biên đều đóng.");
         stamp?.Invoke(rail);
         if (rackStep == RackStep.Teach && rail.FarmingRowId != null
             && rig.Slots.Where(s => s.StopStatus == "valid").GroupBy(s => (s.StopX, s.StopZ)).Any(g => g.Count() > 1))
@@ -1840,7 +1879,7 @@ public sealed partial class RailDesk
         open.Gap = rig.GapOpen;
         open.Phase = code switch
         {
-            "BR-77" or "homed" or "moved" or "released" or "locked" => "done",
+            "BR-77" or "homed" or "moved" or "released" or "locked" or "limits_applied" => "done",
             "failed" => "failed",
             "BR-84" => "gap",
             "BR-85" => "fault",

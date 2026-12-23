@@ -360,6 +360,18 @@ public sealed class RailsController : ControllerBase
         return Ok(ApiResponse.Ok());
     }
 
+    [HttpPost("{id:guid}/limit-switches")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> LimitSwitches(Guid id, [FromBody] LimitSwitchesBody body, CancellationToken ct)
+    {
+        if (body.Action is not ("on" or "off" or "reset"))
+            return BadRequest(ApiResponse.Fail("Chỉ chấp nhận on, off hoặc reset."));
+        await _desk.SetLimitSwitchesAsync(id, body.Action, ct);
+        return Accepted(ApiResponse.Ok());
+    }
+
+    public sealed record LimitSwitchesBody(string Action);
+
     [HttpPost("{id:guid}/capture-requests")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Capture(Guid id, [FromBody] CaptureBody body, CancellationToken ct)

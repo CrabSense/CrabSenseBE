@@ -15,6 +15,31 @@ namespace CrabSenseBE.UnitTests.Application;
 public class RailDeviceFlowTests
 {
     [Fact]
+    public async Task Motion_requires_enabled_nc_protection_and_all_four_closed_switches()
+    {
+        var farm = await Farm.CreateAsync("motion-nc", homed: true);
+        var rail = await farm.Rail();
+        rail.LimitsEnabled = false;
+        await farm.Db.SaveChangesAsync();
+
+        await farm.FarmAdmin.Awaiting(a => a.JogAsync(farm.RailId, "x", 5))
+            .Should().ThrowAsync<AppException>();
+        (await farm.Rail()).CurrentKind.Should().BeNull();
+
+        rail.LimitsEnabled = true;
+        rail.LimitOpen = 2;
+        await farm.Db.SaveChangesAsync();
+        await farm.FarmAdmin.Awaiting(a => a.HomeAsync(farm.RailId))
+            .Should().ThrowAsync<AppException>();
+        (await farm.Rail()).CurrentKind.Should().BeNull();
+
+        rail.LimitOpen = 0;
+        await farm.Db.SaveChangesAsync();
+        await farm.FarmAdmin.JogAsync(farm.RailId, "x", 5);
+        (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!.Kind.Should().Be("manual");
+    }
+
+    [Fact]
     public async Task A_finished_round_queues_only_missing_boxes_once_and_alerts_after_makeup_fails()
     {
         var farm = await Farm.CreateAsync("makeup", homed: true, boxes: 2);
@@ -183,6 +208,7 @@ public class RailDeviceFlowTests
         (await farm.FarmAdmin.StatusAsync(farm.RailId)).ErrorReason.Should().Be("Kẹt");
         await farm.Device.JobForDeviceAsync(farm.DeviceCode);
 
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "limits", LimitsEnabled: false, LimitOpen: 0));
         await farm.FarmAdmin.SetZeroAsync(farm.RailId);
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         job.Kind.Should().Be("setzero");
@@ -242,6 +268,29 @@ public class RailDeviceFlowTests
     }
 
     [Fact]
+    public async Task Limit_switches_refuse_an_open_pin_and_change_only_after_esp_confirms()
+    {
+        var farm = await Farm.CreateAsync("limitui", homed: true);
+        await farm.Device.JobForDeviceAsync(farm.DeviceCode);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "limits", LimitsEnabled: false, LimitOpen: 2));
+        await farm.FarmAdmin.Awaiting(a => a.SetLimitSwitchesAsync(farm.RailId, "on"))
+            .Should().ThrowAsync<AppException>();
+        (await farm.Rail()).CurrentKind.Should().BeNull();
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "limits", LimitsEnabled: false, LimitOpen: 0));
+        await farm.FarmAdmin.SetLimitSwitchesAsync(farm.RailId, "on");
+        var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
+        job.Kind.Should().Be("limits_on");
+        (await farm.FarmAdmin.StatusAsync(farm.RailId)).LimitsEnabled.Should().BeFalse();
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "limits_applied",
+            RunId: job.RunId, LimitsEnabled: true, LimitOpen: 0));
+        var status = await farm.FarmAdmin.StatusAsync(farm.RailId);
+        status.LimitsEnabled.Should().BeTrue();
+        status.CurrentKind.Should().BeNull();
+        (await farm.Db.RailCaptureRuns.SingleAsync(x => x.Kind == "limits_on")).Phase.Should().Be("done");
+    }
+
+    [Fact]
     public async Task Set_zero_ends_hand_mode_and_board_reports_keep_the_mode_in_step()
     {
         var farm = await Farm.CreateAsync("handzero", homed: true);
@@ -250,6 +299,7 @@ public class RailDeviceFlowTests
         (await farm.Rail()).MotorsReleased.Should().BeTrue();
         (await farm.Rail()).IsHomed.Should().BeFalse();
 
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "limits", LimitsEnabled: false, LimitOpen: 0));
         await farm.FarmAdmin.SetZeroAsync(farm.RailId);
         var job = (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!;
         await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "homed", RunId: job.RunId, X: 0, Z: 0));
@@ -773,6 +823,10 @@ public class RailDeviceFlowTests
                 admin.Id, farmAdmin.Id, manager.Id, boxRows.Select(x => x.Id).ToList());
             var railId = await farm.Admin.RegisterAsync(area.Id, device.Id, "RAY-" + mark, null, null);
             farm = farm with { RailId = railId };
+            var controller = await farm.Rail();
+            controller.LimitsEnabled = true;
+            controller.LimitOpen = 0;
+            await db.SaveChangesAsync();
             await farm.FarmAdmin.SetLimitsAsync(railId, 800, 600);
             for (var i = 0; i < boxRows.Count; i++)
             {

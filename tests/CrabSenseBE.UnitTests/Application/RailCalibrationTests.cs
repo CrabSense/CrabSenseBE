@@ -23,7 +23,7 @@ public class RailCalibrationTests : IDisposable
         DeviceType = "esp32-rail", DeviceCode = "RailCam-CAL", MacAddress = "10:20:30:40:AA:11",
         Status = DeviceStatus.Online, EdgeState = "Approved", LastSeenAt = DateTime.UtcNow
     };
-    private readonly CameraRail rail = new() { Code = "A1", TierCount = 3, ColumnCount = 5 };
+    private readonly CameraRail rail = new() { Code = "A1", TierCount = 3, ColumnCount = 5, LimitsEnabled = true, LimitOpen = 0 };
     private readonly AppUser admin = new() { Role = UserRole.FarmAdministrator, IsActive = true };
     private readonly RailBoxSlot[] slots;
     private RailDesk Owner(IConfiguration? configuration = null) => new(new UnitOfWork(db),

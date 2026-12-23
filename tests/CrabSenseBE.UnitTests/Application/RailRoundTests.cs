@@ -599,6 +599,10 @@ public class RailRoundTests
         await db.SaveChangesAsync();
         var railId = await new RailDesk(new UnitOfWork(db), new FixedUser(admin.Id))
             .RegisterAsync(area.Id, device.Id, "RAY-" + mark);
+        var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
+        rail.LimitsEnabled = true;
+        rail.LimitOpen = 0;
+        await db.SaveChangesAsync();
         var desk = new RailDesk(new UnitOfWork(db), new FixedUser(farmAdmin.Id));
         await desk.SetLimitsAsync(railId, 800, 600);
         for (var i = 0; i < boxRows.Count; i++)

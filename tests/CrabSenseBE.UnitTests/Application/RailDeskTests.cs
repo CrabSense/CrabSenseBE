@@ -133,6 +133,7 @@ public class RailDeskTests
 
         var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-01");
         var desk = Desk(db, owner.Id);
+        await EnableNcAsync(db, railId);
         await desk.SetLimitsAsync(railId, 800, 600);
 
         await desk.JogAsync(railId, "x", 10);
@@ -173,6 +174,7 @@ public class RailDeskTests
         await db.SaveChangesAsync();
 
         var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-02");
+        await EnableNcAsync(db, railId);
         await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
@@ -214,6 +216,7 @@ public class RailDeskTests
         await db.SaveChangesAsync();
 
         var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-03");
+        await EnableNcAsync(db, railId);
         await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
@@ -281,6 +284,7 @@ public class RailDeskTests
         await db.SaveChangesAsync();
 
         var railId = await Desk(db, admin.Id).RegisterAsync(area.Id, device.Id, "RAY-09");
+        await EnableNcAsync(db, railId);
         await Desk(db, farmAdmin.Id).SetLimitsAsync(railId, 800, 600);
         await Desk(db, farmAdmin.Id).AssignSlotAsync(railId, box.Id, 0, 0);
         await Desk(db, farmAdmin.Id).ConfirmStopAsync(railId, box.Id, 100, 100);
@@ -501,6 +505,7 @@ public class RailDeskTests
         var desk = Desk(db, owner.Id);
         var railId = await platform.RegisterAsync(
             first.Id, null, "RAY-M", oldKiosk.Id, controllerCode: "RailCam-Move");
+        await EnableNcAsync(db, railId);
         await desk.SetRowAsync(railId, row.Id);
         await desk.SetLimitsAsync(railId, 800, 600);
         await desk.AssignSlotAsync(railId, box.Id, 0, 0);
@@ -556,6 +561,14 @@ public class RailDeskTests
         (await desk.PlatformListAsync()).Single().MaxX.Should().Be(820);
         await desk.Awaiting(d => d.RegisterAsync(area.Id, null, "RAY-BAD", controllerCode: "RailCam-BAD",
             maxX: 10, maxZ: 800)).Should().ThrowAsync<AppException>().WithMessage("BR-75");
+    }
+
+    private static async Task EnableNcAsync(AppDbContext db, Guid railId)
+    {
+        var rail = await db.CameraRails.SingleAsync(x => x.Id == railId);
+        rail.LimitsEnabled = true;
+        rail.LimitOpen = 0;
+        await db.SaveChangesAsync();
     }
 
     private sealed class FixedUser(Guid userId) : ICurrentUserService
