@@ -45,8 +45,9 @@ public sealed partial class RailDesk
             : needsMac ? "NoBoard"
             : boardState is "Unprovisioned" or "Pending" ? boardState
             : kioskState == "Offline" ? "KioskOffline"
-            : kioskState == "Warning" ? "KioskDelayed"
             : device.LastSeenAt == null ? "Waiting"
+            : boardState == "Offline" ? "Offline"
+            : kioskState == "Warning" && (device.EdgeState is "Approved" or "Online") ? "KioskDelayed"
             : boardState == "Warning" ? "Delayed"
             : boardState == "Online" && (device.EdgeState is "Approved" or "Online") ? "Online" : "Offline";
         var idle = rail.IsEnabled && rail.CurrentKind == null;
@@ -55,7 +56,7 @@ public sealed partial class RailDesk
             && (!linked || (needsMac && device.CredentialHash == null && device.PendingSecret == null));
         return new(rail.Id, device?.Id, device?.DeviceCode, boardState, device?.LastSeenAt,
             rail.KioskId, device?.KioskId, kiosk?.Code, kioskState, kiosk?.LastSeenAt,
-            state, state == "Online", canLink, needsMac, idle && state == "Pending");
+            state, state is "Online" or "Delayed" or "KioskDelayed", canLink, needsMac, idle && state == "Pending");
     }
 
     public async Task<IReadOnlyList<RailConnection>> ConnectionsAsync(CancellationToken ct = default)
