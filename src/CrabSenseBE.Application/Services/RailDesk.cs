@@ -946,7 +946,7 @@ public sealed partial class RailDesk
             {
                 rail.JogAxis = axis;
                 rail.JogDistanceMm = distance;
-            }, rackStep: RackStep.StandaloneOnly);
+            }, rackStep: RackStep.Jog);
     }
 
     // 2026-12-01 10:33 (+07): đưa camera tới tọa độ (mm). Mạch chạy hai trục cùng lúc theo đường thẳng.
@@ -1246,7 +1246,8 @@ public sealed partial class RailDesk
         var ncOffBlocked = rail.LimitsEnabled == false
             && !(rail.CurrentKind is "manual" or "goto" || rail.CurrentKind == "home" && rail.IsHomed);
         if (rail.CurrentKind is "home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup"
-            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true && rail.LimitOpen != 0) || ncOffBlocked))
+            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
+                && (rail.LimitOpen is null || (rail.CurrentKind != "manual" && rail.LimitOpen != 0))) || ncOffBlocked))
         {
             if (heartbeat)
                 await _uow.SaveChangesAsync(ct);
@@ -1625,7 +1626,8 @@ public sealed partial class RailDesk
             && !(rig.Current?.Kind is "manual" or "goto" || rig.Current?.Kind == "home" && rail.IsHomed);
         if (rail.OperationMode == CameraRail.Hardware
             && rig.Current?.Kind is ("home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup")
-            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true && rail.LimitOpen != 0) || ncOffBlocked))
+            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
+                && (rail.LimitOpen is null || (rig.Current?.Kind != "manual" && rail.LimitOpen != 0))) || ncOffBlocked))
             throw AppException.Conflict("Chưa thể chạy khung: chưa nhận trạng thái NC từ ESP, hoặc bảo vệ đang bật và có biên hở.");
         stamp?.Invoke(rail);
         if (rackStep == RackStep.Teach && rail.FarmingRowId != null

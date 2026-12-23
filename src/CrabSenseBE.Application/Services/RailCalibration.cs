@@ -50,7 +50,7 @@ public sealed record RailGridCalibration(
 
 public sealed partial class RailDesk
 {
-    private enum RackStep { None, Home, MotorMode, Move, BoxMove, Teach, Grid, Settings, Cancel, StandaloneOnly }
+    private enum RackStep { None, Home, MotorMode, Jog, Move, BoxMove, Teach, Grid, Settings, Cancel, StandaloneOnly }
 
     // Same tolerance used by the Kiosk before taking a photo.
     private static bool ArrivedAtTarget(CameraRail rail, RailReport report)
@@ -111,6 +111,7 @@ public sealed partial class RailDesk
             throw AppException.Conflict("Chờ Kiosk và controller của ray trực tuyến.");
         if (step == RackStep.MotorMode) return;
         if (rig.MotorsReleased) throw AppException.Conflict(RailRig.ReleasedMessage);
+        if (step == RackStep.Jog) return;
         if (step == RackStep.Home)
         {
             rig.StopSchedule(role);
