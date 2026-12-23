@@ -563,8 +563,6 @@ RemainingQuantity =
                 context.ResponsibleManager.Id ||
             context.Assignment.AssignedByUserId !=
                 context.AcceptedInspection.ResponsibleManagerId ||
-            context.Assignment.TargetQuantity !=
-                context.AcceptedInspection.TargetQuantity ||
             context.Assignment.TargetQuantity <= 0)
         {
             throw new InvalidOperationException(
