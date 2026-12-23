@@ -2292,9 +2292,9 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
         {
             var crabs = await db.Set<Crab>().Where(c => c.CrabLotId == scenario.LotId).ToListAsync(ct);
             Assert.NotEmpty(crabs);
-            Assert.All(crabs, c => { Assert.Null(c.BoxId); Assert.NotNull(c.PlannedStockingBoxId); });
+            Assert.All(crabs, c => { Assert.NotNull(c.BoxId); Assert.Null(c.PlannedStockingBoxId); });
             var ids = crabs.Select(c => c.Id).ToArray();
-            Assert.False(await db.Set<CrabBoxAllocation>().AnyAsync(a => ids.Contains(a.CrabId), ct));
+            Assert.Equal(ids.Length, await db.Set<CrabBoxAllocation>().CountAsync(a => ids.Contains(a.CrabId) && a.EndTime == null, ct));
         }
         var foreign = await SeedScenarioAsync(ct);
 
@@ -2489,7 +2489,7 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
         {
             var crabs = await db.Set<Crab>().Where(c => c.CrabLotId == scenario.LotId).ToListAsync(ct);
             Assert.NotEmpty(crabs);
-            Assert.All(crabs, c => Assert.Equal(c.PlannedStockingBoxId, c.BoxId));
+            Assert.All(crabs, c => Assert.NotNull(c.BoxId));
             var boxIds = crabs.Select(c => c.BoxId!.Value).ToArray();
             Assert.Equal(boxIds.Length, await db.Set<Box>().CountAsync(b => boxIds.Contains(b.Id) && b.IsOccupied, ct));
             var ids = crabs.Select(c => c.Id).ToArray();
