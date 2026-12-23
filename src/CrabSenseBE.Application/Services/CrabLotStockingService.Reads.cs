@@ -170,8 +170,8 @@ var response =
 
                 UserRole.FarmStaff =>
                     assignments.Where(assignment =>
-                        assignment.AssignedStaffUserId ==
-                            actorId),
+                        (assignment.ActiveStaffUserIds == null && assignment.AssignedStaffUserId == actorId) ||
+                        (assignment.ActiveStaffUserIds != null && assignment.ActiveStaffUserIds.Contains(actorId))),
 
                 _ => throw AppException.Forbidden(
                     "The current account cannot access " +
@@ -487,8 +487,8 @@ RemainingQuantity =
             ResponsibleManagerId =
                 assignment.AssignedByUserId,
 
-            AssignedStaffUserId =
-                assignment.AssignedStaffUserId,
+            AssignedStaffUserId = assignment.AssignedStaffUserId,
+            ActiveStaffUserIds = assignment.ActiveStaffUserIds ?? [assignment.AssignedStaffUserId],
 
             TargetQuantity =
     progress.TargetQuantity,

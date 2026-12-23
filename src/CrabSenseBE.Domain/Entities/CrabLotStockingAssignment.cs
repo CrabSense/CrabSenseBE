@@ -59,6 +59,42 @@ public class CrabLotStockingAssignment : BaseEntity
     /// </summary>
     public Guid AssignedStaffUserId { get; private set; }
 
+    // Null denotes a legacy single-person assignment. An empty array revokes all access.
+    public Guid[]? ActiveStaffUserIds { get; private set; }
+
+    public bool HasActiveStaff(Guid userId) => userId != Guid.Empty &&
+        (ActiveStaffUserIds is null ? AssignedStaffUserId == userId : ActiveStaffUserIds.Contains(userId));
+
+    public void UpdateStaffTeam(CrabLot lot, Guid managerId, Guid[] staffIds, DateTime at, bool changeLead)
+    {
+        EnsureMatchingLot(lot);
+        EnsureResponsibleManager(managerId);
+        if (Status is not (CrabLotStockingAssignmentStatus.Assigned or CrabLotStockingAssignmentStatus.InProgress))
+            throw new InvalidOperationException("Không thể đổi nhân viên khi đang duyệt hoặc đã hoàn tất.");
+        if (staffIds.Any(id => id == Guid.Empty || id == managerId) || staffIds.Distinct().Count() != staffIds.Length)
+            throw new ArgumentException("Danh sách nhân viên không hợp lệ.");
+        ValidateMutationTimestamp(at, nameof(at));
+        if (changeLead && staffIds.Length > 0 && !staffIds.Contains(AssignedStaffUserId))
+        {
+            AssignedStaffUser = null;
+            AssignedStaffUserId = staffIds[0];
+        }
+        ActiveStaffUserIds = staffIds.ToArray();
+        UpdatedAt = at;
+        ConcurrencyVersion = GetNextConcurrencyVersion();
+    }
+
+    public void InitializeStaffTeam(Guid[] staffIds)
+    {
+        if (Status != CrabLotStockingAssignmentStatus.Assigned || ConcurrencyVersion != 0 ||
+            ActiveStaffUserIds is not null || staffIds.Length == 0 ||
+            staffIds[0] != AssignedStaffUserId ||
+            staffIds.Any(id => id == Guid.Empty || id == AssignedByUserId) ||
+            staffIds.Distinct().Count() != staffIds.Length)
+            throw new ArgumentException("Danh sách nhân viên không hợp lệ.");
+        ActiveStaffUserIds = staffIds.ToArray();
+    }
+
     /// <summary>
     /// Number of live crabs established by the accepted report.
     ///
@@ -287,6 +323,7 @@ public class CrabLotStockingAssignment : BaseEntity
         var nextVersion = GetNextConcurrencyVersion();
 
         AssignedStaffUserId = replacementStaffUserId;
+        ActiveStaffUserIds = null;
 
         FarmingAreaId = replacementFarmingAreaId;
 
@@ -334,7 +371,7 @@ public class CrabLotStockingAssignment : BaseEntity
             staffUserId,
             nameof(staffUserId));
 
-        if (staffUserId != AssignedStaffUserId)
+        if (!HasActiveStaff(staffUserId))
         {
             throw new InvalidOperationException(
                 "Only the assigned Staff may start stocking.");
@@ -392,7 +429,7 @@ public void RecordRegistration(
         staffUserId,
         nameof(staffUserId));
 
-    if (staffUserId != AssignedStaffUserId)
+    if (!HasActiveStaff(staffUserId))
     {
         throw new InvalidOperationException(
             "Only the assigned Staff may register crabs.");

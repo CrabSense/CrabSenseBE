@@ -130,8 +130,7 @@ internal sealed class CrabLotStockingCapacityGuard
         ct.ThrowIfCancellationRequested();
 
         if (staffContext.Staff.Id == Guid.Empty ||
-            staffContext.Assignment.AssignedStaffUserId !=
-                staffContext.Staff.Id ||
+            !staffContext.Assignment.HasActiveStaff(staffContext.Staff.Id) ||
             staffContext.Assignment.AssignedByUserId !=
                 staffContext.ResponsibleManager.Id ||
             staffContext.Membership.StaffUserId !=

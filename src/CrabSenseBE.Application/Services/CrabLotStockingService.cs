@@ -371,8 +371,8 @@ public sealed partial class CrabLotStockingService
             AssignedByUserId =
                 assignment.AssignedByUserId,
 
-            AssignedStaffUserId =
-                assignment.AssignedStaffUserId,
+            AssignedStaffUserId = assignment.AssignedStaffUserId,
+            ActiveStaffUserIds = assignment.ActiveStaffUserIds ?? [assignment.AssignedStaffUserId],
 
             TargetQuantity =
                 assignment.TargetQuantity,

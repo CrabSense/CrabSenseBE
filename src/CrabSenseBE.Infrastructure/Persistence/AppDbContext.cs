@@ -1616,6 +1616,7 @@ public class AppDbContext : DbContext
                 .IsRequired(false);
 
             // One canonical stocking assignment per lot and execution area.
+            entity.Property(x => x.ActiveStaffUserIds).HasColumnType("uuid[]");
             entity.HasIndex(x => new { x.CrabLotId, x.FarmingAreaId })
                 .IsUnique()
                 .HasDatabaseName("UX_CrabLotStockingAssignments_Lot_Area");

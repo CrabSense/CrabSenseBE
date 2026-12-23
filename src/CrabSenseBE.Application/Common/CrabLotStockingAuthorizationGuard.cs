@@ -152,7 +152,8 @@ internal sealed class CrabLotStockingAuthorizationGuard
     public async Task<AuthorizedCrabLotStockingManagerContext>
         RequireResponsibleManagerAsync(
             Guid crabLotId,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            bool allowActive = false)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -170,11 +171,9 @@ internal sealed class CrabLotStockingAuthorizationGuard
                     crabLotId,
                     ct);
 
-        var eligibility =
-            await _eligibilityGuard
-                .RequirePreStartEligibilityAsync(
-                    lotContext.Lot,
-                    ct);
+        var eligibility = allowActive && lotContext.Lot.StockedAt.HasValue
+            ? await _eligibilityGuard.RequireActiveEligibilityAsync(lotContext.Lot, ct)
+            : await _eligibilityGuard.RequirePreStartEligibilityAsync(lotContext.Lot, ct);
 
         if (eligibility.CrabLotId != crabLotId ||
             lotContext.Lot.Id != crabLotId)
@@ -608,7 +607,7 @@ internal sealed class CrabLotStockingAuthorizationGuard
                 crabLotId, ct, allowedAreaIds.Single());
 
         if (assignment is null ||
-            assignment.AssignedStaffUserId != staff.Id)
+            !assignment.HasActiveStaff(staff.Id))
         {
             throw AppException.Forbidden(
                 "The current Farm Staff is not assigned " +

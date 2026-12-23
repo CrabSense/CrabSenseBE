@@ -2461,6 +2461,37 @@ public async Task
 }
 
 
+    [Fact]
+    public async Task StockingTeam_SharedTargetAndRevocation()
+    {
+        var f = new Fixture();
+        f.MoveStaffBToAreaA();
+        f.UseActor(f.ResponsibleManager);
+        var request = f.CreateAssignRequest(f.StaffA, f.AreaA);
+        request.StaffUserIds = [f.StaffA.Id, f.StaffB.Id];
+        await f.Service.AssignStockingAsync(f.Lot.Id, request);
+        var assignment = f.StockingAssignments.Single();
+        assignment.HasActiveStaff(f.StaffA.Id).Should().BeTrue();
+        assignment.HasActiveStaff(f.StaffB.Id).Should().BeTrue();
+        f.UseActor(f.StaffB);
+        await f.Service.StartStockingAsync(f.Lot.Id, f.CreateStartRequest());
+        var registration = f.CreateRegistrationRequest();
+        f.SetLastImageOwner(f.StaffB.Id);
+        await f.Service.RegisterCrabsAsync(f.Lot.Id, registration);
+        f.UseActor(f.ResponsibleManager);
+        await f.Service.UpdateStockingTeamAsync(f.Lot.Id, new UpdateStockingTeamRequest
+        {
+            FarmingAreaId = f.AreaA.Id, StaffUserIds = [f.StaffA.Id],
+            ExpectedLotVersion = f.Lot.ConcurrencyVersion,
+            ExpectedAssignmentVersion = assignment.ConcurrencyVersion
+        });
+        assignment.HasActiveStaff(f.StaffB.Id).Should().BeFalse();
+        f.UseActor(f.StaffB);
+        var denied = await Assert.ThrowsAsync<AppException>(() =>
+            f.Service.RegisterCrabsAsync(f.Lot.Id, f.CreateRegistrationRequest()));
+        denied.StatusCode.Should().Be(403);
+    }
+
     private sealed class Fixture
     {
 
@@ -2836,6 +2867,9 @@ public async Task
 
             UnitOfWork.SetupSerializableExecution<
                 ApiResponse<CrabLotStockingOperationDto>>();
+            UnitOfWork.SetupSerializableExecution<ApiResponse<CrabLotStockingAssignmentDto>>();
+            UnitOfWork.Setup(x => x.CrabLotStockingSummaries)
+                .Returns(CreateRepository(new List<CrabLotStockingSummary>()).Object);
 
             UnitOfWork.SetupSerializableExecution<
                 ApiResponse<CrabLotStockingDetailDto>>();
@@ -2889,6 +2923,14 @@ public async Task
                 OwningFarmAdministratorId =
                     Administrator.Id
             };
+        }
+
+        public void SetLastImageOwner(Guid id) => _registrationImages.Last().UploadedBy = id;
+
+        public void MoveStaffBToAreaA()
+        {
+            StaffMemberships.RemoveAll(x => x.StaffUserId == StaffB.Id);
+            StaffMemberships.Add(CreateStaffMembership(StaffB, ResponsibleManager, AreaA));
         }
 
         private FarmStaffAssignment

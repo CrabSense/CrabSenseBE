@@ -51,6 +51,7 @@ public sealed partial class CrabLotStockingService
             transactionCt => AssignStockingCoreAsync(
                 crabLotId,
                 staffUserId,
+                request.StaffUserIds ?? [staffUserId],
                 farmingAreaId,
                 expectedLotVersion,
                 notes,
@@ -98,7 +99,7 @@ public sealed partial class CrabLotStockingService
                     ["targetId"] = details.CrabLotId.ToString(),
                 },
                 ct: CancellationToken.None,
-                recipientUserIds: [assignment.AssignedStaffUserId]);
+                recipientUserIds: assignment.ActiveStaffUserIds ?? [assignment.AssignedStaffUserId]);
         }
         catch (Exception exception)
         {
@@ -126,6 +127,7 @@ public sealed partial class CrabLotStockingService
         AssignStockingCoreAsync(
             Guid crabLotId,
             Guid staffUserId,
+            Guid[] staffIds,
             Guid farmingAreaId,
             uint expectedLotVersion,
             string? notes,
@@ -185,6 +187,12 @@ public sealed partial class CrabLotStockingService
                     farmingAreaId,
                     ct);
 
+        if (staffIds.Length == 0 || staffIds[0] != staffUserId ||
+            staffIds.Distinct().Count() != staffIds.Length)
+            throw AppException.BadRequest("Danh sách nhân viên không hợp lệ.");
+        foreach (var id in staffIds.Skip(1))
+            await _authorizationGuard.RequireEligibleStaffAsync(managerContext, id, farmingAreaId, ct);
+
         // 5. Verify that stocking can begin in at least one box.
         //
         // This observation does not reserve boxes.
@@ -240,6 +248,8 @@ public sealed partial class CrabLotStockingService
         {
             throw AppException.Conflict(ex.Message);
         }
+
+        if (staffIds.Length > 1) assignment.InitializeStaffTeam(staffIds);
 
         // 8. Verify the newly created domain assignment
         // against the canonical accepted inspection.

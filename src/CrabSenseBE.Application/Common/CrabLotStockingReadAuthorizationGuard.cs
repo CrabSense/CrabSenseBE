@@ -38,7 +38,7 @@ internal sealed record AuthorizedCrabLotStockingReadContext(
 
     public bool IsAssignedStaff =>
         Actor.Role == UserRole.FarmStaff &&
-        Actor.Id == Assignment.AssignedStaffUserId;
+        Assignment.HasActiveStaff(Actor.Id);
 }
 
 /// <summary>
@@ -325,7 +325,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
         // Do not disclose whether an unrelated Staff
         // member's requested stocking task exists.
         if (assignment is null ||
-            assignment.AssignedStaffUserId != actor.Id)
+            !assignment.HasActiveStaff(actor.Id))
         {
             throw AppException.Forbidden(
                 "The current Farm Staff is not authorized " +
