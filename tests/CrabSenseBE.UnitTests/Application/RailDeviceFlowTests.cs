@@ -43,9 +43,9 @@ public class RailDeviceFlowTests
         rail.LimitsEnabled = false;
         await farm.Db.SaveChangesAsync();
 
-        await farm.FarmAdmin.Awaiting(a => a.RunScheduleNowAsync(farm.RailId)).Should().ThrowAsync<AppException>();
+        await farm.FarmAdmin.RunScheduleNowAsync(farm.RailId);
 
-        (await farm.Rail()).CurrentKind.Should().BeNull();
+        (await farm.Device.JobForDeviceAsync(farm.DeviceCode)).Should().BeNull();
     }
 
     [Fact]
