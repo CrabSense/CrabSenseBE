@@ -739,7 +739,7 @@ public sealed partial class RailDesk
             throw AppException.Conflict("Khung ray đang mất kết nối.");
         if (status.LimitsEnabled is null || status.LimitOpen is null)
             throw AppException.Conflict("Controller chưa báo trạng thái bốn công tắc. Kiểm tra firmware và Kiosk.");
-        if (action is "on" or "off" && status.LimitOpen != 0)
+        if (action == "on" && status.LimitOpen != 0)
             throw AppException.Conflict("Chưa đổi được bảo vệ: công tắc đang hở ở " +
                 string.Join(", ", new[] { (1, "trái"), (2, "phải"), (4, "dưới"), (8, "trên") }
                     .Where(item => (status.LimitOpen.Value & item.Item1) != 0).Select(item => "biên " + item.Item2)) + ".");
@@ -1246,7 +1246,7 @@ public sealed partial class RailDesk
         // Không giao bất kỳ việc có chuyển động nào khi ESP chưa xác nhận bảo vệ NC.
         // Giữ việc để tiếp tục sau khi sửa dây và bật bảo vệ; lệnh Dừng vẫn được giao.
         if (rail.CurrentKind is "home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup"
-            && (rail.LimitsEnabled != true || rail.LimitOpen != 0))
+            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true && rail.LimitOpen != 0)))
         {
             if (heartbeat)
                 await _uow.SaveChangesAsync(ct);
@@ -1619,8 +1619,8 @@ public sealed partial class RailDesk
             throw AppException.BadRequest(decision.Code);
         if (rail.OperationMode == CameraRail.Hardware
             && rig.Current?.Kind is ("home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup")
-            && (rail.LimitsEnabled != true || rail.LimitOpen != 0))
-            throw AppException.Conflict("Chưa thể chạy khung: bật bảo vệ công tắc NC và kiểm tra cả bốn biên đều đóng.");
+            && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true && rail.LimitOpen != 0)))
+            throw AppException.Conflict("Chưa thể chạy khung: chưa nhận trạng thái NC từ ESP, hoặc bảo vệ đang bật và có biên hở.");
         stamp?.Invoke(rail);
         if (rackStep == RackStep.Teach && rail.FarmingRowId != null
             && rig.Slots.Where(s => s.StopStatus == "valid").GroupBy(s => (s.StopX, s.StopZ)).Any(g => g.Count() > 1))

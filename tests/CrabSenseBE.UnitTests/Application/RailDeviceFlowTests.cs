@@ -15,28 +15,24 @@ namespace CrabSenseBE.UnitTests.Application;
 public class RailDeviceFlowTests
 {
     [Fact]
-    public async Task Motion_requires_enabled_nc_protection_and_all_four_closed_switches()
+    public async Task Motion_allows_manual_jog_with_nc_off_but_blocks_open_switch_when_protection_is_on()
     {
         var farm = await Farm.CreateAsync("motion-nc", homed: true);
         var rail = await farm.Rail();
         rail.LimitsEnabled = false;
         await farm.Db.SaveChangesAsync();
 
-        await farm.FarmAdmin.Awaiting(a => a.JogAsync(farm.RailId, "x", 5))
-            .Should().ThrowAsync<AppException>();
-        (await farm.Rail()).CurrentKind.Should().BeNull();
-
-        rail.LimitsEnabled = true;
-        rail.LimitOpen = 2;
-        await farm.Db.SaveChangesAsync();
-        await farm.FarmAdmin.Awaiting(a => a.HomeAsync(farm.RailId))
-            .Should().ThrowAsync<AppException>();
-        (await farm.Rail()).CurrentKind.Should().BeNull();
-
-        rail.LimitOpen = 0;
-        await farm.Db.SaveChangesAsync();
         await farm.FarmAdmin.JogAsync(farm.RailId, "x", 5);
         (await farm.Device.JobForDeviceAsync(farm.DeviceCode))!.Kind.Should().Be("manual");
+
+        var protectedFarm = await Farm.CreateAsync("motion-nc-open", homed: true);
+        var protectedRail = await protectedFarm.Rail();
+        protectedRail.LimitsEnabled = true;
+        protectedRail.LimitOpen = 2;
+        await protectedFarm.Db.SaveChangesAsync();
+        await protectedFarm.FarmAdmin.Awaiting(a => a.HomeAsync(protectedFarm.RailId))
+            .Should().ThrowAsync<AppException>();
+        (await protectedFarm.Rail()).CurrentKind.Should().BeNull();
     }
 
     [Fact]
