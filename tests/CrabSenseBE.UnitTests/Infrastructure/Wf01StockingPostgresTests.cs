@@ -677,24 +677,23 @@ private const string LocalClusterDirectory =
     {
         var ct = CancellationToken.None;
         var scenario = await SeedScenarioAsync(ct);
+        // Seed the approved per-area plan directly at the inspection boundary.
+        // An approved lot cannot be replanned through the manager API.
         await using (var db = CreateContext())
         {
             var links = await db.Set<CrabLotArea>().Where(a => a.CrabLotId == scenario.LotId).ToListAsync(ct);
-            foreach (var link in links) link.PlannedQuantity = 5;
+            foreach (var link in links) link.PlannedQuantity = 3;
             await db.SaveChangesAsync(ct);
         }
-        // Accepted inspection reduces the target from 10 planned to 6 live.
-        // Reconcile the plan before assignment and release only the surplus.
         await using (var db = CreateContext())
         {
-            var releaseLot = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
+            var approvedLot = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
             var uow = new UnitOfWork(db);
-            var before = await CrabLotImportCapacity.ReadAsync(uow, [scenario.AreaAId, scenario.AreaBId], null, ct);
-            Assert.Equal(4, before.Sum(x => x.AvailableQuantity));
-            var releaseService = new FarmLotService(uow, Mock.Of<IPublicImageStorage>(),
+            var planService = new FarmLotService(uow, Mock.Of<IPublicImageStorage>(),
                 CreateCurrentUser(scenario.ManagerId).Object);
-            await releaseService.AdjustAreaPlanAsync(scenario.LotId, new AdjustCrabLotAreaPlanRequest(
-                releaseLot.ConcurrencyVersion, [new(scenario.AreaAId, 3), new(scenario.AreaBId, 3)]), ct);
+            await Assert.ThrowsAsync<AppException>(() => planService.AdjustAreaPlanAsync(scenario.LotId,
+                new AdjustCrabLotAreaPlanRequest(approvedLot.ConcurrencyVersion,
+                    [new(scenario.AreaAId, 3), new(scenario.AreaBId, 3)]), ct));
         }
         await using (var db = CreateContext())
         {
