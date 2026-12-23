@@ -45,6 +45,11 @@ public class CrabLotsController : ControllerBase
     public async Task<IActionResult> AdjustAreaPlan(Guid id, [FromBody] AdjustCrabLotAreaPlanRequest req, CancellationToken ct)
         => Ok(await _service.AdjustAreaPlanAsync(id, req, ct));
 
+    [HttpGet("{id:guid}/activity-history")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> ActivityHistory(Guid id, [FromQuery] int offset = 0, CancellationToken ct = default)
+        => Ok(ApiResponse<CrabLotActivityHistoryDto>.Ok(await _service.GetActivityHistoryAsync(id, offset, ct)));
+
     /// <summary>[READ] Get crab lot by id</summary>
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)

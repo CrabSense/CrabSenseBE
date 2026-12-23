@@ -11,6 +11,7 @@ public interface IFarmLotService
     Task<ApiResponse<List<CrabLotAreaCapacityDto>>> GetImportCapacityAsync(IReadOnlyList<Guid> areaIds, Guid? lotId = null, CancellationToken ct = default);
     Task<ApiResponse<int>> GetStockingCapacityAsync(Guid lotId, Guid areaId, CancellationToken ct = default);
     Task<ApiResponse<CrabLotDto>> GetLotByIdAsync(Guid id, CancellationToken ct = default);
+    Task<CrabLotActivityHistoryDto> GetActivityHistoryAsync(Guid id, int offset, CancellationToken ct = default);
     Task<ApiResponse<NextCrabLotCodeDto>> GetNextLotCodeAsync(DateTime? importDate = null, CancellationToken ct = default);
     Task<ApiResponse<Guid>> UploadTemporaryImageAsync(CrabImageFile file, CancellationToken ct = default);
     Task<ApiResponse> RemoveTemporaryImageAsync(Guid id, CancellationToken ct = default);
