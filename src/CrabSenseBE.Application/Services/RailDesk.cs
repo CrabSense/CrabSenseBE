@@ -1247,7 +1247,7 @@ public sealed partial class RailDesk
             && !(rail.CurrentKind is "manual" or "goto" || rail.CurrentKind == "home" && rail.IsHomed);
         if (rail.CurrentKind is "home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup"
             && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
-                && (rail.LimitOpen is null || (rail.CurrentKind != "manual" && rail.LimitOpen != 0))) || ncOffBlocked))
+                && rail.LimitOpen is null) || ncOffBlocked))
         {
             if (heartbeat)
                 await _uow.SaveChangesAsync(ct);
@@ -1627,7 +1627,7 @@ public sealed partial class RailDesk
         if (rail.OperationMode == CameraRail.Hardware
             && rig.Current?.Kind is ("home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup")
             && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
-                && (rail.LimitOpen is null || (rig.Current?.Kind != "manual" && rail.LimitOpen != 0))) || ncOffBlocked))
+                && rail.LimitOpen is null) || ncOffBlocked))
             throw AppException.Conflict("Chưa thể chạy khung: chưa nhận trạng thái NC từ ESP, hoặc bảo vệ đang bật và có biên hở.");
         stamp?.Invoke(rail);
         if (rackStep == RackStep.Teach && rail.FarmingRowId != null

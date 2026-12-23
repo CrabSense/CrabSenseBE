@@ -159,6 +159,36 @@ public sealed class RailsController : ControllerBase
     public async Task<IActionResult> Detail(Guid id, CancellationToken ct)
         => Ok(ApiResponse<RailStatus>.Ok(await _desk.StatusAsync(id, ct)));
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<bool>>
+        LimitWaiters = new(StringComparer.OrdinalIgnoreCase);
+
+    [HttpGet("{id:guid}/limits/live")]
+    [Authorize(Roles = FarmReaders)]
+    public async Task<IActionResult> LiveLimits(Guid id, [FromQuery] int? open,
+        [FromQuery] bool? enabled, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var status = await _desk.StatusAsync(id, ct);
+        if (status.ControllerCode is not { Length: > 0 } code || !status.Online)
+            return Ok(ApiResponse<RailStatus>.Ok(status));
+        var waiter = LimitWaiters.GetOrAdd(code, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+        status = await ReadFresh();
+        if (status.Online && status.ControllerCode == code
+            && status.LimitOpen == open && status.LimitsEnabled == enabled)
+        {
+            try { await waiter.Task.WaitAsync(TimeSpan.FromSeconds(8), ct); }
+            catch (TimeoutException) { }
+            status = await ReadFresh();
+        }
+        return Ok(ApiResponse<RailStatus>.Ok(status));
+
+        async Task<RailStatus> ReadFresh()
+        {
+            await using var scope = HttpContext.RequestServices.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<RailDesk>().StatusAsync(id, ct);
+        }
+    }
+
     [HttpPost]
     [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> Register([FromBody] RegisterRailBody body, CancellationToken ct)
@@ -644,6 +674,9 @@ public sealed class RailsController : ControllerBase
             body.DeviceCode, body.Event, body.BoxId, body.MediaAssetId,
             body.RunId, body.X, body.Z, body.Reason, body.LimitsEnabled, body.LimitOpen,
             body.MeasuredMaxX, body.MeasuredMaxZ), ct);
+        if (string.Equals(body.Event, "limits", StringComparison.OrdinalIgnoreCase)
+            && LimitWaiters.TryRemove(body.DeviceCode.Trim(), out var waiter))
+            waiter.TrySetResult(true);
         if (body.MediaAssetId is Guid media && string.Equals(body.Event, "image", StringComparison.OrdinalIgnoreCase))
             await ai.TryQueueAsync(media, ct);
         return Ok(ApiResponse.Ok());
