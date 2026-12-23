@@ -475,6 +475,13 @@ public async Task<IActionResult> GetInspectionTasks(
     ///
     /// This operation does not reserve physical boxes.
     /// </remarks>
+    [HttpPatch("{id:guid}/stocking/team")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> UpdateStockingTeam(
+        [FromRoute] Guid id, [FromBody] UpdateStockingTeamRequest request,
+        [FromServices] ICrabLotStockingService stockingService, CancellationToken ct)
+        => Ok(await stockingService.UpdateStockingTeamAsync(id, request, ct));
+
     [HttpPatch("{id:guid}/stocking/reassign")]
     [Authorize(Roles = AppRoles.FarmManager)]
     [Consumes("application/json")]

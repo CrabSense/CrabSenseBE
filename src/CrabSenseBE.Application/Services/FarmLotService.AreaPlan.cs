@@ -19,6 +19,9 @@ public partial class FarmLotService
                 throw AppException.Conflict("Lô đã thay đổi. Vui lòng tải lại.");
             if (lot.ClosedAt.HasValue || lot.Status is not (CrabLotStatuses.Pending or CrabLotStatuses.Allocating))
                 throw AppException.Conflict("Không thể điều chỉnh kế hoạch ở trạng thái hiện tại.");
+            if (lot.Status == CrabLotStatuses.Allocating ||
+                await _uow.CrabLotAreaInspections.AnyAsync(x => x.CrabLotId == id && x.Disposition != null, token))
+                throw AppException.Conflict("Đã chốt kiểm tra. Không thể điều chỉnh kế hoạch phân bổ.");
             if (await _uow.CrabLotStockingSummaries.AnyAsync(x => x.CrabLotId == id, token))
                 throw AppException.Conflict("Lô đã có tổng kết. Vui lòng xử lý tổng kết trước.");
             var areaLinks = (await _uow.CrabLotAreas.FindAsync(x => x.CrabLotId == id, token)).ToArray();

@@ -65,6 +65,8 @@ public sealed partial class CrabLotStockingService
         var lot = authorization.Lot;
 
         var assignment = authorization.Assignment;
+        if (authorization.Staff.Id != assignment.AssignedStaffUserId)
+            throw AppException.Forbidden("Chỉ nhân viên phụ trách tổng kết của khu được gửi tổng kết.");
 
         // Reject outdated client-side workflow versions.
         EnsureExpectedLotVersion(

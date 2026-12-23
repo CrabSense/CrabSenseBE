@@ -20,6 +20,9 @@ namespace CrabSenseBE.Application.Interfaces;
 /// </summary>
 public interface ICrabLotStockingService
 {
+    Task<ApiResponse<CrabLotStockingAssignmentDto>> UpdateStockingTeamAsync(
+        Guid crabLotId, UpdateStockingTeamRequest request, CancellationToken ct = default);
+
     /// <summary>
     /// Creates the single canonical stocking assignment
     /// associated with an eligible crab lot.

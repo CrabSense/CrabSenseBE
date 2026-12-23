@@ -54,6 +54,8 @@ public sealed partial class CrabLotStockingService
         var lot = context.Lot;
         var assignment = context.Assignment;
         var staff = context.Staff;
+        if (staff.Id != assignment.AssignedStaffUserId)
+            throw AppException.Forbidden("Chỉ nhân viên phụ trách tổng kết của khu được tạo tổng kết.");
 
         EnsureExpectedLotVersion(
             lot,

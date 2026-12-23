@@ -12,6 +12,8 @@ public sealed class AssignCrabLotStockingRequest
     [Required]
     public Guid StaffUserId { get; set; }
 
+    public Guid[]? StaffUserIds { get; set; }
+
     [Required]
     public Guid FarmingAreaId { get; set; }
 
@@ -79,6 +81,8 @@ public sealed class CrabLotStockingAssignmentDto
     public Guid AssignedByUserId { get; set; }
 
     public Guid AssignedStaffUserId { get; set; }
+
+    public Guid[] ActiveStaffUserIds { get; set; } = [];
 
     public int TargetQuantity { get; set; }
 
@@ -240,6 +244,8 @@ public sealed class CrabLotStockingTaskDto
 
     public Guid AssignedStaffUserId { get; set; }
 
+    public Guid[] ActiveStaffUserIds { get; set; } = [];
+
     public int TargetQuantity { get; set; }
 
     public int RegisteredQuantity { get; set; }
@@ -268,4 +274,13 @@ public int RemainingQuantity { get; set; }
     public bool IsAssignedStaff { get; set; }
 
 
+}
+
+public sealed class UpdateStockingTeamRequest
+{
+    public Guid FarmingAreaId { get; set; }
+    public Guid[] StaffUserIds { get; set; } = [];
+    public uint? ExpectedLotVersion { get; set; }
+    public long? ExpectedAssignmentVersion { get; set; }
+    [MaxLength(1000)] public string? Reason { get; set; }
 }

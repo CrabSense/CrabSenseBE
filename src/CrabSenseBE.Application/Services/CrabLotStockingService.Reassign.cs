@@ -118,6 +118,8 @@ public sealed partial class CrabLotStockingService
         //
         // The previous Staff member's current employment
         // and membership are intentionally not required.
+        if (assignment.ActiveStaffUserIds is not null)
+            throw AppException.Conflict("Vui lòng sử dụng chức năng cập nhật nhóm nhân viên.");
         var replacementStaff =
             await _authorizationGuard
                 .RequireEligibleStaffAsync(
