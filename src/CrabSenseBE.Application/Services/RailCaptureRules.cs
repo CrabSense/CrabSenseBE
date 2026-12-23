@@ -164,14 +164,14 @@ public sealed class RailRig
 
     public RailDecision RequestLimitSwitches(RailRole role, string action)
     {
-        if (action is not ("on" or "off" or "reset"))
+        if (action is not ("on" or "off"))
             return new RailDecision(false, "bad_request");
         return RequestMotorMode(role, "limits_" + action);
     }
 
     public RailDecision FinishLimitSwitches()
     {
-        if (Current?.Kind is not ("limits_on" or "limits_off" or "limits_reset"))
+        if (Current?.Kind is not ("limits_on" or "limits_off"))
             return new RailDecision(false, "BR-78");
         Current = null;
         return new RailDecision(true, "limits_applied");

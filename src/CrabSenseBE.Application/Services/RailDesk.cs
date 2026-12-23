@@ -743,8 +743,6 @@ public sealed partial class RailDesk
             throw AppException.Conflict("Chưa đổi được bảo vệ: công tắc đang hở ở " +
                 string.Join(", ", new[] { (1, "trái"), (2, "phải"), (4, "dưới"), (8, "trên") }
                     .Where(item => (status.LimitOpen.Value & item.Item1) != 0).Select(item => "biên " + item.Item2)) + ".");
-        if (action == "reset" && (status.LimitsEnabled != true || status.LimitOpen != 0))
-            throw AppException.Conflict("Chỉ xóa lỗi khi bảo vệ đã bật và cả bốn công tắc đã đóng.");
         await ChangeAsync(railId, manage: true,
             (rig, role) => rig.RequestLimitSwitches(role, action), ct);
     }
@@ -1349,6 +1347,11 @@ public sealed partial class RailDesk
         if (report.LimitOpen is int open && open is >= 0 and <= 15) rail.LimitOpen = open;
         if (evt == "limits")
         {
+            if (rail.LimitOpen == 0 && rail.FaultReason?.Contains("công tắc", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                rail.FaultReason = null;
+                rail.InError = false;
+            }
             _uow.CameraRails.Update(rail);
             if (rail.LimitOpen is > 0 && _alerts is not null)
                 await _alerts.RaiseOnceAsync("rail_limit", "CameraRail", rail.Id.ToString("D"),
@@ -1404,8 +1407,7 @@ public sealed partial class RailDesk
         var makeupBox = evt is "fail" or "fault" && rig.Current?.Kind == "makeup" ? rig.Current.BoxId : null;
         if (evt == "limits_applied" && rig.Current?.Kind is string limitKind
             && ((limitKind == "limits_on" && report.LimitsEnabled != true)
-                || (limitKind == "limits_off" && report.LimitsEnabled != false)
-                || (limitKind == "limits_reset" && (report.LimitsEnabled != true || report.LimitOpen != 0))))
+                || (limitKind == "limits_off" && report.LimitsEnabled != false)))
             throw AppException.Conflict("ESP chưa xác nhận trạng thái công tắc hành trình.");
         var decision = evt switch
         {

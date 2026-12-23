@@ -524,6 +524,13 @@ public class RailDeviceFlowTests
         status.LimitsEnabled.Should().BeTrue();
         status.LimitOpen.Should().Be(2);
         status.ErrorReason.Should().Contain("biên phải");
+
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "limits",
+            LimitsEnabled: true, LimitOpen: 0));
+        rail = await farm.Rail();
+        rail.LimitOpen.Should().Be(0);
+        rail.InError.Should().BeFalse();
+        rail.FaultReason.Should().BeNull();
     }
 
     [Fact]
