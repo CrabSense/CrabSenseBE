@@ -673,7 +673,12 @@ private const string LocalClusterDirectory =
     }
 
     [Wf06PostgresFact]
-    public async Task Phase2D_AreasStartIndependently()
+    public Task Phase2D_AreasStartIndependently() => RunIndependentAreaStockingAsync(false);
+
+    [Wf06PostgresFact]
+    public Task DirectStocking_OnlyLastAreaCompletesLot() => RunIndependentAreaStockingAsync(true);
+
+    private async Task RunIndependentAreaStockingAsync(bool directCompletion)
     {
         var ct = CancellationToken.None;
         var scenario = await SeedScenarioAsync(ct);
@@ -774,6 +779,35 @@ private const string LocalClusterDirectory =
         }
         await Assert.ThrowsAnyAsync<AppException>(() => Register(scenario.StaffAId, a.Assignment.Id, [scenario.AreaBBoxIds[0]]));
         await Register(scenario.StaffAId, a.Assignment.Id, scenario.AreaABoxIds.Take(3).ToArray());
+        if (directCompletion)
+        {
+            var notifications = new Mock<INotificationService>();
+            async Task Complete(Guid staff, Guid assignmentId)
+            {
+                await using var db = CreateContext();
+                var service = new CrabLotStockingService(new UnitOfWork(db),
+                    CreateCurrentUser(staff).Object, notifications.Object);
+                await service.CompleteStockingAreaAsync(
+                    scenario.LotId, await Version(), await AssignmentVersion(assignmentId), ct);
+            }
+
+            await Complete(scenario.StaffAId, a.Assignment.Id);
+            Assert.Empty(notifications.Invocations);
+            await using var completedDb = CreateContext();
+            Assert.Equal(CrabLotStatuses.Allocating, await completedDb.Set<CrabLot>().AsNoTracking()
+                .Where(x => x.Id == scenario.LotId).Select(x => x.Status).SingleAsync(ct));
+            await Register(scenario.StaffBId, b.Assignment.Id, scenario.AreaBBoxIds.Take(3).ToArray());
+            await Complete(scenario.StaffBId, b.Assignment.Id);
+            var notification = Assert.Single(notifications.Invocations);
+            Assert.Equal(NotificationTypeCodes.CrabLotStockingCompleted, notification.Arguments[0]);
+            Assert.Equal(scenario.ManagerId, Assert.Single(
+                Assert.IsAssignableFrom<IReadOnlyCollection<Guid>>(notification.Arguments[7])));
+            Assert.Equal(CrabLotStatuses.Completed, await completedDb.Set<CrabLot>().AsNoTracking()
+                .Where(x => x.Id == scenario.LotId).Select(x => x.Status).SingleAsync(ct));
+            Assert.Equal(2, await completedDb.Set<CrabLotStockingAssignment>().CountAsync(
+                x => x.CrabLotId == scenario.LotId && x.Status == CrabLotStockingAssignmentStatus.Completed, ct));
+            return;
+        }
         async Task<CrabLotStockingSummaryReviewDto> Read()
         {
             await using var db = CreateContext();

@@ -135,11 +135,11 @@ public async Task
 
     var ct = timeout.Token;
 
-    var scenario = await SeedScenarioAsync(ct);
+    var scenario = await SeedScenarioAsync(ct, sameAreaTeam: true);
 
     await PrepareActiveRegistrationAsync(
         scenario,
-        ct);
+        ct, sameAreaTeam: true);
 
     // Register five of the six accepted live crabs.
     var initialRequest =
@@ -176,7 +176,7 @@ public async Task
     var requestB = await CreateRegistrationRequestAsync(
         scenario,
         new[] { lastBoxId },
-        ct);
+        ct, scenario.StaffBId);
 
     Assert.Equal(
         requestA.ExpectedLotVersion,
@@ -191,10 +191,10 @@ public async Task
 
     var results = await Task.WhenAll(
         ExecuteConcurrentRegistrationAsync(
-            scenario, requestA, barrier, ct),
+            scenario, requestA, barrier, scenario.StaffAId, ct),
 
         ExecuteConcurrentRegistrationAsync(
-            scenario, requestB, barrier, ct));
+            scenario, requestB, barrier, scenario.StaffBId, ct));
 
     // Both operations must have reached relational persistence.
     Assert.Equal(2, barrier.ArrivalCount);
@@ -222,17 +222,9 @@ public async Task
         crabs.Select(item => item.QrCode)
             .Distinct().Count());
 
-    // Registration reserves the intended box. Physical placement happens
-    // only after the stocking summary is approved.
-    Assert.All(crabs, item => Assert.Null(item.BoxId));
-    Assert.All(crabs, item =>
-    {
-        Assert.Equal(2, item.InitialRegistrationDataVersion);
-        Assert.NotNull(item.PlannedStockingBoxId);
-    });
-    Assert.Single(
-        crabs.Where(item => item.PlannedStockingBoxId == lastBoxId));
-    Assert.Equal(6, crabs.Select(item => item.PlannedStockingBoxId).Distinct().Count());
+    Assert.All(crabs, item => Assert.NotNull(item.BoxId));
+    Assert.Single(crabs.Where(item => item.BoxId == lastBoxId));
+    Assert.Equal(6, crabs.Select(item => item.BoxId).Distinct().Count());
 
     var crabIds = crabs.Select(item => item.Id)
         .ToArray();
@@ -243,7 +235,8 @@ public async Task
             .Where(item => crabIds.Contains(item.CrabId))
             .ToListAsync(ct);
 
-    Assert.Empty(allocations);
+    Assert.Equal(6, allocations.Count);
+    Assert.Single(allocations.Where(item => item.BoxId == lastBoxId && item.EndTime == null));
 
     var qrCodes = await verify.Set<QrCode>()
         .AsNoTracking()
@@ -277,7 +270,7 @@ public async Task
                 item.IsOccupied,
             ct);
 
-    Assert.Equal(0, occupiedBoxes);
+    Assert.Equal(6, occupiedBoxes);
 
     var lot = await verify.Set<CrabLot>()
         .AsNoTracking()
@@ -311,6 +304,24 @@ public async Task
     Assert.Null(lot.ClosedAt);
 
     Assert.Equal(lot.StockedAt, assignment.StartedAt);
+
+    await using var completeDb = CreateContext();
+    var teammate = CreateStockingService(completeDb, scenario.StaffBId);
+    await teammate.CompleteStockingAreaAsync(lot.Id, lot.ConcurrencyVersion,
+        assignment.ConcurrencyVersion, ct);
+
+    await using var duplicateDb = CreateContext();
+    var lead = CreateStockingService(duplicateDb, scenario.StaffAId);
+    await Assert.ThrowsAsync<AppException>(() =>
+        lead.CompleteStockingAreaAsync(lot.Id, lot.ConcurrencyVersion,
+            assignment.ConcurrencyVersion, ct));
+
+    Assert.Equal(CrabLotStatuses.Completed, await verify.Set<CrabLot>()
+        .AsNoTracking().Where(item => item.Id == lot.Id).Select(item => item.Status).SingleAsync(ct));
+    Assert.Equal(CrabLotStockingAssignmentStatus.Completed,
+        await verify.Set<CrabLotStockingAssignment>().AsNoTracking()
+            .Where(item => item.Id == assignment.Id).Select(item => item.Status).SingleAsync(ct));
+    Assert.False(await verify.Set<CrabLotStockingSummary>().AnyAsync(item => item.CrabLotId == lot.Id, ct));
 }
 
 [Wf07PostgresFact]
@@ -612,9 +623,9 @@ private sealed record ConcurrentAssignmentOutcome(
     private static async Task<RegisterCrabLotCrabsRequest>
     PrepareActiveRegistrationAsync(
         Scenario scenario,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool sameAreaTeam = false)
 {
-    await AssignToStaffAAsync(scenario, ct);
+    await AssignToStaffAAsync(scenario, ct, sameAreaTeam);
 
     await using var db = CreateContext();
 
@@ -659,11 +670,11 @@ private static async Task<RegisterCrabLotCrabsRequest>
     CreateRegistrationRequestAsync(
         Scenario scenario,
         IReadOnlyList<Guid> boxIds,
-        CancellationToken ct = default)
+        CancellationToken ct = default, Guid? actorId = null)
 {
     await using var db = CreateContext();
     var images = boxIds.Select(_ => new MediaAsset { Id = Guid.NewGuid(),
-        Category = "image", RelatedEntityType = "crab-pending", UploadedBy = scenario.StaffAId }).ToArray();
+        Category = "image", RelatedEntityType = "crab-pending", UploadedBy = actorId ?? scenario.StaffAId }).ToArray();
     db.Set<MediaAsset>().AddRange(images);
     await db.SaveChangesAsync(ct);
 
@@ -709,13 +720,14 @@ private static async Task<bool>
         Scenario scenario,
         RegisterCrabLotCrabsRequest request,
         ConcurrentSaveBarrierInterceptor barrier,
+        Guid actorId,
         CancellationToken ct = default)
 {
     await using var db = CreateContext(barrier);
 
     var service = CreateStockingService(
         db,
-        scenario.StaffAId);
+        actorId);
 
     try
     {
@@ -1138,7 +1150,7 @@ Assert.Contains(
 
     private static async Task<Scenario>
         SeedScenarioAsync(
-            CancellationToken ct = default)
+            CancellationToken ct = default, bool sameAreaTeam = false)
     {
         // Database identity and migration history
         // must be validated before any write.
@@ -1218,7 +1230,7 @@ Assert.Contains(
                 CreateStaffMembership(
                     staffB,
                     manager,
-                    areaB,
+                    sameAreaTeam ? areaA : areaB,
                     administrator),
 
                 CreateStaffMembership(
@@ -1478,7 +1490,7 @@ Assert.Contains(
         CrabLotStockingOperationDto>
         AssignToStaffAAsync(
             Scenario scenario,
-            CancellationToken ct = default)
+            CancellationToken ct = default, bool sameAreaTeam = false)
     {
         await using var db =
             CreateContext();
@@ -1510,6 +1522,7 @@ Assert.Contains(
                     FarmingAreaId =
                         scenario.AreaAId,
 
+                    StaffUserIds = sameAreaTeam ? [scenario.StaffAId, scenario.StaffBId] : null,
                     ExpectedLotVersion =
                         lotVersion
                 },

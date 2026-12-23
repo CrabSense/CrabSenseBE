@@ -23,6 +23,9 @@ public interface ICrabLotStockingService
     Task<ApiResponse<CrabLotStockingAssignmentDto>> UpdateStockingTeamAsync(
         Guid crabLotId, UpdateStockingTeamRequest request, CancellationToken ct = default);
 
+    Task CompleteStockingAreaAsync(Guid lotId, uint lotVersion,
+        long assignmentVersion, CancellationToken ct = default);
+
     /// <summary>
     /// Creates the single canonical stocking assignment
     /// associated with an eligible crab lot.

@@ -178,7 +178,7 @@ public sealed partial class CrabLotStockingService
     }
 
     private async Task ActivateApprovedStockingBoxesAsync(Guid lotId, Guid assignmentId, Guid areaId,
-        Guid managerId, DateTime now, CancellationToken ct)
+        Guid actorId, DateTime now, CancellationToken ct, string activationReason = "STOCKING_SUMMARY_APPROVED")
     {
         var pending = (await _uow.Crabs.FindAsync(c => c.CrabLotId == lotId &&
             c.InitialRegistrationDataVersion == 2 && c.BoxId == null &&
@@ -199,7 +199,7 @@ public sealed partial class CrabLotStockingService
             var oldStatus = box.Status;
             await _uow.CrabBoxAllocations.AddAsync(new CrabBoxAllocation {
                 Id = crab.InitialBoxAllocationId!.Value, CrabId = crab.Id, BoxId = box.Id,
-                StartTime = now, CreatedAt = now, Notes = "Stocking summary approved"
+                StartTime = now, CreatedAt = now, Notes = activationReason
             }, ct);
             crab.BoxId = box.Id;
             crab.UpdatedAt = now;
@@ -215,7 +215,7 @@ public sealed partial class CrabLotStockingService
             await _uow.BoxStatusHistories.AddAsync(new BoxStatusHistory {
                 BoxId = box.Id, OldStatus = oldStatus, NewStatus = box.Status,
                 OldIsOccupied = false, NewIsOccupied = true, ChangedAt = now,
-                ChangedByUserId = managerId, Reason = "STOCKING_SUMMARY_APPROVED"
+                ChangedByUserId = actorId, Reason = activationReason
             }, ct);
         }
     }

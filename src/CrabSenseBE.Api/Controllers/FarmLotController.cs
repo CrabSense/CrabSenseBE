@@ -626,6 +626,21 @@ public async Task<IActionResult> RegisterStockingCrabs(
 }
 
 
+    [HttpPost("{id:guid}/stocking/complete-area")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> CompleteStockingArea(Guid id,
+        [FromBody] CompleteStockingAreaRequest request,
+        [FromServices] ICrabLotStockingService stockingService, CancellationToken ct)
+    {
+        if (request.ExpectedLotVersion is not uint lotVersion ||
+            request.ExpectedAssignmentVersion is not long assignmentVersion)
+            return BadRequest("Thiếu phiên bản lô hoặc phân công.");
+        await stockingService.CompleteStockingAreaAsync(id, lotVersion, assignmentVersion, ct);
+        return NoContent();
+    }
+
+    public sealed record CompleteStockingAreaRequest(uint? ExpectedLotVersion, long? ExpectedAssignmentVersion);
+
     /// <summary>
     /// [WF-01] Generates or explicitly regenerates the
     /// canonical working stocking summary.

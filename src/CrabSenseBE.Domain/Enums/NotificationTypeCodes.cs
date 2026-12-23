@@ -17,6 +17,7 @@ public static class NotificationTypeCodes
     public const string TankEmpty = "tank_empty";
     public const string AssignmentAssigned = "assignment_assigned";                 // Staff có nhiệm vụ mới
     public const string AssignmentChanged = "assignment_changed";                   // Staff có nhiệm vụ bị thay đổi
+    public const string CrabLotStockingCompleted = "crab_lot_stocking_completed";
     public const string AssignmentCompleted = "assignment_completed";               // Manager nhận thông báo Staff đã hoàn thành nhiệm vụ
     public const string CrabLotAreaInspectionOverdue = "crab_lot_area_inspection_overdue";
     public const string CrabLotInspectionReportSubmitted = "crab_lot_inspection_report_submitted";

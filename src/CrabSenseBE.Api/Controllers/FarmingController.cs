@@ -404,8 +404,9 @@ public class CrabsController : ControllerBase
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 0,
         [FromQuery] Guid? farmingAreaId = null,
-        CancellationToken ct = default)
-        => Ok(await _service.GetCrabsAsync(page, pageSize, farmingAreaId, ct));
+        CancellationToken ct = default,
+        [FromQuery] Guid? crabLotId = null)
+        => Ok(await _service.GetCrabsAsync(page, pageSize, farmingAreaId, ct, crabLotId));
 
     /// <summary>[READ] Next CRAB-0001… + QR-CRAB-0001</summary>
     [HttpGet("next-code")]
