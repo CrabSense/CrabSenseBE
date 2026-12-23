@@ -2005,6 +2005,39 @@ private void VerifyStaffInspectionPreservedInboundData()
     _lot.ClosedAt.Should().BeNull();
 }
     [Fact]
+    public async Task ManagerAreaConfirmation_AcceptsImmediately_AndLeavesBadForDisposition()
+    {
+        SetupStaffInspectionAuthorization();
+        _lotAreas.Single(x => x.FarmingAreaId == _areaA).PlannedQuantity = 40;
+        _lotAreas.Single(x => x.FarmingAreaId == _areaB).PlannedQuantity = 60;
+        var tasks = new List<CrabLotAreaInspection>();
+        var repo = AuthorizationRepository(() => tasks);
+        repo.Setup(x => x.AddAsync(It.IsAny<CrabLotAreaInspection>(), It.IsAny<CancellationToken>()))
+            .Callback<CrabLotAreaInspection, CancellationToken>((task, _) =>
+            {
+                task.Id = Guid.NewGuid();
+                tasks.Add(task);
+            }).Returns(Task.CompletedTask);
+        _uow.Setup(x => x.CrabLotAreaInspections).Returns(repo.Object);
+        _uow.SetupSerializableExecution<CrabLotAreaInspection>();
+        SetInspectionActor(_managerId);
+        var a = await _service.AssignAreaInspectionAsync(_lot.Id, _areaA, new(_managerId, null), default);
+        var b = await _service.AssignAreaInspectionAsync(_lot.Id, _areaB, new(_managerId, null), default);
+        await _service.ConfirmManagerAreaInspectionAsync(_lot.Id, _areaA,
+            new(a.Version, 40, 0, "Good", null, 40, 0, 0), default);
+        a.Status.Should().Be("Accepted");
+        a.Disposition.Should().Be("Accepted");
+        await _service.ConfirmManagerAreaInspectionAsync(_lot.Id, _areaB,
+            new(b.Version, 60, 10, "Bad", "Quality", 30, 20, 0), default);
+        b.Status.Should().Be("Accepted");
+        b.Disposition.Should().BeNull();
+        _lot.Status.Should().Be(CrabLotStatuses.Pending);
+        var duplicate = () => _service.ConfirmManagerAreaInspectionAsync(_lot.Id, _areaB,
+            new(b.Version, 60, 10, "Bad", "Quality", 30, 20, 0), default);
+        (await duplicate.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
+    }
+
+    [Fact]
     public async Task AreaInspections_RequireEachAreaApproval_AndRevokeFormerStaff()
     {
         SetupStaffInspectionAuthorization();

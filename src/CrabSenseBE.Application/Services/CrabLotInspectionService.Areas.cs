@@ -337,6 +337,40 @@ public sealed partial class CrabLotInspectionService
             return task;
         }, ct);
 
+    public Task<CrabLotAreaInspection> ConfirmManagerAreaInspectionAsync(Guid lotId, Guid areaId,
+        AreaInspectionSubmission request, CancellationToken ct) =>
+        _uow.ExecuteSerializableAsync(async token =>
+        {
+            var (context, areas) = await AreaContextAsync(lotId, token);
+            AreaPending(context.Lot);
+            var tasks = (await _uow.CrabLotAreaInspections.FindAsync(x => x.CrabLotId == lotId, token)).ToList();
+            var task = tasks.SingleOrDefault(x => x.FarmingAreaId == areaId)
+                ?? throw AppException.NotFound("CrabLotAreaInspection");
+            if (task.ManagerUserId != context.Manager.Id || task.StaffUserId != context.Manager.Id)
+                throw AppException.Forbidden("Quản lý chưa nhận kiểm tra khu này.");
+            AreaVersion(task, request.ExpectedVersion);
+            if (task.Status is not ("Assigned" or "ChangesRequested"))
+                throw AppException.Conflict("Nhiệm vụ không nhận kết quả kiểm tra mới.");
+            await EnsureInspectionBoxLimitAsync(request.ActualQuantity, new[] { areaId }, token);
+            ApplyAreaSubmission(task, request, context.Manager.Id);
+            task.Status = "Accepted";
+            task.ReviewedAt = DateTime.UtcNow;
+            if (task.Result == "Good")
+            {
+                task.Disposition = "Accepted";
+                task.AcceptedLiveQuantity = checked(task.ActualQuantity!.Value - task.DeadQuantity!.Value);
+                task.DispositionAt = DateTime.UtcNow;
+            }
+            AreaEvent(task, "ManagerConfirmed", context.Manager.Id, task.Notes);
+            _uow.CrabLotAreaInspections.Update(task);
+            await FinalizeAreaInspectionsAsync(context.Lot, context.Manager.Id, areas, tasks, token);
+            context.Lot.ConcurrencyVersion = checked(context.Lot.ConcurrencyVersion + 1);
+            context.Lot.UpdatedAt = DateTime.UtcNow;
+            _uow.CrabLots.Update(context.Lot);
+            await _uow.SaveChangesAsync(token);
+            return task;
+        }, ct);
+
     public async Task<CrabLotAreaInspection> ReviewAreaInspectionAsync(Guid lotId, Guid areaId,
         AreaInspectionReview request, CancellationToken ct)
     {
