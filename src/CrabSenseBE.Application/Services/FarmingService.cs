@@ -1231,10 +1231,16 @@ private async Task EnsureAreaCanBeDeletedAsync(
 
     // ─── Crab ───────────────────────────────────────────────────────────────
 
-    public async Task<ApiResponse<PagedResult<CrabDto>>> GetCrabsAsync(int page, int pageSize, Guid? farmingAreaId = null, CancellationToken ct = default)
+    public async Task<ApiResponse<PagedResult<CrabDto>>> GetCrabsAsync(int page, int pageSize, Guid? farmingAreaId = null,
+        CancellationToken ct = default, Guid? crabLotId = null)
     {
-        var all = await _uow.Crabs.Query()
-                    .Include(c => c.BoxAllocations)
+        var query = _uow.Crabs.Query();
+        if (crabLotId is Guid lotId)
+        {
+            query = query.Where(crab => crab.CrabLotId == lotId &&
+                (crab.BoxId != null || crab.BoxAllocations.Any()));
+        }
+        var all = await query.Include(c => c.BoxAllocations)
                     .Include(c => c.MoltingRecords)
                     .ToListAsync(ct);
         var ctx = await LoadBoxContextAsync(ct);

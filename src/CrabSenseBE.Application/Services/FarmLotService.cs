@@ -1709,6 +1709,31 @@ if (!hasInspectionAssignment &&
             "completed before the lot can be closed.");
     }
 
+    // Direct confirmation has its own audit provenance; legacy lots retain
+    // the original approved-summary requirement.
+    if (lot.Status == CrabLotStatuses.Completed &&
+        stockingAssignments.All(a => a.Status == CrabLotStockingAssignmentStatus.Completed) &&
+        await _uow.OperationLogs.AnyAsync(log => log.EntityType == "CrabLot" &&
+            log.EntityId == lot.Id && log.Action == "ConfirmStockingAreaCompletion" &&
+            log.Details != null && log.Details.Contains("LotCompleted=True"), ct))
+    {
+        var accepted = await new CrabLotAcceptedInspectionResolver(_uow).ResolveAsync(lot, ct);
+        var areaTargets = await new CrabLotStockingEligibilityGuard(_uow)
+            .ResolveAreaTargetsAsync(lot.Id, accepted.TargetQuantity, ct);
+        var areaIds = (await _uow.CrabLotAreas.FindAsync(x => x.CrabLotId == lot.Id, ct))
+            .Select(link => link.FarmingAreaId).ToArray();
+        var eligibility = new EligibleCrabLotStockingContext(lot, accepted, areaTargets);
+        if (stockingAssignments.Select(x => x.FarmingAreaId).Distinct().Count() != stockingAssignments.Count ||
+            stockingAssignments.Sum(x => (long)x.TargetQuantity) != accepted.TargetQuantity ||
+            lot.StockedAt is null || stockingAssignments.Any(x => x.StartedAt is null) ||
+            stockingAssignments.Min(x => x.StartedAt) != lot.StockedAt)
+            throw AppException.Conflict("Dữ liệu hoàn thành thả cua không hợp lệ.");
+
+        foreach (var item in stockingAssignments)
+            CrabLotStockingAuthorizationGuard.ValidateCanonicalAssignment(item, eligibility, areaIds);
+        return accepted.TargetQuantity;
+    }
+
     if (stockingAssignments.Count > 1)
     {
         // A multi-area lot has one canonical assignment per area and one

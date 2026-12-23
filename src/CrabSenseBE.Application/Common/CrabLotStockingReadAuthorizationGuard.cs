@@ -495,7 +495,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
             case CrabLotStockingAssignmentStatus.Assigned:
 
                 if (assignment.StartedAt.HasValue ||
-                    lot.StockedAt.HasValue)
+                    (areaTargets is null && lot.StockedAt.HasValue))
                 {
                     throw AppException.Conflict(
                         "An unstarted stocking assignment " +
@@ -519,7 +519,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
                     startedAt.Kind != DateTimeKind.Utc ||
                     stockedAt.Kind != DateTimeKind.Utc ||
                     startedAt < assignment.AssignedAt ||
-                    startedAt != stockedAt)
+                    (areaTargets is null ? startedAt != stockedAt : startedAt < stockedAt))
                 {
                     throw AppException.Conflict(
                         "The stocking assignment and crab lot " +

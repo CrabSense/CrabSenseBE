@@ -42,7 +42,7 @@ public interface IFarmingService
     Task<ApiResponse> DeleteBoxAsync(Guid id, CancellationToken ct = default);
 
     // ─── Crab ──────────────────────────────────────────────────────────────
-    Task<ApiResponse<PagedResult<CrabDto>>> GetCrabsAsync(int page, int pageSize, Guid? farmingAreaId = null, CancellationToken ct = default);
+    Task<ApiResponse<PagedResult<CrabDto>>> GetCrabsAsync(int page, int pageSize, Guid? farmingAreaId = null, CancellationToken ct = default, Guid? crabLotId = null);
     Task<ApiResponse<CrabDto>> GetCrabByIdAsync(Guid id, CancellationToken ct = default);
     Task<ApiResponse<CrabProfileDto>> GetCrabProfileAsync(Guid id, CancellationToken ct = default);
     Task<ApiResponse<NextCrabCodeDto>> GetNextCrabCodeAsync(CancellationToken ct = default);

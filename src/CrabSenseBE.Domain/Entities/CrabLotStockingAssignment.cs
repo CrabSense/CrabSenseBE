@@ -855,6 +855,18 @@ private void EnsureActiveRegistrationState(CrabLot lot)
     /// summary by the assigned Staff member.
     /// The caller owns authorization and atomic persistence.
     /// </summary>
+    public void ConfirmAreaCompletion(CrabLot lot, Guid staffUserId, DateTime completedAt)
+    {
+        EnsureMatchingLot(lot);
+        EnsureActiveRegistrationState(lot);
+        if (staffUserId == Guid.Empty || !HasActiveStaff(staffUserId))
+            throw new InvalidOperationException("Only active team members may complete the area.");
+        ValidateMutationTimestamp(completedAt, nameof(completedAt));
+        ConcurrencyVersion = GetNextConcurrencyVersion();
+        Status = CrabLotStockingAssignmentStatus.Completed;
+        UpdatedAt = completedAt;
+    }
+
     public void SubmitSummary(
         CrabLot lot,
         Guid staffUserId,
