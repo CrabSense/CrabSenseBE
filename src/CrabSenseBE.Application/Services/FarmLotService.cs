@@ -1149,13 +1149,6 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
             ct))
         .ToList();
 
-    if (stockingAssignments.Count > 1)
-    {
-        throw AppException.Conflict(
-            "The crab lot contains conflicting " +
-            "canonical stocking assignments.");
-    }
-
     // No stocking assignment exists yet.
     if (stockingAssignments.Count == 0)
     {
@@ -1199,8 +1192,6 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
             "a corresponding canonical inspection.");
     }
 
-    var assignment = stockingAssignments[0];
-
     // Reuse historical inspection validation without
     // requiring current mutation eligibility.
     var inspectionResolver =
@@ -1222,23 +1213,28 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
             "area associations.");
     }
 
-    var canonicalContext =
-        new EligibleCrabLotStockingContext(
-            lot,
-            acceptedInspection);
+    var areaTargets = await new CrabLotStockingEligibilityGuard(_uow)
+        .ResolveAreaTargetsAsync(lot.Id, acceptedInspection.TargetQuantity, ct);
+    var canonicalContext = new EligibleCrabLotStockingContext(
+        lot, acceptedInspection, areaTargets);
 
-    // Validate assignment identity, accepted report,
-    // responsible Manager, execution area, and target.
-    CrabLotStockingAuthorizationGuard
-        .ValidateCanonicalAssignment(
-            assignment,
-            canonicalContext,
-            lotAreaIds);
+    if ((areaTargets is null && stockingAssignments.Count > 1) ||
+        stockingAssignments.Select(item => item.FarmingAreaId).Distinct().Count() !=
+            stockingAssignments.Count)
+    {
+        throw AppException.Conflict(
+            "The crab lot contains conflicting canonical stocking assignments.");
+    }
 
-    var progress =
-        CrabLotRegistrationProgress.CreateCanonical(
-            assignment.TargetQuantity,
-            registeredQuantity);
+    foreach (var assignment in stockingAssignments)
+    {
+        CrabLotStockingAuthorizationGuard.ValidateCanonicalAssignment(
+            assignment, canonicalContext, lotAreaIds);
+    }
+
+    // Registration progress describes the whole lot, including areas awaiting assignment.
+    var progress = CrabLotRegistrationProgress.CreateCanonical(
+        acceptedInspection.TargetQuantity, registeredQuantity);
 
     return response with
     {
