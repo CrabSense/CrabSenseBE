@@ -2285,9 +2285,9 @@ public async Task
     completedDetails.Data!.RegistrationCompletedAt
         .Should().Be(fixture.Crabs.Max(crab => crab.StockedAt));
     fixture.QrCodes.Should().HaveCount(6);
-    fixture.Allocations.Should().BeEmpty();
+    fixture.Allocations.Should().HaveCount(6);
 
-    fixture.BoxHistories.Should().BeEmpty();
+    fixture.BoxHistories.Should().HaveCount(6);
     fixture.CrabHistories.Should().HaveCount(6);
     fixture.WeightHistories.Should().HaveCount(6);
 
@@ -2297,7 +2297,7 @@ public async Task
     fixture.Crabs.Select(crab => crab.QrCode)
         .Should().OnlyHaveUniqueItems();
 
-    fixture.Crabs.Select(crab => crab.PlannedStockingBoxId)
+    fixture.Crabs.Select(crab => crab.BoxId)
         .Should().OnlyHaveUniqueItems();
 
     foreach (var crab in fixture.Crabs)
@@ -2318,10 +2318,14 @@ public async Task
         qr.BoxId.Should().Be(crab.BoxId);
         qr.IsActive.Should().BeTrue();
 
-        crab.BoxId.Should().BeNull();
-        crab.PlannedStockingBoxId.Should().NotBeNull();
-        var box = fixture.Boxes.Single(item => item.Id == crab.PlannedStockingBoxId);
-        box.IsOccupied.Should().BeFalse();
+        crab.BoxId.Should().NotBeNull();
+        crab.PlannedStockingBoxId.Should().BeNull();
+        var box = fixture.Boxes.Single(item => item.Id == crab.BoxId);
+        box.IsOccupied.Should().BeTrue();
+        var allocation = fixture.Allocations.Single(item => item.CrabId == crab.Id);
+        allocation.BoxId.Should().Be(box.Id);
+        crab.InitialBoxAllocationId.Should().NotBeNull();
+        allocation.Id.Should().Be(crab.InitialBoxAllocationId!.Value);
 
     }
 
