@@ -745,12 +745,10 @@ createdCrabItems
             var crab = await _uow.Crabs.GetByIdAsync(line.CrabId, ct)
                 ?? throw AppException.Conflict($"Không tìm thấy cua {line.CrabCode}.");
 
-            if (!line.PendingMoltConfirmed
-                && crab.MoltedAt is null
-                && now > crab.StockedAt.AddDays(45))
+            if (HarvestRearingLimit.IsDue(crab.StockedAt, now))
             {
                 throw AppException.Conflict(
-                    $"Cua {line.CrabCode} đã quá 45 ngày và chưa lột; không thể tiếp tục nuôi.");
+                    $"Cua {line.CrabCode} đã đủ 45 ngày nuôi; không thể tiếp tục nuôi.");
             }
         }
 

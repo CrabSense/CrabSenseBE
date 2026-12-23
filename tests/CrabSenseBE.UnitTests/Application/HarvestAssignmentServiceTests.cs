@@ -822,10 +822,12 @@ public sealed class HarvestAssignmentServiceTests
     }
 
     [Fact]
-    public async Task SubmitResults_RejectsContinueRaisingAfter45DaysWithoutMolt()
+    public async Task SubmitResults_RejectsContinueRaisingAfter45DaysEvenWithMolt()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         fixture.Crabs[0].StockedAt = DateTime.UtcNow.AddDays(-46);
+        // Cua từng lột vẫn phải thu hoạch khi đủ tuổi nuôi.
+        fixture.Crabs[0].MoltedAt = DateTime.UtcNow.AddDays(-16);
 
         var request = new SubmitHarvestAssignmentResultsRequest(
         [
@@ -913,10 +915,12 @@ public sealed class HarvestAssignmentServiceTests
     }
 
     [Fact]
-    public async Task CompleteAssignment_RejectsDeferredCrabThatPassed45DaysWithoutMolt()
+    public async Task CompleteAssignment_RejectsDeferredCrabThatPassed45DaysEvenWithMolt()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         fixture.Crabs[0].StockedAt = DateTime.UtcNow.AddDays(-46);
+        // Cua từng lột vẫn phải thu hoạch khi đủ tuổi nuôi.
+        fixture.Crabs[0].MoltedAt = DateTime.UtcNow.AddDays(-16);
 
         fixture.Lines[0].Outcome = HarvestAssignmentOutcome.ContinueRaising;
         fixture.Lines[0].EligibilityReason = "Chưa lột";

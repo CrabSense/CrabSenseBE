@@ -275,6 +275,11 @@ public class HarvestController : ControllerBase
         return Ok(result);
     }
 
+    [HttpGet("~/api/harvest-assignments/rearing-limit")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> ListDueCrabs([FromQuery] Guid farmingAreaId, CancellationToken ct)
+        => Ok(await _assignmentService.ListDueCrabsAsync(farmingAreaId, ct));
+
     //Manager tạo task
     [HttpPost("~/api/harvest-assignments")]
     [Authorize(Roles = AppRoles.FarmManager)]
