@@ -98,6 +98,7 @@ public static class DependencyInjection
         services.AddHostedService<WaterAnalysisProgressHostedService>();
         services.AddScoped<AreaInspectionReminderService>();
         services.AddHostedService<AreaInspectionReminderWorker>();
+        services.AddHostedService<HarvestRearingLimitWorker>();
         return services;
     }
 }

@@ -270,7 +270,7 @@ public record CreateHarvestAssignmentRequest(
     Guid AssignedToUserId,
     IReadOnlyCollection<Guid> CrabIds,
     string? Notes = null,
-    bool SelfPerform = false, bool ConfirmUrgent = false, IReadOnlyCollection<Guid>? MoltCrabIds = null);
+    bool SelfPerform = false, bool ConfirmUrgent = false, IReadOnlyCollection<Guid>? MoltCrabIds = null, bool RearingLimit = false);
 
 public record HarvestAssignmentResultRequest(
     Guid AssignmentLineId,
@@ -350,7 +350,7 @@ public record HarvestAssignmentLineDetailDto(
     bool? PendingMoltConfirmed = null,
     string? PendingCurrentCondition = null,
     string? PendingCurrentMoltingStage = null,
-    string? CheckedByName = null, DateTime? MoltDeadlineUtc = null, DateTime? ExpiredAtUtc = null);
+    string? CheckedByName = null, DateTime? MoltDeadlineUtc = null, DateTime? ExpiredAtUtc = null, bool MustHarvest = false);
 
 public record HarvestAssignmentVoucherDto(
     Guid Id,
@@ -447,3 +447,5 @@ public sealed record MoltingAiHistoryDto(
     string OutcomeLabel,
     DateTime? ReviewedAt,
     string? ImageContentUrl);
+
+public record HarvestDueCrabDto(Guid CrabId, string CrabCode, string BoxCode, DateTime StockedAt, DateTime DueAt);

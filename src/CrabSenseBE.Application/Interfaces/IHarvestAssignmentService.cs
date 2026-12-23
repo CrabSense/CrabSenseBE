@@ -5,6 +5,8 @@ namespace CrabSenseBE.Application.Interfaces;
 
 public interface IHarvestAssignmentService
 {
+    Task<ApiResponse<IReadOnlyList<HarvestDueCrabDto>>> ListDueCrabsAsync(Guid areaId, CancellationToken ct);
+
     Task<ApiResponse<HarvestAssignmentDto>> CreateAssignmentAsync(
         CreateHarvestAssignmentRequest request,
         CancellationToken ct = default);

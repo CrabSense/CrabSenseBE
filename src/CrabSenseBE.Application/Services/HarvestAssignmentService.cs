@@ -98,7 +98,9 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             AssignedByUserId = manager.Id,
             AssignedToUserId = assigneeId,
             Status = HarvestAssignmentStatus.Assigned,
-            Notes = NormalizeNullable(request.Notes)
+            Notes = NormalizeNullable(request.RearingLimit
+                ? $"Đến hạn 45 ngày. {request.Notes}".Trim()
+                : request.Notes)
         };
 
         foreach (var crabId in crabIds)
@@ -148,19 +150,32 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             await _harvestRecorder.ValidateCrabsAsync([crab.Id], request.FarmingAreaId,
                 checkAlreadyHarvested: true, currentVoucherId: null, ct: ct);
 
-            // Chỉ lấy cảnh báo thuộc lượt nuôi hiện tại, không tin hạn do ứng dụng gửi.
-            var source = box.Id.ToString("D");
-            var alerts = await _uow.Alerts.FindAsync(x => x.SourceType == "Box" && x.SourceId == source
-                && x.IncidentType == "crab_molting" && (x.FarmingAreaId == null || x.FarmingAreaId == request.FarmingAreaId), ct);
             var nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
-            var deadline = HarvestSchedule.Deadline(alerts, crab, nowUtc);
-            if (deadline <= nowUtc && request.MoltCrabIds?.Contains(crab.Id) != true &&
-                crab.Condition is not (CrabCondition.Softshell or CrabCondition.Molting) &&
-                !alerts.Any(x => x.CreatedAt >= crab.StockedAt &&
-                    x.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress))
-                deadline = null; // Không áp dụng chu kỳ đã đóng cho thu hoạch thường.
-            if (deadline <= nowUtc || (deadline == null && request.MoltCrabIds?.Contains(crab.Id) == true))
-                throw AppException.Conflict($"Box {box.Code} không còn cảnh báo lột hợp lệ.");
+            DateTime? deadline = null;
+            if (request.RearingLimit)
+            {
+                // Tuổi nuôi được kiểm tra lại trên server, độc lập với cảnh báo AI.
+                if (!HarvestRearingLimit.IsDue(crab.StockedAt, nowUtc))
+                    throw AppException.Conflict($"Cua {crab.Code} chưa đủ 45 ngày nuôi.");
+                if (request.MoltCrabIds?.Count > 0)
+                    throw AppException.BadRequest("Không trộn cua đến hạn nuôi với lựa chọn từ cảnh báo lột.");
+            }
+            else
+            {
+                // Chỉ lấy cảnh báo thuộc lượt nuôi hiện tại, không tin hạn do ứng dụng gửi.
+                var source = box.Id.ToString("D");
+                var alerts = await _uow.Alerts.FindAsync(x => x.SourceType == "Box" && x.SourceId == source
+                    && x.IncidentType == "crab_molting" && (x.FarmingAreaId == null || x.FarmingAreaId == request.FarmingAreaId), ct);
+                deadline = HarvestSchedule.Deadline(alerts, crab, nowUtc);
+                if (deadline <= nowUtc && request.MoltCrabIds?.Contains(crab.Id) != true &&
+                    crab.Condition is not (CrabCondition.Softshell or CrabCondition.Molting) &&
+                    !alerts.Any(x => x.CreatedAt >= crab.StockedAt &&
+                        x.Status is AlertStatus.Active or AlertStatus.Acknowledged or AlertStatus.InProgress))
+                    deadline = null; // Không áp dụng chu kỳ đã đóng cho thu hoạch thường.
+                if (deadline <= nowUtc || (deadline == null && request.MoltCrabIds?.Contains(crab.Id) == true))
+                    throw AppException.Conflict($"Box {box.Code} không còn cảnh báo lột hợp lệ.");
+
+            }
 
             // Lưu snapshot vị trí và mã cua tại thời điểm Manager giao việc.
             assignment.Lines.Add(new HarvestAssignmentLine
@@ -392,14 +407,12 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                         assignmentLine.Id, assignment.AssignedToUserId, result.WeightGram!.Value, ct);
             }
 
-            var hasMolted = result.MoltConfirmed || crab.MoltedAt.HasValue;
 
             if (result.Outcome == HarvestAssignmentOutcome.ContinueRaising
-                && !hasMolted
-                && now > crab.StockedAt.AddDays(45))
+                && HarvestRearingLimit.IsDue(crab.StockedAt, now))
             {
                 throw AppException.Conflict(
-                    $"Cua {assignmentLine.CrabCode} đã quá 45 ngày từ ngày thả nuôi và chưa lột; bắt buộc thu hoạch.");
+                    $"Cua {assignmentLine.CrabCode} đã đủ 45 ngày từ ngày thả nuôi; không thể tiếp tục nuôi.");
             }
         }
 
@@ -785,6 +798,10 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         var people = users.Where(user => !string.IsNullOrWhiteSpace(user.FullName))
             .ToDictionary(user => user.Id, user => user.FullName.Trim());
 
+        var detailCrabIds = lines.Select(l => l.CrabId).Distinct().ToArray();
+        var detailCrabs = (await _uow.Crabs.FindAsync(c => detailCrabIds.Contains(c.Id), ct))
+            .ToDictionary(c => c.Id);
+        var detailNow = _timeProvider.GetUtcNow().UtcDateTime;
         var lineDtos = lines.Select(line =>
         {
             harvestLinesByAssignmentLine.TryGetValue(
@@ -820,7 +837,9 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 line.PendingCondition?.ToString(),
                 line.PendingMoltingStage,
                 people.GetValueOrDefault(line.CheckedByUserId.GetValueOrDefault()),
-                line.MoltDeadlineUtc, line.ExpiredAtUtc);
+                line.MoltDeadlineUtc, line.ExpiredAtUtc,
+                detailCrabs.TryGetValue(line.CrabId, out var detailCrab) &&
+                HarvestRearingLimit.IsDue(detailCrab.StockedAt, detailNow));
         }).ToList();
 
         var voucherDtos = vouchers
