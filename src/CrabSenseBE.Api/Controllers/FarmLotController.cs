@@ -639,6 +639,40 @@ public async Task<IActionResult> RegisterStockingCrabs(
         return NoContent();
     }
 
+    [HttpPost("{id:guid}/stocking/shortfall")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> ReportStockingShortfall(Guid id,
+        [FromBody] StockingShortfallRequest request,
+        [FromServices] ICrabLotStockingService stockingService, CancellationToken ct)
+        => Ok(await stockingService.ReportStockingShortfallAsync(id, request.MissingQuantity, request.Reason, ct));
+
+    [HttpGet("{id:guid}/stocking/shortfalls/{areaId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> GetStockingShortfalls(Guid id, Guid areaId,
+        [FromServices] ICrabLotStockingService service, CancellationToken ct)
+        => Ok(await service.GetStockingShortfallsAsync(id, areaId, ct));
+
+    [HttpGet("{id:guid}/stocking/shortfalls/{areaId:guid}/history")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> GetStockingShortfallHistory(Guid id, Guid areaId,
+        [FromServices] ICrabLotStockingService service, CancellationToken ct)
+        => Ok(await service.GetStockingShortfallHistoryAsync(id, areaId, ct));
+
+    [HttpPost("{id:guid}/stocking/shortfalls/{areaId:guid}/{reportId:guid}/approve")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> ApproveStockingShortfall(Guid id, Guid areaId, Guid reportId,
+        [FromBody] CompleteStockingAreaRequest request,
+        [FromServices] ICrabLotStockingService service, CancellationToken ct)
+    {
+        if (request.ExpectedLotVersion is not uint lotVersion ||
+            request.ExpectedAssignmentVersion is not long assignmentVersion)
+            return BadRequest("Thiếu phiên bản lô hoặc phân công.");
+        return Ok(await service.ApproveStockingShortfallAsync(
+            id, areaId, reportId, lotVersion, assignmentVersion, ct));
+    }
+
+    public sealed record StockingShortfallRequest(int MissingQuantity, string? Reason);
+
     public sealed record CompleteStockingAreaRequest(uint? ExpectedLotVersion, long? ExpectedAssignmentVersion);
 
     /// <summary>

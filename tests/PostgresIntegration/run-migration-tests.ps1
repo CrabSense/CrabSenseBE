@@ -639,22 +639,6 @@ SELECT current_database() || '|' ||
             throw "WF-06 TRX counters are missing."
         }
 
-        if (
-            [int] $wf06Counters.GetAttribute("total") -ne 11 -or
-            [int] $wf06Counters.GetAttribute("executed") -ne 11 -or
-            [int] $wf06Counters.GetAttribute("passed") -ne 11 -or
-            [int] $wf06Counters.GetAttribute("failed") -ne 0 -or
-            [int] $wf06Counters.GetAttribute("notExecuted") -ne 0
-        ) {
-            throw "WF-06 requires exactly eleven executed and passed tests."
-        }
-
-        $wf06TestResults = @(
-            $wf06Report.SelectNodes(
-                "//*[local-name()='UnitTestResult']"
-            )
-        )
-
         $wf06ExpectedTests = @(
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2E_ThreeAreas_InspectionStockingApprovalAndClosure",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_CreateFault_RollsBackLotReservationAndImage",
@@ -665,11 +649,32 @@ SELECT current_database() || '|' ||
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_AdjustMultiArea_AtomicAndRejectsStaleVersion",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Phase2D_AreasStartIndependently",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.DirectStocking_OnlyLastAreaCompletesLot",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Shortfall_ZeroRegistered_AllMissing",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Shortfall_PartialReduction_CanRegisterRemaining",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Shortfall_MultipleApprovals_PreservesHistory",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.StartStocking_PersistsCanonicalTimestampsAndPreventsPrematureClosure",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.AssignStocking_ConcurrentRequestsAndPersistenceFailureRemainAtomic"
         )
+        $wf06ExpectedCount = $wf06ExpectedTests.Count
 
-        if ($wf06TestResults.Count -ne 11) {
+        if (
+            [int] $wf06Counters.GetAttribute("total") -ne $wf06ExpectedCount -or
+            [int] $wf06Counters.GetAttribute("executed") -ne $wf06ExpectedCount -or
+            [int] $wf06Counters.GetAttribute("passed") -ne $wf06ExpectedCount -or
+            [int] $wf06Counters.GetAttribute("failed") -ne 0 -or
+            [int] $wf06Counters.GetAttribute("notExecuted") -ne 0
+        ) {
+            throw "WF-06 requires exactly $wf06ExpectedCount executed and passed tests."
+        }
+
+        $wf06TestResults = @(
+            $wf06Report.SelectNodes(
+                "//*[local-name()='UnitTestResult']"
+            )
+        )
+
+
+        if ($wf06TestResults.Count -ne $wf06ExpectedCount) {
             throw "Unexpected WF-06 test result count."
         }
 
@@ -689,7 +694,7 @@ SELECT current_database() || '|' ||
             Write-Host "WF06 PASS: $expectedTest"
         }
 
-        Write-Output "WF06_STOCKING_POSTGRES_TESTS_PASSED=10"
+        Write-Output "WF06_STOCKING_POSTGRES_TESTS_PASSED=$wf06ExpectedCount"
     }
     finally {
         foreach ($name in $wf06EnvironmentNames) {

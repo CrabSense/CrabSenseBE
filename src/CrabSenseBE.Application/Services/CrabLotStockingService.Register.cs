@@ -52,6 +52,11 @@ public sealed partial class CrabLotStockingService
         var lot = context.Stocking.Lot;
         var assignment = context.Stocking.Assignment;
         var staff = context.Stocking.Staff;
+        var decision = await GetShortfallDecisionAsync(assignment.Id, ct);
+        var targetQuantity = decision?.TargetQuantity ?? context.TargetQuantity;
+        var remainingAfterOperation = targetQuantity - context.RegisteredQuantityAfterOperation;
+        if (remainingAfterOperation < 0)
+            throw AppException.Conflict("Số cua đăng ký vượt chỉ tiêu đã điều chỉnh của khu.");
 
         // Resolve all required boxes before creating any crab.
         var boxes = await _boxAllocator.AllocateAsync(
@@ -114,7 +119,7 @@ public sealed partial class CrabLotStockingService
             $"RegisteredInOperation={items.Length}; " +
             $"RegisteredBefore={context.RegisteredQuantity}; " +
             $"RegisteredAfter={context.RegisteredQuantityAfterOperation}; " +
-            $"Remaining={context.RemainingQuantityAfterOperation};",
+            $"Remaining={remainingAfterOperation};",
             ct);
 
         // Save every tracked mutation together.
@@ -127,13 +132,13 @@ public sealed partial class CrabLotStockingService
                 AssignmentId = assignment.Id,
                 FarmingAreaId = assignment.FarmingAreaId,
 
-                TargetQuantity = context.TargetQuantity,
+                TargetQuantity = targetQuantity,
 
                 RegisteredQuantity =
                     context.RegisteredQuantityAfterOperation,
 
                 RemainingQuantity =
-                    context.RemainingQuantityAfterOperation,
+                    remainingAfterOperation,
 
                 RegisteredInOperation = items.Length,
 

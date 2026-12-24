@@ -332,7 +332,7 @@ var response =
 /// Loads registration progress for an authorized
 /// existing stocking read operation.
 /// </summary>
-private Task<CrabLotRegistrationProgress>
+private async Task<CrabLotRegistrationProgress>
     LoadRegistrationProgressAsync(
         AuthorizedCrabLotStockingReadContext context,
         CancellationToken ct)
@@ -341,9 +341,10 @@ private Task<CrabLotRegistrationProgress>
 
     EnsureAuthorizedReadMapping(context);
 
-    return LoadRegistrationProgressAsync(
+    var decision = await GetShortfallDecisionAsync(context.Assignment.Id, ct);
+    return await LoadRegistrationProgressAsync(
         context.Lot.Id,
-        context.Assignment.TargetQuantity,
+        decision?.TargetQuantity ?? context.Assignment.TargetQuantity,
         ct, context.Assignment.Id);
 }
 
@@ -382,7 +383,7 @@ private async Task<CrabLotRegistrationProgress>
                  (allowLegacy && crab.InitialStockingAssignmentId == null)),
             ct);
 
-    return CrabLotRegistrationProgress.CreateCanonical(
+    return CrabLotRegistrationProgress.CreateAdjusted(
         targetQuantity,
         registeredQuantity);
 }
@@ -406,6 +407,8 @@ private async Task<CrabLotRegistrationProgress>
         EnsureAuthorizedReadMapping(context);
 
         var lot = context.Lot;
+        var assignment = MapAssignment(context.Assignment);
+        assignment.TargetQuantity = progress.TargetQuantity;
 
         return new CrabLotStockingDetailDto
         {
@@ -428,7 +431,7 @@ private async Task<CrabLotRegistrationProgress>
                 lot.ConcurrencyVersion,
 
             Assignment =
-                MapAssignment(context.Assignment),
+                assignment,
 
             RegisteredQuantity =
     progress.RegisteredQuantity,
