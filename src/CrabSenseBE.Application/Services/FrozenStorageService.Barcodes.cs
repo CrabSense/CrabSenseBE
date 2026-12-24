@@ -343,6 +343,8 @@ ConfirmHarvestVoucherInboundAsync(
                 "Voucher này đã có phiếu nhập kho.");
         }
 
+        var storageLocation = ValidateInboundLocation(request.StorageLocation);
+        FrozenMonthPolicy.EnsureNewInbound(lot, DateTimeOffset.UtcNow);
         await EnsureInboundAllowedAsync(lot, ct);
 
         var lines = (await _uow.HarvestLines.FindAsync(
@@ -374,7 +376,6 @@ ConfirmHarvestVoucherInboundAsync(
             3,
             MidpointRounding.AwayFromZero);
 
-        EnsureCapacity(lot, lot.WeightKg + weightKg);
 
         if (weightKg <= 0)
             throw AppException.Conflict("Tổng trọng lượng cua không hợp lệ.");
@@ -390,6 +391,7 @@ ConfirmHarvestVoucherInboundAsync(
             Status = FrozenStorageTransactionStatus.PendingApproval,
             RequestedQuantity = quantity,
             RequestedWeightKg = weightKg,
+            StorageLocation = storageLocation,
             CreatedByUserId = _currentUser.UserId,
             Notes = NormalizeOptionalText(request.Notes)
                 ?? "Staff xác nhận đã đưa cua vào Frozen Lot."

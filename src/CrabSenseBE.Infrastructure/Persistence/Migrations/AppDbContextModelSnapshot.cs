@@ -4131,6 +4131,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("StorageLocation")
+                        .HasColumnType("text");
+
                     b.Property<string>("TransactionCode")
                         .IsRequired()
                         .HasMaxLength(32)

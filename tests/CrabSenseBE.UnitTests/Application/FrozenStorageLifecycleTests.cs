@@ -14,23 +14,23 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public sealed class FrozenStorageLifecycleTests
 {
-    [Theory]
-    [InlineData("0")]
-    [InlineData("-1")]
-    [InlineData("0.0001")]
-    [InlineData("1000000000")]
-    public async Task CreateFrozenLot_rejects_invalid_capacity(string value)
+    [Fact]
+    public void Monthly_lot_rejects_new_inbound_at_Vietnam_month_boundary()
     {
-        var capacity = decimal.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
-        var uow = new Mock<IUnitOfWork>(MockBehavior.Strict);
-        var service = new FrozenStorageService(
-            uow.Object, null!, Mock.Of<INotificationService>());
+        var lot = new FrozenLot
+        {
+            LotCode = "FZM-202612-TEST",
+            FrozenDate = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+            IsOpenForInbound = true
+        };
+        var cutoff = new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.FromHours(7));
 
-        var exception = await Assert.ThrowsAsync<AppException>(() =>
-            service.CreateAsync(new CreateFrozenLotRequest(Guid.NewGuid(), null, CapacityKg: capacity)));
+        FrozenMonthPolicy.EnsureNewInbound(lot, cutoff.AddTicks(-1));
+        var failure = Assert.Throws<AppException>(() => FrozenMonthPolicy.EnsureNewInbound(lot, cutoff));
+        Assert.Equal(409, failure.StatusCode);
 
-        Assert.Equal(400, exception.StatusCode);
-        Assert.Contains("Sức chứa", exception.Message);
+        lot.IsOpenForInbound = false;
+        Assert.Throws<AppException>(() => FrozenMonthPolicy.EnsureNewInbound(lot, cutoff.AddTicks(-1)));
     }
 
     [Fact]
@@ -77,21 +77,22 @@ public sealed class FrozenStorageLifecycleTests
 
         addedLot.Should().NotBeNull();
         var lot = addedLot!;
-        lot.LotCode.Should().MatchRegex(@"^FZ-\d{8}-[A-F0-9]{32}$");
+        lot.LotCode.Should().MatchRegex(@"^FZM-\d{6}-[A-F0-9]{28}$");
         lot.FarmingAreaId.Should().Be(areaId);
         lot.HarvestVoucherId.Should().BeNull();
         lot.Grade.Should().BeNull();
         lot.Quantity.Should().Be(0);
         lot.WeightKg.Should().Be(0);
-        lot.CapacityKg.Should().Be(10.5m);
-        result.Data!.CapacityKg.Should().Be(10.5m);
+        lot.CapacityKg.Should().BeNull();
+        result.Data!.CapacityKg.Should().BeNull();
         lot.Status.Should().Be(FrozenLotStatus.Available);
-        lot.StorageLocation.Should().Be("Kho A");
+        lot.StorageLocation.Should().BeNull();
         lot.IsOpenForInbound.Should().BeTrue();
 
-        lot.FrozenDate.Should().BeOnOrAfter(beforeCreate);
-        lot.FrozenDate.Should().BeOnOrBefore(afterCreate);
-        lot.ExpiryDate.Should().Be(lot.FrozenDate.AddYears(1));
+        lot.FrozenDate.Should().BeOneOf(
+            FrozenMonthPolicy.StartOfMonth(FrozenLotExpiry.BusinessDate(beforeCreate)),
+            FrozenMonthPolicy.StartOfMonth(FrozenLotExpiry.BusinessDate(afterCreate)));
+        lot.ExpiryDate.Should().Be(lot.FrozenDate.AddMonths(6));
 
         result.Data!.LotCode.Should().Be(lot.LotCode);
         result.Data.FrozenDate.Should().Be(lot.FrozenDate);

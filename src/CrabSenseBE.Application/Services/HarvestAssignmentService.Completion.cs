@@ -104,8 +104,6 @@ public sealed partial class HarvestAssignmentService
         {
             // Lô quá hạn phải ngừng nhận cua ngay cả khi worker chưa đổi trạng thái.
             openLot = await HarvestPolicy.OpenLotAsync(_uow, assignment.FarmingAreaId, ct);
-            await FrozenStorageService.EnsureCapacityForHarvestAsync(
-                _uow, openLot, harvestedLines.Sum(line => line.HarvestWeightGram!.Value), ct);
 
             // Chỉ cho dùng các grade đã thống nhất với Harvest Line.
             var allowedCrabGrades = new HashSet<string>(

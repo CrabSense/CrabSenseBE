@@ -29,6 +29,31 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
     private readonly List<FrozenCrabItem> _items = new();
     private readonly List<HarvestVoucher> _vouchers = new();
     private readonly List<FrozenInventoryOpeningBalance> _openingBalances = new();
+    [Fact]
+    public async Task Inbound_requires_location_and_keeps_it_on_the_transaction()
+    {
+        _lotA.IsOpenForInbound = true;
+        _lotA.CapacityKg = 0.1m;
+        var failures = new List<string>();
+        const string url = "/api/frozen-storage-transactions";
+        string Body(string? location) => JsonSerializer.Serialize(new
+        {
+            frozenLotId = LotA,
+            type = "Inbound",
+            requestedQuantity = 1,
+            requestedWeightKg = 1m,
+            storageLocation = location
+        });
+
+        await Expect(failures, "Thiếu vị trí lưu kho", 400, AppRoles.FarmStaff, StaffA,
+            HttpMethod.Post, url, Body(" "));
+        await Expect(failures, "Lưu vị trí", 200, AppRoles.FarmStaff, StaffA,
+            HttpMethod.Post, url, Body("  Tủ A - Ngăn 1  "));
+
+        Assert.Empty(failures);
+        Assert.Equal("Tủ A - Ngăn 1", Assert.Single(_transactions).StorageLocation);
+    }
+
     private FrozenLot _lotA = null!;
     private int _saves;
     private Exception? _saveFailure;
@@ -267,6 +292,7 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
 
         _api = PermissionApiFactory.Create(services =>
 {
+    services.AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase("FrozenPermission"));
     services.AddSingleton(uow.Object);
     services.AddSingleton(new Mock<INotificationService>().Object);
     services.AddScoped<IFrozenStorageService, FrozenStorageService>();
@@ -597,9 +623,10 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             frozenLotId = LotA,
             type = "Inbound",
             requestedQuantity = 1,
-            requestedWeightKg = 0.2m
+            requestedWeightKg = 0.2m,
+            storageLocation = "Tủ A"
         });
-        var confirm = JsonSerializer.Serialize(new { frozenLotId = LotA, harvestVoucherId = voucher.Id });
+        var confirm = JsonSerializer.Serialize(new { frozenLotId = LotA, harvestVoucherId = voucher.Id, storageLocation = "Tủ A" });
         var reopen = JsonSerializer.Serialize(new
         {
             frozenDate = _lotA.FrozenDate,
@@ -781,7 +808,7 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
     {
         var failures = new List<string>();
         var inboundA =
-            $"{{\"frozenLotId\":\"{LotA}\",\"type\":\"Inbound\",\"requestedQuantity\":5,\"requestedWeightKg\":1.25}}";
+            $"{{\"frozenLotId\":\"{LotA}\",\"type\":\"Inbound\",\"requestedQuantity\":5,\"requestedWeightKg\":1.25,\"storageLocation\":\"Tủ A\"}}";
         var inboundB =
             $"{{\"frozenLotId\":\"{LotB}\",\"type\":\"Inbound\",\"requestedQuantity\":2,\"requestedWeightKg\":0.5}}";
 

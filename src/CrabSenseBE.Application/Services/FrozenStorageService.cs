@@ -104,11 +104,10 @@ public partial class FrozenStorageService : IFrozenStorageService
         CancellationToken ct = default)
     {
 
-        ValidateCapacity(request.CapacityKg, 0m);
-        var frozenAt = DateTime.UtcNow;
-        var expiryAt = frozenAt.AddYears(1);
+        var frozenAt = FrozenMonthPolicy.StartOfMonth(FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow));
+        var expiryAt = frozenAt.AddMonths(6);
         var generatedLotCode =
-            $"FZ-{frozenAt:yyyyMMdd}-{Guid.NewGuid():N}".ToUpperInvariant();
+            FrozenMonthPolicy.NewCode(frozenAt);
 
         if (request.FarmingAreaId == Guid.Empty)
             throw AppException.BadRequest("Cần xác định khu cho lô cấp đông.");
@@ -127,6 +126,7 @@ public partial class FrozenStorageService : IFrozenStorageService
 
         await _areas.EnsureAsync(request.FarmingAreaId, manage: false, ct);
 
+        await FrozenMonthPolicy.EnsureCanOpenAsync(_uow, request.FarmingAreaId, frozenAt, ct);
         var lot = new FrozenLot
         {
             LotCode = generatedLotCode,
@@ -138,9 +138,7 @@ public partial class FrozenStorageService : IFrozenStorageService
             Quantity = 0,
             Grade = null,
             Status = FrozenLotStatus.Available,
-            StorageLocation = NormalizeOptionalText(request.StorageLocation),
-            IsOpenForInbound = request.IsOpenForInbound,
-            CapacityKg = request.CapacityKg
+            IsOpenForInbound = true
         };
         await _uow.FrozenLots.AddAsync(lot, ct);
         await _uow.SaveChangesAsync(ct);
@@ -181,12 +179,10 @@ public partial class FrozenStorageService : IFrozenStorageService
             throw AppException.BadRequest(
                 "Không sửa số tồn hoặc trạng thái qua API thông tin lô. Hãy dùng phiếu nhập/xuất kho.");
 
-        ValidateCapacity(request.CapacityKg, lot.WeightKg);
-        if (request.CapacityKg is decimal capacity && capacity != lot.CapacityKg
-            && lot.WeightKg + await PendingInboundWeightKgAsync(_uow, lot.Id, ct) > capacity)
-            throw AppException.BadRequest(
-                "Sức chứa không được nhỏ hơn tổng trọng lượng đang tồn và chờ nhập của lô.");
-
+        var monthly = FrozenMonthPolicy.IsMonthly(lot);
+        if (monthly && (request.FrozenDate.Date != lot.FrozenDate.Date ||
+                        request.ExpiryDate.Date != lot.ExpiryDate.Date))
+            throw AppException.Conflict("Không thể thay đổi tháng hoặc hạn dùng của lô tháng.");
 
         if ((request.FrozenDate.Date != lot.FrozenDate.Date || request.ExpiryDate.Date != lot.ExpiryDate.Date)
             && await _uow.FrozenCrabItems.AnyAsync(item => item.FrozenLotId == lot.Id, ct))
@@ -207,10 +203,14 @@ public partial class FrozenStorageService : IFrozenStorageService
                     "Ngày cấp đông không được trước ngày thu hoạch.");
             }
         }
+        var finalizeMonth = monthly && lot.IsOpenForInbound && request.IsOpenForInbound == false;
         if (request.IsOpenForInbound.HasValue)
         {
             if (request.IsOpenForInbound.Value)
             {
+                if (monthly && (!lot.IsOpenForInbound ||
+                    lot.FrozenDate.Date != FrozenMonthPolicy.StartOfMonth(businessDate)))
+                    throw AppException.Conflict("Không thể mở lại lô tháng đã chốt hoặc quá kỳ.");
                 await EnsureInboundAllowedAsync(lot, ct);
                 if (request.ExpiryDate.Date < businessDate)
                     throw AppException.Conflict("Không thể mở nhập cho lô có ngày hết hạn đã qua.");
@@ -231,6 +231,13 @@ public partial class FrozenStorageService : IFrozenStorageService
             }
             else
             {
+                if (finalizeMonth)
+                {
+                    if (businessDate < lot.FrozenDate.AddMonths(1))
+                        throw AppException.Conflict("Lô vẫn còn trong tháng nhận cua.");
+                    if (await FrozenMonthPolicy.HasOpenInboundAsync(_uow, lot.Id, ct))
+                        throw AppException.Conflict("Hãy xử lý hết phiếu nhập đang chờ trước khi chốt lô.");
+                }
                 // Không đóng lot khi còn cua chưa được nhập kho.
                 if (await _uow.FrozenCrabItems.AnyAsync(
                         x => x.FrozenLotId == lot.Id
@@ -245,12 +252,28 @@ public partial class FrozenStorageService : IFrozenStorageService
 
         lot.FrozenDate = DateTime.SpecifyKind(request.FrozenDate.Date, DateTimeKind.Utc);
         lot.ExpiryDate = DateTime.SpecifyKind(request.ExpiryDate.Date, DateTimeKind.Utc);
-        if (request.CapacityKg.HasValue)
-            lot.CapacityKg = request.CapacityKg;
         // Client cũ vẫn có thể cập nhật phân loại qua API hiện có.
-        if (!request.CapacityKg.HasValue || request.Grade is not null)
+        if (request.Grade is not null)
             lot.Grade = NormalizeGrade(request.Grade);
-        lot.StorageLocation = NormalizeOptionalText(request.StorageLocation);
+        if (!monthly) lot.StorageLocation = NormalizeOptionalText(request.StorageLocation);
+
+        if (finalizeMonth && lot.FarmingAreaId is Guid areaId)
+        {
+            var nextMonth = FrozenMonthPolicy.StartOfMonth(businessDate);
+            await FrozenMonthPolicy.EnsureCanOpenAsync(_uow, areaId, nextMonth, ct, lot.Id);
+            if (lot.Quantity == 0)
+                lot.Status = FrozenLotStatus.Shipped;
+
+            // Trong cùng lần lưu, đóng nhận lô cũ và tạo lô cho tháng đang làm việc.
+            await _uow.FrozenLots.AddAsync(new FrozenLot
+            {
+                LotCode = FrozenMonthPolicy.NewCode(nextMonth),
+                FarmingAreaId = areaId,
+                FrozenDate = nextMonth,
+                ExpiryDate = nextMonth.AddMonths(6),
+                IsOpenForInbound = true
+            }, ct);
+        }
 
         // Phiếu kho đọc trước khi sửa hạn dùng phải tải lại lô.
         lot.ConcurrencyVersion++;
@@ -273,6 +296,9 @@ public partial class FrozenStorageService : IFrozenStorageService
             throw AppException.NotFound("Frozen lot");
         }
         await EnsureLotAreaAsync(lot, ct);
+        if (FrozenMonthPolicy.IsMonthly(lot))
+            throw AppException.Conflict("Không thể xóa lô cấp đông theo tháng.");
+
         if (await _uow.FrozenStorageTransactions.AnyAsync(
                 transaction => transaction.FrozenLotId == id, ct))
             throw AppException.Conflict("Không thể xóa lô đã có lịch sử nhập/xuất kho.");
@@ -494,42 +520,11 @@ public partial class FrozenStorageService : IFrozenStorageService
             result,
             $"Lấy danh sách lô cấp đông sắp hết hạn trong {days} ngày thành công.");
     }
-    private static void ValidateCapacity(decimal? capacityKg, decimal currentWeightKg)
+    private static string ValidateInboundLocation(string? value)
     {
-        if (capacityKg is not decimal capacity) return;
-        if (capacity <= 0m || capacity > 999999999.999m || decimal.Round(capacity, 3) != capacity)
-            throw AppException.BadRequest(
-                "Sức chứa phải lớn hơn 0, tối đa 999999999,999 kg và có tối đa 3 chữ số thập phân.");
-        if (capacity < currentWeightKg)
-            throw AppException.BadRequest("Sức chứa không được nhỏ hơn trọng lượng đang tồn trong lô.");
+        var location = value?.Trim();
+        if (string.IsNullOrEmpty(location) || location.Length > 200)
+            throw AppException.BadRequest("Cần nhập vị trí lưu kho, tối đa 200 ký tự.");
+        return location;
     }
-
-    internal static async Task EnsureCapacityForHarvestAsync(
-        IUnitOfWork uow, FrozenLot lot, decimal newWeightGram, CancellationToken ct)
-    {
-        if (!lot.CapacityKg.HasValue) return;
-
-        // Giữ đủ chỗ cho các phiếu thu hoạch đã gắn barcode nhưng còn chờ nhập.
-        var pendingWeight = await PendingInboundWeightKgAsync(uow, lot.Id, ct);
-        var addedWeight = decimal.Round(newWeightGram / 1000m, 3, MidpointRounding.AwayFromZero);
-        EnsureCapacity(lot, lot.WeightKg + pendingWeight + addedWeight);
-    }
-
-    private static async Task<decimal> PendingInboundWeightKgAsync(
-        IUnitOfWork uow, Guid lotId, CancellationToken ct)
-    {
-        var pending = await uow.FrozenCrabItems.FindAsync(
-            item => item.FrozenLotId == lotId && item.StockState == "PendingInbound", ct);
-        return pending.GroupBy(item => item.HarvestVoucherCode)
-            .Sum(group => decimal.Round(group.Sum(item => item.WeightGram) / 1000m, 3,
-                MidpointRounding.AwayFromZero));
-    }
-
-    private static void EnsureCapacity(FrozenLot lot, decimal resultingWeightKg)
-    {
-        if (lot.CapacityKg is decimal capacity && resultingWeightKg > capacity)
-            throw AppException.Conflict(
-                $"Nhập kho sẽ vượt sức chứa của lô ({capacity:0.###} kg). Hãy kiểm tra lại sức chứa trước khi tiếp tục.");
-    }
-
 }

@@ -50,7 +50,10 @@ public sealed class FrozenLotExpiryWorkerTests
         var sql = Assert.Single(capture.Commands);
         Assert.Contains("UPDATE be.\"FrozenLots\"", sql);
         Assert.Contains("\"Status\" = 'Expired'", sql);
-        Assert.Contains("\"IsOpenForInbound\" = FALSE", sql);
+        var inboundAssignment = Assert.Single(sql.Split('\n'),
+            line => line.TrimStart().StartsWith("\"IsOpenForInbound\" ="));
+        Assert.Contains("FZM-", inboundAssignment);
+        Assert.Contains("AND f.\"IsOpenForInbound\"", inboundAssignment);
         Assert.Contains("\"ConcurrencyVersion\" + 1", sql);
         Assert.Contains("\"ExpiryDate\" <", sql);
         Assert.Contains("'Available'", sql);

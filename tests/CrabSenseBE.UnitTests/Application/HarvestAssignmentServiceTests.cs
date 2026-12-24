@@ -1222,15 +1222,13 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Empty(fixture.Vouchers);
     }
 
-    [Theory]
-    [InlineData(999, false)]
-    [InlineData(1000, true)]
-    public async Task CompleteAssignment_AccountsForPendingCrabsInLotCapacity(int capacityGram, bool fits)
+    [Fact]
+    public async Task CompleteAssignment_AllowsHarvestAboveLegacyLotCapacityWithoutIncreasingStock()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         var lot = fixture.FrozenLots[0];
         lot.WeightKg = 0.3m;
-        lot.CapacityKg = capacityGram / 1000m;
+        lot.CapacityKg = 0.999m;
         fixture.FrozenCrabItems.Add(new FrozenCrabItem
         {
             FrozenLotId = lot.Id,
@@ -1247,22 +1245,13 @@ public sealed class HarvestAssignmentServiceTests
         line.HarvestCarapaceWidthMm = 85;
         line.PendingHarvestedAt = DateTime.UtcNow;
 
-        var request = new CompleteHarvestAssignmentRequest();
-        if (fits)
-        {
-            await fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, request);
-            Assert.Single(fixture.Vouchers);
-            Assert.Equal(2, fixture.FrozenCrabItems.Count);
-        }
-        else
-        {
-            var error = await Assert.ThrowsAsync<AppException>(() =>
-                fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, request));
-            Assert.Equal(409, error.StatusCode);
-            Assert.Empty(fixture.Vouchers);
-            Assert.Single(fixture.FrozenCrabItems);
-        }
+        await fixture.Service.CompleteAssignmentAsync(
+            fixture.Assignment.Id, new CompleteHarvestAssignmentRequest());
 
+        Assert.Single(fixture.Vouchers);
+        Assert.Equal(2, fixture.FrozenCrabItems.Count);
+        Assert.All(fixture.FrozenCrabItems,
+            item => Assert.Equal("PendingInbound", item.StockState));
         Assert.Equal(0.3m, lot.WeightKg);
     }
 

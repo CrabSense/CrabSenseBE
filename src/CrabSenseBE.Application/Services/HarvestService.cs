@@ -365,8 +365,6 @@ public partial class HarvestService : IHarvestService
             }
         }
 
-        await FrozenStorageService.EnsureCapacityForHarvestAsync(
-            _uow, openLot, voucher.Lines.Sum(line => line.WeightGram), ct);
 
         voucher.TotalQuantity = voucher.Lines.Count;
         voucher.TotalWeightKg = CalculateTotalWeightKg(voucher.Lines);

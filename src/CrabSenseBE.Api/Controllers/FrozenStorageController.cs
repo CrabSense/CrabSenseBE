@@ -42,6 +42,7 @@ public class FrozenStorageController : ControllerBase
     /// <summary>Tạo một lô cua cấp đông.</summary>
     [HttpPost]
     [Authorize(Roles = AppRoles.FarmManager)]
+    [HarvestMutation]
     public async Task<IActionResult> Create(
         [FromBody] CreateFrozenLotRequest request,
         CancellationToken ct)
@@ -57,6 +58,7 @@ public class FrozenStorageController : ControllerBase
     /// <summary>Cập nhật một lô cua cấp đông.</summary>
     [HttpPut("{id:guid}")]
     [Authorize(Roles = AppRoles.FarmManager)]
+    [HarvestMutation]
     public async Task<IActionResult> Update(
         Guid id,
         [FromBody] UpdateFrozenLotRequest request,
@@ -172,6 +174,7 @@ public class FrozenStorageController : ControllerBase
         => Ok(await _service.GetTransactionDetailAsync(id, ct));
 
     /// <summary>FS lập phiếu nhập hoặc xuất kho; chưa cập nhật số tồn.</summary>
+    [HarvestMutation]
     [HttpPost("~/api/frozen-storage-transactions")]
     [Authorize(Roles = AppRoles.FarmStaff)]
     public async Task<IActionResult> CreateTransaction(
@@ -243,6 +246,7 @@ public class FrozenStorageController : ControllerBase
     /// </summary>
     [HttpPost("~/api/frozen-storage-transactions/confirm-harvest-voucher")]
     [Authorize(Roles = AppRoles.FarmStaff)]
+    [HarvestMutation]
     public async Task<IActionResult> ConfirmHarvestVoucherInbound(
         [FromBody] ConfirmHarvestVoucherInboundRequest request,
         CancellationToken ct)

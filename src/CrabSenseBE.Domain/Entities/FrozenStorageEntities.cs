@@ -70,6 +70,7 @@ public class FrozenStorageTransaction : BaseEntity
     public Guid? PerformedByUserId { get; set; }
     public DateTime? PerformedAt { get; set; }
     public string? Notes { get; set; }
+    public string? StorageLocation { get; set; }
     public uint ConcurrencyVersion { get; set; }
 
     public FrozenLot? FrozenLot { get; set; }

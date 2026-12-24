@@ -52,12 +52,14 @@ public sealed class FrozenLotExpiryWorker(
 
         // Cập nhật nguyên tử và tăng phiên bản để phiếu kho đang xử lý phát hiện xung đột.
         return db.FrozenLots
-            .Where(lot => lot.ExpiryDate < businessDate
+            .Where(lot => (lot.ExpiryDate < businessDate ||
+                    (lot.LotCode.StartsWith(FrozenMonthPolicy.CodePrefix) && lot.ExpiryDate == businessDate))
                 && (lot.Status == FrozenLotStatus.Available
                     || lot.Status == FrozenLotStatus.Reserved))
             .ExecuteUpdateAsync(update => update
                 .SetProperty(lot => lot.Status, FrozenLotStatus.Expired)
-                .SetProperty(lot => lot.IsOpenForInbound, false)
+                .SetProperty(lot => lot.IsOpenForInbound,
+                    lot => lot.LotCode.StartsWith(FrozenMonthPolicy.CodePrefix) && lot.IsOpenForInbound)
                 .SetProperty(lot => lot.UpdatedAt, updatedAt)
                 .SetProperty(lot => lot.ConcurrencyVersion, lot => lot.ConcurrencyVersion + 1u), ct);
     }
