@@ -1247,7 +1247,7 @@ public sealed partial class RailDesk
             && !(rail.CurrentKind is "manual" or "goto" || rail.CurrentKind == "home" && rail.IsHomed);
         if (rail.CurrentKind is "home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup"
             && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
-                && (rail.LimitOpen is null || (rail.CurrentKind != "manual" && rail.LimitOpen != 0))) || ncOffBlocked))
+                && (rail.LimitOpen is null || (rail.CurrentKind is not ("manual" or "home") && rail.LimitOpen != 0))) || ncOffBlocked))
         {
             if (heartbeat)
                 await _uow.SaveChangesAsync(ct);
@@ -1368,10 +1368,11 @@ public sealed partial class RailDesk
             await _uow.SaveChangesAsync(ct);
             return;
         }
-        if (evt == "position")
+        if (evt is "position" or "position_sync")
         {
             // Position-only messages have no run ID. Never replace a confirmed stop with late progress.
-            if (rail.FarmingRowId != null && rail.CurrentKind == null) return;
+            if (evt == "position" && rail.FarmingRowId != null && rail.CurrentKind == null) return;
+            if (evt == "position_sync" && rail.CurrentKind != null) return;
             StampPosition(rail, report);
             _uow.CameraRails.Update(rail);
             await _uow.SaveChangesAsync(ct);
@@ -1627,7 +1628,7 @@ public sealed partial class RailDesk
         if (rail.OperationMode == CameraRail.Hardware
             && rig.Current?.Kind is ("home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup")
             && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
-                && (rail.LimitOpen is null || (rig.Current?.Kind != "manual" && rail.LimitOpen != 0))) || ncOffBlocked))
+                && (rail.LimitOpen is null || (rig.Current?.Kind is not ("manual" or "home") && rail.LimitOpen != 0))) || ncOffBlocked))
             throw AppException.Conflict("Chưa thể chạy khung: chưa nhận trạng thái NC từ ESP, hoặc bảo vệ đang bật và có biên hở.");
         stamp?.Invoke(rail);
         if (rackStep == RackStep.Teach && rail.FarmingRowId != null

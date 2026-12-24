@@ -15,7 +15,23 @@ namespace CrabSenseBE.UnitTests.Application;
 public class RailDeviceFlowTests
 {
     [Fact]
-    public async Task Motion_allows_manual_jog_with_nc_off_but_blocks_open_switch_when_protection_is_on()
+    public async Task Reconnected_idle_controller_syncs_position_but_cannot_overwrite_an_active_job()
+    {
+        var farm = await Farm.CreateAsync("position-sync", homed: true);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "position_sync", X: 25, Z: 35));
+        var rail = await farm.Rail();
+        rail.PositionXmm.Should().Be(25);
+        rail.PositionZmm.Should().Be(35);
+
+        await farm.FarmAdmin.JogAsync(farm.RailId, "x", 5);
+        await farm.Device.ReportAsync(new RailReport(farm.DeviceCode, "position_sync", X: 99, Z: 99));
+        rail = await farm.Rail();
+        rail.PositionXmm.Should().Be(25);
+        rail.PositionZmm.Should().Be(35);
+    }
+
+    [Fact]
+    public async Task Motion_allows_manual_jog_with_nc_off_and_home_when_a_switch_is_open()
     {
         var farm = await Farm.CreateAsync("motion-nc", homed: true);
         var rail = await farm.Rail();
@@ -30,9 +46,9 @@ public class RailDeviceFlowTests
         protectedRail.LimitsEnabled = true;
         protectedRail.LimitOpen = 2;
         await protectedFarm.Db.SaveChangesAsync();
-        await protectedFarm.FarmAdmin.Awaiting(a => a.HomeAsync(protectedFarm.RailId))
-            .Should().ThrowAsync<AppException>();
-        (await protectedFarm.Rail()).CurrentKind.Should().BeNull();
+        await protectedFarm.FarmAdmin.HomeAsync(protectedFarm.RailId);
+        (await protectedFarm.Rail()).CurrentKind.Should().Be("home");
+        (await protectedFarm.Device.JobForDeviceAsync(protectedFarm.DeviceCode))!.Kind.Should().Be("home");
     }
 
     [Fact]
