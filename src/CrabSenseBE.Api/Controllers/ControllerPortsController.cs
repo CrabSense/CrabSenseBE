@@ -173,6 +173,7 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
                     if (fresh || !port.IsPresent || port.PortType != item.Type || port.Channel != item.Channel
                         || port.Gpio != item.Gpio || port.SecondaryGpio != item.SecondaryGpio)
                         port.CommissioningStatus = "Pending";
+                    if (item.PortCode == "unused-y1" && !item.Assigned) port.CommissioningStatus = "Disabled";
                     port.PortType = item.Type; port.Channel = item.Channel; port.Gpio = item.Gpio;
                     port.SecondaryGpio = item.SecondaryGpio; port.ActiveLevel = null; port.SensorCode = null;
                     port.ConfigVersion = manifest.Revision; port.IsPresent = true; port.ReportedOn = null; port.LastReportedAt = now;

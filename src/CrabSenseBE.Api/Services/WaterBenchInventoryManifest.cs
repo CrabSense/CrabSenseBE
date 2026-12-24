@@ -17,10 +17,11 @@ public sealed record WaterBenchInventoryManifest(
         if (root.ValueKind != JsonValueKind.Object) throw AppException.BadRequest("Water bench inventory must be an object.");
         Require(root, "schemaVersion", 1);
         var revision = Int(root, "revision");
-        if (revision != 2) throw AppException.BadRequest("Water bench inventory revision is not 2.");
         var role = Text(root, "role");
         var master = role == "master";
         if (!master && role != "slave") throw AppException.BadRequest("Water bench role is invalid.");
+        if (revision != 2 && !(master && revision == 3))
+            throw AppException.BadRequest("Unsupported WaterBench board revision.");
         var board = Text(root, "board");
         if (board != (master ? "EITEK-WERS3-8IO-4AI" : "ESP32-S3-N16R8"))
             throw AppException.BadRequest("Water bench board does not match its role.");
@@ -54,11 +55,23 @@ public sealed record WaterBenchInventoryManifest(
             if (Text(port, "discovery") != "declared" || Bool(port, "remoteControl") || !port.TryGetProperty("assigned", out var assigned) ||
                 assigned.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw AppException.BadRequest("Water bench port is not a declared, non-remote port.");
-            if (!KindFits(kind, direction, secondary.HasValue)) throw AppException.BadRequest("Water bench port kind is invalid.");
+            if (!(master && revision == 3 && code == "unused-y1" && kind == "relay" && direction == "output" && secondary is null) && !KindFits(kind, direction, secondary.HasValue)) throw AppException.BadRequest("Water bench port kind is invalid.");
             parsed.Add(new(code, kind, direction, channel, gpio, secondary, assigned.GetBoolean()));
         }
         var reserve = master ? "reserve-vial-drain" : "reserve-dosing";
-        if (!parsed.Any(p => p.PortCode == reserve && !p.Assigned && p.Type == (master ? "relay_valve" : "mosfet_pump")))
+        if (master && revision == 3)
+        {
+            string[] ids = ["unused-y1","sample-pump","no2-drain","no3-drain","nh3-drain","distilled-water-pump","total-drain","light"];
+            int[] relayPins = [20,19,21,42,41,40,39,38];
+            for (int i = 0; i < ids.Length; i++)
+            {
+                string kind = i switch { 0 => "relay", 1 or 5 => "relay_pump", 7 => "relay_light", _ => "relay_valve" };
+                if (!parsed.Any(p => p.PortCode == ids[i] && p.Type == kind && p.Channel == i+1 &&
+                    p.Gpio == relayPins[i] && p.Assigned == (i != 0)))
+                    throw AppException.BadRequest("Unexpected EITEK revision 3 relay mapping.");
+            }
+        }
+        else if (!parsed.Any(p => p.PortCode == reserve && !p.Assigned && p.Type == (master ? "relay_valve" : "mosfet_pump")))
             throw AppException.BadRequest("Water bench reserve port is missing.");
         var ordered = parsed.OrderBy(p => p.PortCode, StringComparer.Ordinal).ToArray();
         var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(ordered)));

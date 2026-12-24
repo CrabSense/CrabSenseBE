@@ -251,7 +251,8 @@ app.UseAuthorization();
 app.MapControllers();
 app.MapGet("/health/edge-control", (IConfiguration config) => Results.Ok(new
 {
-    hardwareControlDisabled = CrabSenseBE.Application.Services.HardwareControlGuard.IsDisabled(config)
+    hardwareControlDisabled = CrabSenseBE.Application.Services.HardwareControlGuard.IsDisabled(config),
+    waterBenchStationScopeConfigured = config.GetSection("WaterBench:SupervisedStation").Exists()
 })).AllowAnonymous();
 app.MapHealthChecks("/health/live", new HealthCheckOptions
 {

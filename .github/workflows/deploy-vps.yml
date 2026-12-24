@@ -14,8 +14,8 @@ concurrency:
 jobs:
   deploy:
     name: Publish & Deploy to VPS
-    # This VPS is FE/App-only (owner confirmed no connected physical devices).
-    # Always enforce hardware-control-disabled mode; live cutover needs a separate reviewed change.
+    # Generic edge control and RAS automation stay locked. Supervised WaterBench
+    # commands require the explicit station, kiosk and two-board binding below.
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -134,6 +134,7 @@ jobs:
       - name: Inject runtime config (secrets)
         if: steps.deploy_gate.outputs.eligible == 'true'
         env:
+          WATERBENCH_SCOPE: ${{ secrets.WATERBENCH_SUPERVISED_STATION_JSON }}
           APPSETTINGS_LOCAL_JSON: ${{ secrets.APPSETTINGS_LOCAL_JSON }}
           GOOGLE_DRIVE_SA_JSON: ${{ secrets.GOOGLE_DRIVE_SA_JSON }}
         run: |
@@ -164,6 +165,22 @@ jobs:
                   origins.append(origin)
           d['AllowedOrigins']=origins
           d.setdefault('EdgeSync', {})['ControlDisabled']=True
+          # An absent deployment grant must remove any stale station scope.
+          import os, re, uuid
+          bench = d.setdefault('WaterBench', {})
+          bench.pop('SupervisedStation', None)
+          scope = os.environ.get('WATERBENCH_SCOPE', '').strip()
+          if scope:
+              grant = json.loads(scope)
+              if not isinstance(grant, dict) or set(grant) != {'StationId', 'KioskId', 'MasterHardwareId', 'SlaveHardwareId'}:
+                  raise SystemExit('Invalid WaterBench station scope')
+              for k in ('StationId', 'KioskId'):
+                  if not isinstance(grant[k], str) or not re.fullmatch('[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', grant[k]) or not uuid.UUID(grant[k]).int:
+                      raise SystemExit('Invalid WaterBench station or kiosk identifier')
+              if grant['MasterHardwareId'] == grant['SlaveHardwareId'] or not all(
+                  isinstance(grant[k], str) and re.fullmatch('[0-9a-f]{12}', grant[k]) for k in ('MasterHardwareId', 'SlaveHardwareId')):
+                  raise SystemExit('Invalid WaterBench board binding')
+              bench['SupervisedStation'] = grant
           d['EdgeSync']['AllowLegacySharedKey']=False
           d.setdefault('RasAutomation', {})['FirmwareInterlockVerified']=False
           ms=d.setdefault('MediaStorage', {})

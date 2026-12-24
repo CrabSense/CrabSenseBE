@@ -29,6 +29,16 @@ public static class WaterBenchOperatorPolicy
     public static bool IsUnsettled(string status) => status is "pending" or "dispatched" or "awaiting_ack";
     public static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 
+    private static bool ValidProfile(bool rinse, int id, uint[] values)
+    {
+        static bool Pulse(uint value) => value is >= 1 and <= 10000;
+        if (rinse)
+            return values.Length == 6 && values[0] == 0 && Pulse(values[1]) && values[2] == 60000 &&
+                Pulse(values[3]) && values[1] + values[3] <= 10000 && Pulse(values[4]) && values[5] == 2;
+        return values.Length == (id == 2 ? 7 : 6) && values[0] == 0 && Pulse(values[1]) &&
+            values.Skip(2).Take(values.Length - 4).All(x => x is >= 1 and <= 65535) && Pulse(values[^2]) && Pulse(values[^1]);
+    }
+
     public static void Validate(WaterBenchOperatorRequest r)
     {
         if (r.RequestId == Guid.Empty || r.StationId == Guid.Empty || r.ExpectedConnectionId == Guid.Empty ||
@@ -41,19 +51,15 @@ public static class WaterBenchOperatorPolicy
 
         var values = r.Values ?? [];
         bool id = r.Id is >= 1 and <= 3;
-        static bool Pulse(uint value) => value is >= 1 and <= 10000;
         bool valid = r.Action switch
         {
             "manual" => r.Id == 0 && r.Mask is >= 1 and <= 7,
             "scheduled" => r.Id == 0 && r.Mask == 7,
             "route" or "confirm" or "optical" or "image" => id && r.Mask == 0,
-            "cleanStart" => r.Id == 0 && r.Mask is >= 1 and <= 7,
-            "cleanRoute" or "cleanVerify" => id && r.Mask == 0,
-            "assayProfile" => id && r.Mask == 0 && values.Length == (r.Id == 2 ? 7 : 6) &&
-                Pulse(values[0]) && Pulse(values[1]) && values.Skip(2).Take(values.Length - 4).All(x => x is >= 1 and <= 65535) &&
-                Pulse(values[^2]) && Pulse(values[^1]),
-            "cleanProfile" => id && r.Mask == 0 && values.Length == 6 && Pulse(values[0]) && Pulse(values[1]) &&
-                values[2] <= 60000 && Pulse(values[3]) && Pulse(values[4]) && values[5] is >= 1 and <= 5,
+            "cleanStart" => r.Id == 0 && r.Mask == 7,
+            "cleanRoute" => r.Id == 1 && r.Mask == 0,
+            "cleanVerify" => id && r.Mask == 0,
+            "assayProfile" or "cleanProfile" => id && r.Mask == 0 && ValidProfile(r.Action == "cleanProfile", r.Id, values),
             "stop" or "batchReset" or "batchStatus" or "cleanStatus" or "cleanReset" or "recovery" or "scheduleApprove" => r.Id == 0 && r.Mask == 0,
             _ => false
         };
@@ -93,9 +99,40 @@ public static class WaterBenchOperatorPolicy
                 r.Action == "image" && (!prompt.TryGetProperty("captureId", out var capture) || capture.ValueKind != JsonValueKind.Number || !capture.TryGetUInt32(out var captureId) || captureId != r.CaptureId))
                 throw AppException.Conflict("The operator prompt changed. Refresh and confirm the current step.");
         }
+        if (IsStart(r.Action) || r.Action is "cleanStart" or "cleanProfile" or "assayProfile")
+        {
+            if (!status.TryGetProperty("master", out var master) || master.ValueKind != JsonValueKind.Object ||
+                !master.TryGetProperty("revision", out var revision) || revision.ValueKind != JsonValueKind.Number ||
+                !revision.TryGetInt32(out var rev) || rev != 3)
+                throw AppException.Conflict("Shared pump control requires EITEK revision 3.");
+            if (IsStart(r.Action) || r.Action == "cleanStart")
+                RequireTimings(status, r.Action == "cleanStart", r.Action == "manual" ? r.Mask : 7);
+        }
         if (IsStart(r.Action) &&
             (!status.TryGetProperty("scheduleReadiness", out var ready) || ready.ValueKind != JsonValueKind.String || ready.GetString() != "ready"))
             throw AppException.Conflict("The Kiosk is not ready to start an assay.");
+    }
+
+    private static void RequireTimings(JsonElement status, bool rinse, int mask)
+    {
+        if (!status.TryGetProperty("pumpProfiles", out var profiles) || profiles.ValueKind != JsonValueKind.Object ||
+            !profiles.TryGetProperty(rinse ? "clean" : "assay", out var bank) || bank.ValueKind != JsonValueKind.Object)
+            throw AppException.Conflict("Waiting for confirmed pump profiles.");
+        uint? fill = null, total = null;
+        for (int id = 1; id <= 3; id++)
+        {
+            if ((mask & (1 << (id - 1))) == 0) continue;
+            if (!bank.TryGetProperty(id.ToString(System.Globalization.CultureInfo.InvariantCulture), out var row) ||
+                row.ValueKind != JsonValueKind.Array || row.GetArrayLength() is not (6 or 7) ||
+                row.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.Number || !v.TryGetUInt32(out _)))
+                throw AppException.Conflict("Missing or invalid confirmed pump profile.");
+            var values = row.EnumerateArray().Select(v => v.GetUInt32()).ToArray();
+            if (!ValidProfile(rinse, id, values) || fill.HasValue &&
+                (fill != values[1] || total != (rinse ? values[4] : values[^1])))
+                throw AppException.Conflict("Invalid or mismatched shared pump timings.");
+            fill = values[1];
+            total = rinse ? values[4] : values[^1];
+        }
     }
 
     public static void ValidateSync(WaterBenchControlSyncRequest r, DateTime now)

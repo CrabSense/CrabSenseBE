@@ -46,6 +46,21 @@ public sealed class WaterBenchInventoryManifestTests
         act.Should().Throw<AppException>().Which.StatusCode.Should().Be(400);
     }
 
+    [Fact]
+    public void RevisionThreeUsesTwoSharedPumpsAndNoLoadOnY1()
+    {
+        var root=System.Text.Json.Nodes.JsonNode.Parse(Manifest(true))!;
+        root["revision"]=3;
+        var y1=root["ports"]![0]!;var y6=root["ports"]![5]!;
+        y1["portId"]="unused-y1";y1["kind"]="relay";y1["assigned"]=false;
+        y6["portId"]="distilled-water-pump";y6["kind"]="relay_pump";y6["assigned"]=true;
+        WaterBenchInventoryManifest.Read(Parse(root.ToJsonString())).Revision.Should().Be(3);
+        y1["assigned"]=true;
+        Assert.Throws<AppException>(()=>WaterBenchInventoryManifest.Read(Parse(root.ToJsonString())));
+        y1["assigned"]=false;y6["kind"]="relay_valve";
+        Assert.Throws<AppException>(()=>WaterBenchInventoryManifest.Read(Parse(root.ToJsonString())));
+    }
+
     private static JsonElement Parse(string json)
     {
         using var document = JsonDocument.Parse(json);
