@@ -23,6 +23,12 @@ public interface ICrabLotStockingService
     Task<ApiResponse<CrabLotStockingAssignmentDto>> UpdateStockingTeamAsync(
         Guid crabLotId, UpdateStockingTeamRequest request, CancellationToken ct = default);
 
+    Task<ApiResponse<CrabSenseBE.Application.Services.CrabLotStockingService.ShortfallReport>> ReportStockingShortfallAsync(Guid lotId, int missingQuantity, string? reason, CancellationToken ct);
+
+    Task<ApiResponse<IReadOnlyList<Services.CrabLotStockingService.ShortfallRequest>>> GetStockingShortfallsAsync(Guid lotId, Guid areaId, CancellationToken ct);
+    Task<ApiResponse<IReadOnlyList<Services.CrabLotStockingService.ShortfallHistoryEntry>>> GetStockingShortfallHistoryAsync(Guid lotId, Guid areaId, CancellationToken ct);
+    Task<ApiResponse<Services.CrabLotStockingService.ShortfallDecision>> ApproveStockingShortfallAsync(Guid lotId, Guid areaId, Guid reportId, uint lotVersion, long assignmentVersion, CancellationToken ct);
+
     Task CompleteStockingAreaAsync(Guid lotId, uint lotVersion,
         long assignmentVersion, CancellationToken ct = default);
 

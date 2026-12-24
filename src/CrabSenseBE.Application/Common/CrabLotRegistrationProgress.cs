@@ -38,6 +38,11 @@ internal sealed record CrabLotRegistrationProgress(
             targetQuantity - registeredQuantity);
     }
 
+    public static CrabLotRegistrationProgress CreateAdjusted(int targetQuantity, int registeredQuantity)
+        => targetQuantity == 0 && registeredQuantity == 0
+            ? new CrabLotRegistrationProgress(0, 0, 0)
+            : CreateCanonical(targetQuantity, registeredQuantity);
+
     /// <summary>
     /// Preserves historical legacy quantity calculations.
     /// </summary>

@@ -678,7 +678,18 @@ private const string LocalClusterDirectory =
     [Wf06PostgresFact]
     public Task DirectStocking_OnlyLastAreaCompletesLot() => RunIndependentAreaStockingAsync(true);
 
-    private async Task RunIndependentAreaStockingAsync(bool directCompletion)
+    [Wf06PostgresFact]
+    public Task Shortfall_ZeroRegistered_AllMissing() => RunIndependentAreaStockingAsync(true, 0, 3);
+
+    [Wf06PostgresFact]
+    public Task Shortfall_PartialReduction_CanRegisterRemaining() => RunIndependentAreaStockingAsync(true, 0, 1);
+
+    [Wf06PostgresFact]
+    public Task Shortfall_MultipleApprovals_PreservesHistory() =>
+        RunIndependentAreaStockingAsync(true, 0, 1, secondMissing: 1);
+
+    private async Task RunIndependentAreaStockingAsync(bool directCompletion,
+        int initiallyRegistered = 2, int missing = 1, int secondMissing = 0)
     {
         var ct = CancellationToken.None;
         var scenario = await SeedScenarioAsync(ct);
@@ -796,7 +807,88 @@ private const string LocalClusterDirectory =
             await using var completedDb = CreateContext();
             Assert.Equal(CrabLotStatuses.Allocating, await completedDb.Set<CrabLot>().AsNoTracking()
                 .Where(x => x.Id == scenario.LotId).Select(x => x.Status).SingleAsync(ct));
-            await Register(scenario.StaffBId, b.Assignment.Id, scenario.AreaBBoxIds.Take(3).ToArray());
+            if (initiallyRegistered > 0)
+                await Register(scenario.StaffBId, b.Assignment.Id,
+                    scenario.AreaBBoxIds.Take(initiallyRegistered).ToArray());
+            var adjustedTarget = 3 - missing;
+            await using (var reportDb = CreateContext())
+            {
+                var staff = CreateStockingService(reportDb, scenario.StaffBId);
+                await staff.ReportStockingShortfallAsync(scenario.LotId, missing, "Thiếu một con trước khi thả.", ct);
+            }
+            await using (var approveDb = CreateContext())
+            {
+                var shortfallNotifications = new Mock<INotificationService>();
+                var manager = new CrabLotStockingService(new UnitOfWork(approveDb),
+                    CreateCurrentUser(scenario.ManagerId).Object, shortfallNotifications.Object);
+                var requests = await manager.GetStockingShortfallsAsync(scenario.LotId, scenario.AreaBId, ct);
+                var report = Assert.Single(requests.Data!);
+                Assert.Equal(missing, report.MissingQuantity);
+                var shortfallApproval = await manager.ApproveStockingShortfallAsync(scenario.LotId,
+                    scenario.AreaBId, report.Id, await Version(), await AssignmentVersion(b.Assignment.Id), ct);
+                Assert.Equal(adjustedTarget, shortfallApproval.Data!.TargetQuantity);
+                var shortfallNotice = Assert.Single(shortfallNotifications.Invocations);
+                Assert.Equal("crab_lot_stocking_shortfall_approved", shortfallNotice.Arguments[0]);
+                Assert.Equal(scenario.AreaBId, shortfallNotice.Arguments[3]);
+                var tokens = Assert.IsAssignableFrom<IDictionary<string, string?>>(shortfallNotice.Arguments[5]);
+                Assert.Equal(b.Assignment.Id.ToString(), tokens["targetId"]);
+                var recipients = Assert.IsAssignableFrom<IEnumerable<Guid>>(shortfallNotice.Arguments[7]);
+                Assert.Equal(scenario.StaffBId, Assert.Single(recipients));
+                if (secondMissing > 0)
+                {
+                    await using var duplicateDb = CreateContext();
+                    var duplicate = CreateStockingService(duplicateDb, scenario.ManagerId);
+                    var currentLotVersion = await Version();
+                    var currentAssignmentVersion = await AssignmentVersion(b.Assignment.Id);
+                    await Assert.ThrowsAsync<AppException>(() => duplicate.ApproveStockingShortfallAsync(
+                        scenario.LotId, scenario.AreaBId, report.Id, currentLotVersion, currentAssignmentVersion, ct));
+                }
+            }
+            if (secondMissing > 0)
+            {
+                await using (var reportDb = CreateContext())
+                {
+                    var staff = CreateStockingService(reportDb, scenario.StaffBId);
+                    await staff.ReportStockingShortfallAsync(scenario.LotId, secondMissing, "Báo thiếu lần hai.", ct);
+                }
+                await using var approveDb = CreateContext();
+                var manager = CreateStockingService(approveDb, scenario.ManagerId);
+                var requests = await manager.GetStockingShortfallsAsync(scenario.LotId, scenario.AreaBId, ct);
+                var request = Assert.Single(requests.Data!);
+                var decision = await manager.ApproveStockingShortfallAsync(scenario.LotId,
+                    scenario.AreaBId, request.Id, await Version(), await AssignmentVersion(b.Assignment.Id), ct);
+                adjustedTarget -= secondMissing;
+                Assert.Equal(adjustedTarget, decision.Data!.TargetQuantity);
+                var history = (await manager.GetStockingShortfallHistoryAsync(
+                    scenario.LotId, scenario.AreaBId, ct)).Data!;
+                Assert.Equal(new[] { (2, 1), (3, 2) },
+                    history.Select(entry => (entry.PreviousTargetQuantity, entry.TargetQuantity)).ToArray());
+                Assert.Equal("Báo thiếu lần hai.", history[0].Reason);
+                Assert.All(history, entry =>
+                {
+                    Assert.Equal(scenario.ManagerId, entry.ApprovedByUserId);
+                    Assert.NotEqual(default, entry.ApprovedAt);
+                });
+                Assert.Equal(2, await approveDb.Set<OperationLog>().CountAsync(log =>
+                    log.EntityId == b.Assignment.Id && log.Action == "StockingShortfallApproved", ct));
+            }
+            await using (var readDb = CreateContext())
+            {
+                var staff = CreateStockingService(readDb, scenario.StaffBId);
+                var details = await staff.GetStockingDetailsAsync(scenario.LotId, scenario.AreaBId, ct);
+                Assert.Equal(adjustedTarget, details.Data!.Assignment.TargetQuantity);
+                Assert.Equal(adjustedTarget - initiallyRegistered, details.Data.RemainingQuantity);
+                var original = await readDb.Set<CrabLotInspectionReport>().AsNoTracking()
+                    .SingleAsync(row => row.Id == b.Assignment.InspectionReportId, ct);
+                Assert.Equal(TargetQuantity, original.ActualQuantity - original.ActualDeadOnArrival);
+            }
+            if (adjustedTarget > initiallyRegistered)
+            {
+                await Assert.ThrowsAsync<AppException>(() => Complete(scenario.StaffBId, b.Assignment.Id));
+                await Register(scenario.StaffBId, b.Assignment.Id,
+                    scenario.AreaBBoxIds.Skip(initiallyRegistered)
+                        .Take(adjustedTarget - initiallyRegistered).ToArray());
+            }
             await Complete(scenario.StaffBId, b.Assignment.Id);
             var notification = Assert.Single(notifications.Invocations);
             Assert.Equal(NotificationTypeCodes.CrabLotStockingCompleted, notification.Arguments[0]);

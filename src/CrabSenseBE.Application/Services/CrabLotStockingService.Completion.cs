@@ -16,7 +16,9 @@ public sealed partial class CrabLotStockingService
             var assignment = context.Assignment;
             EnsureExpectedLotVersion(lot, CrabLotStockingRequestValidator.RequireExpectedLotVersion(lotVersion));
             EnsureExpectedAssignmentVersion(assignment, assignmentVersion);
-            var progress = await LoadRegistrationProgressAsync(lotId, assignment.TargetQuantity, token, assignment.Id);
+            var decision = await GetShortfallDecisionAsync(assignment.Id, token);
+            var progress = await LoadRegistrationProgressAsync(lotId,
+                decision?.TargetQuantity ?? assignment.TargetQuantity, token, assignment.Id);
             if (progress.RemainingQuantity != 0)
                 throw AppException.Conflict("Cần phân đủ cua vào hộp trước khi xác nhận.");
 

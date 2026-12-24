@@ -1233,8 +1233,16 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
     }
 
     // Registration progress describes the whole lot, including areas awaiting assignment.
-    var progress = CrabLotRegistrationProgress.CreateCanonical(
-        acceptedInspection.TargetQuantity, registeredQuantity);
+    var assignmentTargets = stockingAssignments.ToDictionary(item => item.Id, item => item.TargetQuantity);
+    var assignmentIds = assignmentTargets.Keys.ToArray();
+    var decisions = await _uow.OperationLogs.FindAsync(log => log.EntityId.HasValue &&
+        assignmentIds.Contains(log.EntityId.Value) && log.EntityType == "CrabLotStockingAssignment" &&
+        log.Action == "StockingShortfallApproved", ct);
+    var reduction = decisions.GroupBy(log => log.EntityId!.Value).Sum(group =>
+        assignmentTargets[group.Key] - group.Min(log =>
+            System.Text.Json.JsonSerializer.Deserialize<CrabLotStockingService.ShortfallDecision>(log.Details!)!.TargetQuantity));
+    var progress = CrabLotRegistrationProgress.CreateAdjusted(
+        acceptedInspection.TargetQuantity - reduction, registeredQuantity);
 
     return response with
     {
