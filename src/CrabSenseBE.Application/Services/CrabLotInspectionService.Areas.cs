@@ -530,13 +530,13 @@ public sealed partial class CrabLotInspectionService
                     {
                         "Accept" or "Accepted" => "Tiếp nhận toàn bộ cua sống",
                         "Partial" => "Tiếp nhận một phần",
-                        "RejectArea" => "Từ chối khu",
+                        "RejectArea" => "Không tiếp nhận cua ở khu này",
                         "RejectLot" => "Từ chối toàn lô",
                         _ => item.Disposition
                     };
                     await _notifications.NotifyAsync(
                         NotificationTypeCodes.CrabLotInspectionReportApproved,
-                        $"Quản lý đã chốt xử lý báo cáo lô {lotCode}: {label}. Số cua tiếp nhận: {item.AcceptedLiveQuantity}. Lý do: {item.DispositionNotes}",
+                        $"Quản lý đã chốt tiếp nhận cua cho lô {lotCode}: {label}. Số cua tiếp nhận: {item.AcceptedLiveQuantity}. Lý do: {item.DispositionNotes}",
                         areaId: item.FarmingAreaId,
                         tokens: new Dictionary<string, string?>
                         {
