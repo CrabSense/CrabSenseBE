@@ -84,7 +84,13 @@ public sealed class WaterBenchTwinTests
         Assert.False(WaterBenchTwinFeed.Valid(sample with {Dosing=8},now));
         Assert.False(WaterBenchTwinFeed.Valid(sample with {Local=1},now));
         Assert.False(WaterBenchTwinFeed.Valid(sample with {Linked=false},now));
-        Assert.False(WaterBenchTwinFeed.Valid(sample with {Dosing=0,Local=6},now));
+        Assert.False(WaterBenchTwinFeed.Valid(sample with {Dosing=0,Local=6},now)); // Y6 cannot target one vial.
+        var flush=sample with {Dosing=0,Local=6,Vial=0,RelayMask=60,Recent=[new(1,now,6,0,0,60)]};
+        Assert.True(WaterBenchTwinFeed.Valid(flush,now));
+        Assert.True(WaterBenchTwinFeed.Valid(flush with {Local=3,RelayMask=28},now));
+        Assert.False(WaterBenchTwinFeed.Valid(flush with {Local=1,RelayMask=1},now));
+        Assert.False(WaterBenchTwinFeed.Valid(flush with {RelayMask=124},now));
+        Assert.False(WaterBenchTwinFeed.Valid(flush with {Recent=[new(1,now,6,0,0,61)]},now));
     }
 
     [Fact]

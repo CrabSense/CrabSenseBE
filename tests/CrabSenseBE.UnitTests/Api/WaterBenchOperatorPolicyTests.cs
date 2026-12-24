@@ -121,10 +121,15 @@ public sealed class WaterBenchOperatorPolicyTests
     [Fact]
     public void ProfilesAreBoundedAndNeverAcceptRawCommandsOrExtraValues()
     {
-        WaterBenchOperatorPolicy.Validate(Request("assayProfile") with { Id = 2, Values = [1, 10000, 1, 65535, 1, 1, 10000] });
-        WaterBenchOperatorPolicy.Validate(Request("cleanProfile") with { Id = 1, Values = [1, 10000, 60000, 1, 10000, 5] });
+        WaterBenchOperatorPolicy.Validate(Request("assayProfile") with { Id = 2, Values = [0, 10000, 1, 65535, 1, 1, 10000] });
+        WaterBenchOperatorPolicy.Validate(Request("cleanProfile") with { Id = 1, Values = [0, 9999, 60000, 1, 10000, 2] });
+        WaterBenchOperatorPolicy.Validate(Request("cleanStart") with {Mask=7});
+        Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.Validate(Request("cleanStart") with {Mask=1}));
+        foreach (uint[] v in new uint[][] { [0,9999,60000,2,400,2], [0,3000,59999,400,400,2],
+            [0,3000,60000,400,400,1], [1,3000,60000,400,400,2] })
+            Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.Validate(Request("cleanProfile") with { Id=2,Values=v }));
         Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.Validate(Request("manual") with { Values = [1] }));
-        Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.Validate(Request("assayProfile") with { Id = 1, Values = [1, 1, 65536, 1, 1, 1] }));
+        Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.Validate(Request("assayProfile") with { Id = 1, Values = [0, 1, 65536, 1, 1, 1] }));
         Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.Validate(Request("cleanProfile") with { Id = 1, Values = [1, 1, 60001, 1, 1, 1] }));
         Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.Validate(Request("cleanProfile") with { Id = 1, Values = [1, 1, 0, 1, 1, 6] }));
         Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.Validate(Request("batch start manual 7")));
@@ -187,5 +192,29 @@ public sealed class WaterBenchOperatorPolicyTests
             JsonSerializer.SerializeToElement(new { connection = Guid.NewGuid(), gatewayBootId = "0123456789abcdef" }),
             JsonSerializer.SerializeToElement(new { }));
         Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.ValidateSync(sync, Now));
+    }
+
+    [Fact]
+    public void Shared_pumps_require_confirmed_profiles_matching_the_requested_channels()
+    {
+        var request = Request() with { Mask = 5 };
+        var snapshot = Snapshot(request);
+        Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.EnsureBinding(request, snapshot, 4, Now));
+        var first = new uint[] { 0, 500, 100, 100, 300, 700 };
+        var third = new uint[] { 0, 500, 150, 200, 400, 700 };
+        void Stage(object last) => snapshot.StatusJson = JsonSerializer.Serialize(new
+        {
+            remoteControlEnabled = true, controlEnabled = true, scheduleReadiness = "ready",
+            master = new { revision = 3 },
+            pumpProfiles = new { assay = new Dictionary<int, object> { [1] = first, [3] = last } }
+        });
+        Stage(third);
+        WaterBenchOperatorPolicy.EnsureBinding(request, snapshot, 4, Now);
+        Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.EnsureBinding(request with { Mask = 7 }, snapshot, 4, Now));
+        third[1]++;
+        Stage(third);
+        Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.EnsureBinding(request, snapshot, 4, Now));
+        Stage(new object[] { 0, "500", 150, 200, 400, 700 });
+        Assert.Throws<AppException>(() => WaterBenchOperatorPolicy.EnsureBinding(request, snapshot, 4, Now));
     }
 }

@@ -35,11 +35,41 @@ public sealed class WaterBenchControlController(AppDbContext db, IUnitOfWork uow
         {
             stationId = station.Id, station.ConfigurationVersion, receivedAt = snapshot?.ReceivedAt, observedAt = snapshot?.ObservedAt,
             stale = !WaterBenchOperatorPolicy.Fresh(snapshot, station.ConfigurationVersion, now),
-            hardwareControlDisabled = HardwareControlGuard.IsDisabled(configuration),
+            hardwareControlDisabled = WaterBenchControlAccess.IsDisabled(configuration, station),
             status = snapshot is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(snapshot.StatusJson),
             schedule = snapshot is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(snapshot.ScheduleJson),
             commands = commands.Select(WaterBenchOperatorPolicy.View), physicalCompletionConfirmed = false
         }));
+    }
+
+    // Explicitly requested templates. A firmware-acknowledged command can be reused as a draft,
+    // but only the current Kiosk session knows what is still staged in board RAM.
+    [HttpGet("control/pump-profiles")]
+    public async Task<IActionResult> PumpProfiles(Guid areaId, CancellationToken ct)
+    {
+        await new FarmAreaScope(uow, user).EnsureAsync(areaId, true, ct);
+        Response.Headers.CacheControl = "no-store";
+        var station = await WaterBenchConfiguration.Active(db, areaId).AsNoTracking().SingleOrDefaultAsync(ct);
+        if (station is null) return Ok(ApiResponse<object?>.Ok(null));
+        var profiles = new List<object>();
+        var seen = new HashSet<(string,int)>();
+        var rows = db.WaterBenchOperatorCommands.AsNoTracking()
+            .Where(x => x.StationId == station.Id && x.Status == "acknowledged" &&
+                (x.Action == "assayProfile" || x.Action == "cleanProfile"))
+            .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+            .Select(x => new { x.RequestJson, x.CreatedAt, x.Action }).AsAsyncEnumerable();
+        await foreach (var row in rows.WithCancellation(ct))
+        {
+            var p = JsonSerializer.Deserialize<WaterBenchOperatorRequest>(row.RequestJson, WaterBenchOperatorPolicy.Json);
+            if (p is null || p.Action != row.Action || p.StationId != station.Id ||
+                p.ExpectedConfigurationVersion != station.ConfigurationVersion || p.Values is not [0, ..]) continue;
+            try { WaterBenchOperatorPolicy.Validate(p); }
+            catch (AppException) { continue; }
+            if (!seen.Add((p.Action,p.Id))) continue;
+            profiles.Add(new { p.Action, p.Id, p.Values, row.CreatedAt });
+            if (profiles.Count == 6) break;
+        }
+        return Ok(ApiResponse<object>.Ok(new { stationId=station.Id, station.ConfigurationVersion, profiles }));
     }
 
     [HttpPost("commands")]
@@ -63,7 +93,7 @@ public sealed class WaterBenchControlController(AppDbContext db, IUnitOfWork uow
             WaterBenchOperatorPolicy.Expire(previous, DateTime.UtcNow);
             return Ok(ApiResponse<object>.Ok(WaterBenchOperatorPolicy.View(previous)));
         }
-        HardwareControlGuard.RequireEnabled(configuration);
+        WaterBenchControlAccess.RequireEnabled(configuration, station);
         var snapshot = await db.WaterBenchControlSnapshots.AsNoTracking().SingleOrDefaultAsync(x => x.StationId == station.Id, ct);
         var now = DateTime.UtcNow;
         WaterBenchOperatorPolicy.EnsureBinding(request, snapshot, station.ConfigurationVersion, now);
@@ -155,7 +185,7 @@ public sealed class WaterBenchControlSyncController(AppDbContext db, IKioskProvi
             .OrderBy(x => x.CreatedAt).ToListAsync(ct);
         foreach (var command in pending) WaterBenchOperatorPolicy.Expire(command, now);
         WaterBenchOperatorCommand? claimed = null;
-        if (!HardwareControlGuard.IsDisabled(configuration) && request.ConfigurationVersion == station.ConfigurationVersion)
+        if (!WaterBenchControlAccess.IsDisabled(configuration, station) && request.ConfigurationVersion == station.ConfigurationVersion)
         {
             foreach (var command in pending.Where(x => x.Status == "pending").OrderBy(x => x.Action == "stop" ? 0 : 1).ThenBy(x => x.CreatedAt))
             {

@@ -131,7 +131,7 @@ public sealed class WaterBenchConfigurationController(AppDbContext db,IUnitOfWor
 [ApiController]
 [Route("api/edge/water-bench")]
 [Tags("Water bench edge configuration")]
-public sealed class WaterBenchEdgeConfigurationController(AppDbContext db,IKioskProvisioningService kiosks):ControllerBase
+public sealed class WaterBenchEdgeConfigurationController(AppDbContext db,IKioskProvisioningService kiosks,IConfiguration configuration):ControllerBase
 {
     [AllowAnonymous]
     [HttpGet("configuration")]
@@ -143,6 +143,8 @@ public sealed class WaterBenchEdgeConfigurationController(AppDbContext db,IKiosk
             ??throw AppException.Unauthorized("Kiosk revoked.");
         var row=await db.WaterBenchStations.AsNoTracking().SingleOrDefaultAsync(x=>x.KioskId==id&&x.RevokedAt==null,ct);
         Response.Headers["Cache-Control"]="no-store";
+        if (row is not null)
+            Response.Headers["X-WaterBench-Control"] = WaterBenchControlAccess.IsDisabled(configuration, row) ? "disabled" : "supervised";
         return Ok(ApiResponse<object?>.Ok(row is null?null:WaterBenchConfiguration.View(row,await WaterBenchConfiguration.Ready(db,row,kiosk.FarmingAreaId,ct))));
     }
 }

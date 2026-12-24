@@ -5,9 +5,9 @@ using Microsoft.Extensions.Caching.Memory;
 
 namespace CrabSenseBE.Api.Services;
 
-public sealed record TwinChange(long Sequence, DateTimeOffset At, int Local, int Dosing, int Vial);
+public sealed record TwinChange(long Sequence, DateTimeOffset At, int Local, int Dosing, int Vial, int? RelayMask = null);
 public sealed record TwinReading(long Sequence, DateTimeOffset ObservedAt, bool Linked, int Local, int Dosing,
-    int Vial, TwinChange[] Recent);
+    int Vial, TwinChange[] Recent, int? RelayMask = null);
 public sealed record TwinUpload(Guid StationId, int ConfigurationVersion, Guid ConnectionId, string BootId,
     string MasterHardwareId, string SlaveHardwareId, TwinReading Reading);
 public readonly record struct TwinScope(Guid StationId, int Version, Guid ConnectionId, string BootId);
@@ -41,21 +41,30 @@ public sealed class WaterBenchTwinFeed(TimeProvider? clock = null) : IDisposable
             Board(s,"master",station.MasterHardwareId) && Board(s,"slave",station.SlaveHardwareId);
     }
 
-    private static bool ValidOutputs(int local, int dosing, int vial) =>
-        local is 0 or 1 or 2 or 3 or 4 or 5 or 7 && dosing is >=0 and <=7 && vial is >=0 and <=3 &&
-        (local==0 || dosing==0);
+    private static bool ValidOutputs(int local, int dosing, int vial, int? relayMask)
+    {
+        if (local is < 0 or 1 or > 8 || dosing is < 0 or > 7 || vial is < 0 or > 3 ||
+            (local != 0 && dosing != 0)) return false;
+        int single = local == 0 ? 0 : 1 << (local - 1);
+        if (local == 6 && vial != 0) return false;
+        if (relayMask is not int mask || mask == single) return true;
+        if (vial != 0 || dosing != 0 || local == 0) return false;
+        // Only Y3–Y6 during the second pass, then the remaining drain valves.
+        return mask == 60 ? local == 6 :
+            (mask & ~28) == 0 && (mask & -mask) == single;
+    }
 
     public static bool Valid(TwinReading? r, DateTimeOffset now)
     {
         if (r is null || r.Sequence is <1 or >9007199254740991L ||
             r.ObservedAt > now.AddMilliseconds(500) || now-r.ObservedAt>=TimeSpan.FromSeconds(3) ||
-            !ValidOutputs(r.Local,r.Dosing,r.Vial) || r.Recent is null || r.Recent.Length>12 ||
+            !ValidOutputs(r.Local,r.Dosing,r.Vial,r.RelayMask) || r.Recent is null || r.Recent.Length>12 ||
             (!r.Linked && (r.Local!=0 || r.Dosing!=0 || r.Recent.Length!=0))) return false;
         long last = 0;
         foreach (var change in r.Recent)
         {
             if (change is null || change.Sequence<=last || change.Sequence>r.Sequence ||
-                !ValidOutputs(change.Local,change.Dosing,change.Vial) || change.At>now.AddMilliseconds(500) ||
+                !ValidOutputs(change.Local,change.Dosing,change.Vial,change.RelayMask) || change.At>now.AddMilliseconds(500) ||
                 change.At==default) return false;
             last = change.Sequence;
         }
