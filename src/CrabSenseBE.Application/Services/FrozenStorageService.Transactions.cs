@@ -105,10 +105,11 @@ public partial class FrozenStorageService
                 throw AppException.Conflict(
                     "Phiếu xuất phải bao gồm toàn bộ số lượng và trọng lượng hiện có của lô.");
 
-            lot.IsOpenForInbound = false;
+            if (!FrozenMonthPolicy.IsMonthly(lot)) lot.IsOpenForInbound = false;
         }
         else
         {
+            FrozenMonthPolicy.EnsureNewInbound(lot, DateTimeOffset.UtcNow);
             await EnsureInboundAllowedAsync(lot, ct);
         }
 
@@ -136,7 +137,9 @@ public partial class FrozenStorageService
             RequestedQuantity = request.RequestedQuantity,
             RequestedWeightKg = decimal.Round(request.RequestedWeightKg, 3),
             CreatedByUserId = _currentUser.UserId,
-            Notes = notes
+            Notes = notes,
+            StorageLocation = type == FrozenStorageTransactionType.Inbound
+                ? ValidateInboundLocation(request.StorageLocation) : null
         };
         await _uow.FrozenStorageTransactions.AddAsync(transaction, ct);
         await SaveInventoryChangesAsync(ct);
@@ -203,7 +206,8 @@ public partial class FrozenStorageService
                 ?? throw AppException.NotFound("Frozen lot");
 
             var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
-            if (FrozenLotExpiry.EffectiveStatus(lot, businessDate) == FrozenLotStatus.Available
+            if (!FrozenMonthPolicy.IsMonthly(lot) &&
+                FrozenLotExpiry.EffectiveStatus(lot, businessDate) == FrozenLotStatus.Available
                 && lot.FarmingAreaId is Guid areaId
                 && !await HasActiveOutboundAsync(lot.Id, ct, transaction.Id)
                 && !await _uow.FrozenLots.AnyAsync(
@@ -309,7 +313,6 @@ public partial class FrozenStorageService
         var quantityAfter = lot.Quantity + quantityDelta;
         var weightAfter = lot.WeightKg + weightDelta;
         if (transaction.Type == FrozenStorageTransactionType.Inbound)
-            EnsureCapacity(lot, weightAfter);
         if (quantityAfter < 0 || weightAfter < 0)
             throw AppException.Conflict("Số tồn không đủ để thực hiện phiếu xuất kho.");
         if ((quantityAfter == 0) != (weightAfter == 0))
@@ -426,7 +429,8 @@ public partial class FrozenStorageService
         lot.Quantity = adjustment.QuantityAfter;
         lot.WeightKg = adjustment.WeightAfterKg;
         lot.Status = lot.Quantity == 0
-            ? FrozenLotStatus.Shipped
+            ? (FrozenMonthPolicy.IsMonthly(lot) && lot.IsOpenForInbound
+                ? FrozenLotStatus.Available : FrozenLotStatus.Shipped)
             : lot.Status == FrozenLotStatus.Shipped
                 ? FrozenLotStatus.Available
                 : lot.Status;
@@ -535,7 +539,7 @@ public partial class FrozenStorageService
         lot.Status = lotStatus == FrozenLotStatus.Expired
             ? FrozenLotStatus.Expired
             : FrozenLotStatus.Available;
-        if (lot.Status == FrozenLotStatus.Expired)
+        if (lot.Status == FrozenLotStatus.Expired && !FrozenMonthPolicy.IsMonthly(lot))
             lot.IsOpenForInbound = false;
         lot.ConcurrencyVersion++;
 

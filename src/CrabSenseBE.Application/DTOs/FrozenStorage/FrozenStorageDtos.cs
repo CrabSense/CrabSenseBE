@@ -162,7 +162,8 @@ public record CreateFrozenStorageTransactionRequest(
     string Type,
     int RequestedQuantity,
     decimal RequestedWeightKg,
-    string? Notes = null);
+    string? Notes = null,
+    string? StorageLocation = null);
 
 public record RejectFrozenStorageTransactionRequest(string Reason);
 
@@ -200,7 +201,8 @@ public record FrozenStorageTransactionDto(
     string? VarianceReason = null,
     Guid? CancelledByUserId = null,
     DateTime? CancelledAt = null,
-    string? CancellationReason = null);
+    string? CancellationReason = null,
+    string? StorageLocation = null);
 
 public record FrozenInventoryCrabDto(string CrabCode, decimal WeightGram, string? HarvestVoucherCode);
 
@@ -254,7 +256,8 @@ public record FrozenInventoryOpeningBalanceDto(
 public record ConfirmHarvestVoucherInboundRequest(
     Guid HarvestVoucherId,
     Guid FrozenLotId,
-    string? Notes = null);
+    string? Notes = null,
+    string? StorageLocation = null);
 
     // Dữ liệu dành cho khách hàng truy xuất nguồn gốc; không chứa Id nội bộ hay trạng thái kho.
 public record PublicFrozenCrabTraceabilityDto(

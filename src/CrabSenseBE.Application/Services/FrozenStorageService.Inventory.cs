@@ -107,7 +107,8 @@ public partial class FrozenStorageService
         transaction.VarianceReason,
         transaction.CancelledByUserId,
         transaction.CancelledAt,
-        transaction.CancellationReason);
+        transaction.CancellationReason,
+        transaction.StorageLocation);
 
     private async Task SaveInventoryChangesAsync(CancellationToken ct)
     {
@@ -192,7 +193,7 @@ public partial class FrozenStorageService
     private static void EnsureNotExpired(FrozenLot lot)
     {
         var businessDate = FrozenLotExpiry.BusinessDate(DateTimeOffset.UtcNow);
-        if (lot.Status == FrozenLotStatus.Expired || lot.ExpiryDate < businessDate)
+        if (FrozenLotExpiry.EffectiveStatus(lot, businessDate) == FrozenLotStatus.Expired)
             throw AppException.Conflict("Lô cấp đông đã quá hạn.");
     }
 
@@ -372,7 +373,6 @@ public partial class FrozenStorageService
         var weightBefore = lot.WeightKg;
         var quantityAfter = quantityBefore + quantity;
         var weightAfter = decimal.Round(weightBefore + weightKg, 3);
-        EnsureCapacity(lot, weightAfter);
         var now = DateTime.UtcNow;
 
         var adjustment = new FrozenInventoryAdjustment

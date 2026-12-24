@@ -22,7 +22,10 @@ public static class FrozenLotExpiry
         if (lot.Status == FrozenLotStatus.Shipped)
             return FrozenLotStatus.Shipped;
 
-        return lot.ExpiryDate < businessDate ? FrozenLotStatus.Expired : lot.Status;
+        var expired = FrozenMonthPolicy.IsMonthly(lot)
+            ? lot.ExpiryDate.Date <= businessDate
+            : lot.ExpiryDate < businessDate;
+        return expired ? FrozenLotStatus.Expired : lot.Status;
     }
 
     public static bool CountsAsCurrentStock(FrozenLot lot, DateTime businessDate) =>

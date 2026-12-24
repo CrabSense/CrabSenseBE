@@ -16,6 +16,7 @@ internal static class HarvestPolicy
             && x.ExpiryDate >= today, ct)).ToList();
         if (lots.Count != 1)
             throw AppException.Conflict("Khu phải có đúng một lô cấp đông còn hạn đang mở.");
+        FrozenMonthPolicy.EnsureNewInbound(lots[0], DateTimeOffset.UtcNow);
         return lots[0];
     }
 
