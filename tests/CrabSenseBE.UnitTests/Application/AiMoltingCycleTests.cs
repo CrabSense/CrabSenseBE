@@ -46,7 +46,7 @@ public sealed class AiMoltingCycleTests
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new AppDbContext(options);
-        var task = new HarvestAssignment { Status = HarvestAssignmentStatus.InProgress };
+        var task = new HarvestAssignment { DisplayName = "Thu hoạch cua – nhiệm vụ test", Status = HarvestAssignmentStatus.InProgress };
         var due = new HarvestAssignmentLine { MoltDeadlineUtc = StartedAt };
         var later = new HarvestAssignmentLine { MoltDeadlineUtc = StartedAt.AddMinutes(25) };
         task.Lines.Add(due);
@@ -112,7 +112,7 @@ public sealed class AiMoltingCycleTests
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new AppDbContext(options);
-        var task = new HarvestAssignment { AssignedToUserId = Guid.NewGuid(), AssignedByUserId = Guid.NewGuid(),
+        var task = new HarvestAssignment { DisplayName = "Thu hoạch cua – nhiệm vụ test", AssignedToUserId = Guid.NewGuid(), AssignedByUserId = Guid.NewGuid(),
             AssignmentCode = "TH01" };
         foreach (var box in new[] { "A01", "A02" })
             task.Lines.Add(new HarvestAssignmentLine { BoxCode = box, MoltDeadlineUtc = StartedAt });

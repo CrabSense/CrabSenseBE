@@ -308,8 +308,9 @@ public class HarvestController : ControllerBase
     CancellationToken ct,
     [FromQuery] int? page = null,
     [FromQuery] int? pageSize = null,
-    [FromQuery] bool? finished = null)
-    => Ok(await _assignmentService.GetAssignmentsAsync(farmingAreaId, ct, page, pageSize, finished));
+    [FromQuery] bool? finished = null,
+    [FromQuery] string? search = null)
+    => Ok(await _assignmentService.GetAssignmentsAsync(farmingAreaId, ct, page, pageSize, finished, search));
 
     //Manager xem task trong khu của mình; Staff chỉ xem task được giao cho mình (theo ID)
     [HttpGet("~/api/harvest-assignments/{id:guid}")]

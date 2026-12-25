@@ -94,6 +94,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         {
             // Mã ngắn hơn giới hạn 40 ký tự trong mapping.
             AssignmentCode = $"HA-{Guid.NewGuid():N}".ToUpperInvariant(),
+            CreatedAt = _timeProvider.GetUtcNow().UtcDateTime,
             FarmingAreaId = request.FarmingAreaId,
             AssignedByUserId = manager.Id,
             AssignedToUserId = assigneeId,
@@ -194,6 +195,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             await CheckScheduleAsync(assigneeId, assignment.Lines.ToList(), request.ConfirmUrgent, ct);
         if (request.SelfPerform)
             AppendAudit(assignment, "self-assigned", newStaffId: assigneeId);
+        // API tạo nhiệm vụ giữ khóa giao dịch Harvest cho tới khi lưu tên.
+        assignment.DisplayName = await AllocateAssignmentNameAsync(assignment, ct);
         await _uow.HarvestAssignments.AddAsync(assignment, ct);
         await _uow.SaveChangesAsync(ct);
         // Chỉ thông báo khi giao nhiệm vụ cho Staff.
@@ -220,7 +223,10 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             assignment.FarmingAreaId,
             assignment.AssignedToUserId,
             assignment.Status.ToString(),
-            assignment.Lines.Count);
+            assignment.Lines.Count)
+        {
+            DisplayName = ReadAssignmentName(assignment)
+        };
 
         return ApiResponse<HarvestAssignmentDto>.Ok(response, "Đã tạo nhiệm vụ thu hoạch.");
     }
@@ -334,10 +340,14 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 if (!result.HarvestedAt.HasValue)
                     throw AppException.BadRequest("Cần nhập ngày giờ thu hoạch.");
 
-                if (staffRequiresPhotos)
-                    validatedPhotos[assignmentLine.Id] = await ValidateStaffHarvestPhotosAsync(
-                        assignmentLine, result.PhotoUrls, completing: false, ct);
             }
+
+            // Staff phải có 1–3 ảnh minh chứng cho mỗi kết quả.
+            var requiresPhotos = staffRequiresPhotos;
+            if (requiresPhotos || result.PhotoUrls is not null)
+                validatedPhotos[assignmentLine.Id] = await ValidateAssignmentPhotosAsync(
+                    assignmentLine, result.PhotoUrls, completing: false, ct, required: requiresPhotos,
+                    harvestPhoto: result.Outcome == HarvestAssignmentOutcome.Harvested);
 
             var currentConditionProvided =
                 !string.IsNullOrWhiteSpace(result.CurrentCondition);
@@ -476,6 +486,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         {
             var line = linesById[result.AssignmentLineId];
 
+            var previousOutcome = line.Outcome;
             line.Outcome = result.Outcome;
             line.CheckedAt = now;
             line.CheckedByUserId = _currentUser.UserId;
@@ -498,7 +509,10 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 line.HarvestIsSoftshell = null;
                 line.HarvestConditionLabel = null;
                 line.HarvestNotes = null;
-                line.HarvestPhotoUrlsJson = "[]";
+                if (validatedPhotos.TryGetValue(line.Id, out var evidence))
+                    line.HarvestPhotoUrlsJson = JsonStringList.Serialize(evidence);
+                else if (previousOutcome != result.Outcome)
+                    line.HarvestPhotoUrlsJson = "[]";
 
                 _uow.HarvestAssignmentLines.Update(line);
                 continue;
@@ -518,7 +532,10 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 line.HarvestIsSoftshell = null;
                 line.HarvestConditionLabel = null;
                 line.HarvestNotes = null;
-                line.HarvestPhotoUrlsJson = "[]";
+                if (validatedPhotos.TryGetValue(line.Id, out var evidence))
+                    line.HarvestPhotoUrlsJson = JsonStringList.Serialize(evidence);
+                else if (previousOutcome != result.Outcome)
+                    line.HarvestPhotoUrlsJson = "[]";
 
                 var pendingState = pendingCrabStates[result.AssignmentLineId];
                 if (pendingState.Condition.HasValue
@@ -585,7 +602,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         CancellationToken ct = default,
         int? page = null,
         int? pageSize = null,
-        bool? finished = null)
+        bool? finished = null,
+        string? search = null)
     {
         var pageNumber = page ?? 1;
         var size = pageSize ?? 20;
@@ -627,10 +645,17 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
         System.Linq.Expressions.Expression<Func<HarvestAssignment, bool>> scope =
             assignment => allowedAreaIds.Contains(assignment.FarmingAreaId)
                 && (isManager || assignment.AssignedToUserId == caller.Id);
+        var term = (search ?? string.Empty).Trim().ToLowerInvariant();
+        if (term.Length > 100)
+            throw AppException.BadRequest("Nội dung tìm nhiệm vụ tối đa 100 ký tự.");
+
         List<HarvestAssignment> assignments;
-        if (page.HasValue || pageSize.HasValue || finished.HasValue)
+        if (page.HasValue || pageSize.HasValue || finished.HasValue || term.Length > 0)
         {
             var query = _uow.HarvestAssignments.Query().AsNoTracking().Where(scope);
+            if (term.Length > 0)
+                query = query.Where(assignment => assignment.AssignmentCode.ToLower().Contains(term)
+                    || (assignment.DisplayName != null && assignment.DisplayName.ToLower().Contains(term)));
             if (finished is bool closed)
                 query = query.Where(assignment =>
                     (assignment.Status == HarvestAssignmentStatus.Completed ||
@@ -710,7 +735,10 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                         && x.Outcome != HarvestAssignmentOutcome.Died),
                 assignmentLines.Count(
                     x => x.Outcome == HarvestAssignmentOutcome.Died
-                        || x.Status == HarvestAssignmentLineStatus.Died));
+                        || x.Status == HarvestAssignmentLineStatus.Died))
+            {
+                DisplayName = ReadAssignmentName(assignment)
+            };
         }).ToList();
 
         return ApiResponse<IEnumerable<HarvestAssignmentListItemDto>>.Ok(result);
@@ -878,9 +906,43 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
             AssignedToRole: users.FirstOrDefault(user => user.Id == assignment.AssignedToUserId)
                 ?.Role.ToString())
         {
+            DisplayName = ReadAssignmentName(assignment),
             FarmingAreaName = farmingArea?.Name
         };
 
         return ApiResponse<HarvestAssignmentDetailDto>.Ok(response);
+    }
+    private static DateTime AssignmentMinute(DateTime time) =>
+        time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMinute));
+
+    private static string ReadAssignmentName(HarvestAssignment assignment) =>
+        assignment.DisplayName ?? FormatAssignmentName(AssignmentMinute(assignment.CreatedAt), 1);
+
+    private async Task<string> AllocateAssignmentNameAsync(HarvestAssignment assignment, CancellationToken ct)
+    {
+        var minute = AssignmentMinute(assignment.CreatedAt);
+        var prefix = FormatAssignmentName(minute, 1);
+        var suffixPrefix = prefix + " #";
+        var peers = await _uow.HarvestAssignments.FindAsync(
+            x => x.FarmingAreaId == assignment.FarmingAreaId && x.DisplayName != null &&
+                (x.DisplayName == prefix || x.DisplayName.StartsWith(suffixPrefix)), ct);
+        var lastNumber = 0;
+        foreach (var peer in peers)
+        {
+            if (peer.DisplayName == prefix)
+                lastNumber = Math.Max(lastNumber, 1);
+            else if (peer.DisplayName is not null && peer.DisplayName.StartsWith(suffixPrefix, StringComparison.Ordinal) &&
+                int.TryParse(peer.DisplayName.AsSpan(suffixPrefix.Length), out var number))
+                lastNumber = Math.Max(lastNumber, number);
+        }
+
+        return FormatAssignmentName(minute, lastNumber + 1);
+    }
+
+    private static string FormatAssignmentName(DateTime utcMinute, int number)
+    {
+        var date = utcMinute.AddHours(7).ToString("dd/MM/yyyy HH:mm",
+            System.Globalization.CultureInfo.InvariantCulture);
+        return number == 1 ? $"Thu hoạch cua – {date}" : $"Thu hoạch cua – {date} #{number:00}";
     }
 }

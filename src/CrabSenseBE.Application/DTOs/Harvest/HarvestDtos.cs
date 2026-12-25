@@ -264,7 +264,10 @@ public record HarvestAssignmentDto(
     Guid FarmingAreaId,
     Guid AssignedToUserId,
     string Status,
-    int LineCount);
+    int LineCount)
+{
+    public string? DisplayName { get; init; }
+}
 public record CreateHarvestAssignmentRequest(
     Guid FarmingAreaId,
     Guid AssignedToUserId,
@@ -320,7 +323,10 @@ int HarvestedCount,
 int DeferredCount,
 int VoucherCount,
 int SkippedCount = 0,
-int DiedCount = 0);
+int DiedCount = 0)
+{
+    public string? DisplayName { get; init; }
+}
 
 public record HarvestAssignmentLineDetailDto(
     Guid Id,
@@ -383,6 +389,7 @@ public record HarvestAssignmentDetailDto(
     string? AssignedToName = null,
     string? AssignedToRole = null)
 {
+    public string? DisplayName { get; init; }
     public string? FarmingAreaName { get; init; }
 }
 

@@ -458,7 +458,7 @@ public partial class RailReadApiTests
         // 2026-12-01 10:07 (+07): quyền xem theo việc kiểm tra hộp, không theo việc thu.
         var harvest = new HarvestAssignment
         {
-            AssignmentCode = "VT-1", FarmingAreaId = a.AreaId, AssignedByUserId = a.ManagerId,
+            DisplayName = "Thu hoạch cua – nhiệm vụ test", AssignmentCode = "VT-1", FarmingAreaId = a.AreaId, AssignedByUserId = a.ManagerId,
             AssignedToUserId = a.StaffId, Status = HarvestAssignmentStatus.InProgress
         };
         db.HarvestAssignments.Add(harvest);

@@ -94,7 +94,7 @@ public sealed partial class HarvestAssignmentService
                     ?? throw AppException.NotFound("Crab");
                 await _weightReviews.RequireApprovedAsync(assignment.FarmingAreaId, crab,
                     line.Id, caller.Id, line.HarvestWeightGram!.Value, ct);
-                await ValidateStaffHarvestPhotosAsync(line, null, completing: true, ct);
+                await ValidateAssignmentPhotosAsync(line, null, completing: true, ct);
             }
         //Gán cua vào lot cấp đông nếu có cua được thu hoạch
         FrozenLot? openLot = null;
@@ -338,8 +338,9 @@ createdCrabItems
             "Đã hoàn tất nhiệm vụ thu hoạch.");
     }
 
-    private async Task<IReadOnlyList<string>> ValidateStaffHarvestPhotosAsync(
-        HarvestAssignmentLine line, IReadOnlyList<string>? submitted, bool completing, CancellationToken ct)
+    private async Task<IReadOnlyList<string>> ValidateAssignmentPhotosAsync(
+        HarvestAssignmentLine line, IReadOnlyList<string>? submitted, bool completing, CancellationToken ct,
+        bool required = true, bool harvestPhoto = true)
     {
         var saved = JsonStringList.Parse(line.HarvestPhotoUrlsJson);
         var photos = JsonStringList.Normalize(submitted ?? saved, int.MaxValue);
@@ -347,10 +348,11 @@ createdCrabItems
             ? AppException.Conflict($"{line.CrabCode}: {message}")
             : AppException.BadRequest(message);
 
-        if (photos.Count == 0)
-            throw Invalid("Vui lòng chụp hoặc chọn ít nhất 1 ảnh thu hoạch.");
+        var photoLabel = harvestPhoto ? "ảnh thu hoạch" : "ảnh minh chứng";
+        if (required && photos.Count == 0)
+            throw Invalid($"Vui lòng chụp hoặc chọn ít nhất 1 {photoLabel}.");
         if (photos.Count > 3)
-            throw Invalid("Mỗi con cua chỉ được lưu tối đa 3 ảnh thu hoạch.");
+            throw Invalid($"Mỗi con cua chỉ được lưu tối đa 3 {photoLabel}.");
 
         var mediaIds = new HashSet<Guid>();
         var validated = new List<string>(photos.Count);
@@ -360,18 +362,18 @@ createdCrabItems
             {
                 // Chỉ giữ URL đã tồn tại trên dòng cũ, không nhận URL ngoài mới.
                 if (!saved.Contains(url, StringComparer.OrdinalIgnoreCase))
-                    throw Invalid("Ảnh thu hoạch chưa được tải lên.");
+                    throw Invalid($"Tệp {photoLabel} chưa được tải lên.");
                 validated.Add(url);
                 continue;
             }
 
             if (!mediaIds.Add(id))
-                throw Invalid("Ảnh thu hoạch bị trùng.");
+                throw Invalid($"Tệp {photoLabel} bị trùng.");
             var asset = await _uow.MediaAssets.GetByIdAsync(id, ct);
             if (asset is null || asset.Category != "image" || asset.IsShared ||
                 asset.CrabId != line.CrabId || asset.RelatedEntityType != "crab" ||
                 asset.RelatedEntityId != line.CrabId || string.IsNullOrWhiteSpace(asset.StorageKey))
-                throw Invalid("Ảnh thu hoạch chưa được tải lên hoặc không thuộc con cua này.");
+                throw Invalid($"Tệp {photoLabel} chưa được tải lên hoặc không thuộc con cua này.");
             validated.Add(MediaReferenceGuard.ContentUrl(id));
         }
         return validated;

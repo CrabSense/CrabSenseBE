@@ -21,7 +21,8 @@ public interface IHarvestAssignmentService
     CancellationToken ct = default,
     int? page = null,
     int? pageSize = null,
-    bool? finished = null);
+    bool? finished = null,
+    string? search = null);
 
     Task<ApiResponse<HarvestAssignmentDetailDto>> GetAssignmentByIdAsync(
         Guid assignmentId,
