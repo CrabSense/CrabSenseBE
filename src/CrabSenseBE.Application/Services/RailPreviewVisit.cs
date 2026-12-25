@@ -60,7 +60,7 @@ public sealed partial class RailDesk
         CancellationToken ct = default)
     {
         var (actor, rail) = await RequireSetupAsync(railId, ct);
-        HardwareControlGuard.RequireEnabled(_configuration);
+        HardwareControlGuard.RequireRailEnabled(_configuration, rail.Id, rail.ControllerDeviceId);
         var target = preview.Target(railId, runId)
             ?? throw AppException.Conflict("Lượt xem tạm đã kết thúc hoặc được thay thế.");
         var status = await MapStatusAsync(rail, 0, ct);

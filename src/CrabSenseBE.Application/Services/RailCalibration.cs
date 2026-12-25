@@ -106,7 +106,7 @@ public sealed partial class RailDesk
             throw AppException.Conflict("Ray theo dãy cần lệnh về gốc và tọa độ được controller xác nhận.");
         if (rig.Current != null) throw AppException.Conflict("BR-78");
         if (step == RackStep.Settings) return;
-        HardwareControlGuard.RequireEnabled(_configuration);
+        HardwareControlGuard.RequireRailEnabled(_configuration, rail.Id, rail.ControllerDeviceId);
         if (!(await MapStatusAsync(rail, 0, ct)).Online)
             throw AppException.Conflict("Chờ Kiosk và controller của ray trực tuyến.");
         if (step == RackStep.MotorMode) return;
