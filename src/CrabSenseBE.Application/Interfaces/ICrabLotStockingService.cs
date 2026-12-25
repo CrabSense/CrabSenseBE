@@ -137,19 +137,6 @@ Task<ApiResponse<CrabLotRegistrationResultDto>>
         CancellationToken ct = default);
 
         /// <summary>
-/// Generates or explicitly regenerates the canonical
-/// working stocking summary for the assigned Farm Staff.
-///
-/// Does not submit the summary or transition the lot
-/// and stocking assignment workflow states.
-/// </summary>
-Task<ApiResponse<CrabLotStockingSummaryDto>>
-    GenerateStockingSummaryAsync(
-        Guid crabLotId,
-        GenerateCrabLotStockingSummaryRequest request,
-        CancellationToken ct = default);
-
-        /// <summary>
 /// Corrects the canonical initial registration information
 /// of one crab within the authorized stocking assignment.
 ///
@@ -178,21 +165,6 @@ Task<ApiResponse<CrabLotStockingSummaryReviewDto>>
     GetStockingSummaryAsync(
         Guid crabLotId,
         CancellationToken ct = default);
-
-    /// <summary>
-    /// Submits the exact current working stocking summary
-    /// using persisted assigned Staff authorization and
-    /// canonical integrity validation.
-    ///
-    /// The lot, stocking assignment, summary and audit
-    /// record are persisted atomically.
-    /// </summary>
-    Task<ApiResponse<CrabLotStockingSummaryWorkflowResultDto>>
-        SubmitStockingSummaryAsync(
-            Guid crabLotId,
-            Guid summaryId,
-            SubmitCrabLotStockingSummaryRequest request,
-            CancellationToken ct = default);
 
     /// <summary>
     /// Approves the exact pending submitted revision
@@ -231,4 +203,8 @@ Task<ApiResponse<CrabLotStockingSummaryReviewDto>>
         GetStockingSummaryHistoryAsync(
             Guid crabLotId,
             CancellationToken ct = default);
+    Task<ApiResponse<StockingBoxHoldDto>> HoldBoxesAsync(
+        Guid lotId, HoldStockingBoxesRequest request, CancellationToken ct = default);
+
+    Task<ApiResponse<bool>> ReleaseBoxHoldAsync(Guid holdId, CancellationToken ct = default);
 }

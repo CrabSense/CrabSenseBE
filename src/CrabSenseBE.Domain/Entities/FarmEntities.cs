@@ -97,6 +97,10 @@ public class Box : BaseEntity
     public string Code { get; set; } = string.Empty;
     public string? Status { get; set; }
     public bool IsOccupied { get; set; } = false;
+    public Guid? StockingHoldId { get; set; }
+    public Guid? StockingHoldStaffId { get; set; }
+    public Guid? StockingHoldAssignmentId { get; set; }
+    public DateTime? StockingHoldExpiresAt { get; set; }
 
     /// <summary>Tâm hộp trên ảnh bản đồ trại, tỉ lệ 0–1. Null = chưa đặt vị trí.</summary>
     public decimal? MapX { get; set; }

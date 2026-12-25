@@ -299,7 +299,7 @@ internal async Task<IReadOnlyList<Box>> GetAvailableBoxesAsync(
     Guid farmingAreaId,
     Guid? farmingRowId,
     CancellationToken ct,
-    bool includePlanned = false)
+    bool includePlanned = false, Guid? stockingHoldId = null)
 {
     ct.ThrowIfCancellationRequested();
 
@@ -357,7 +357,10 @@ internal async Task<IReadOnlyList<Box>> GetAvailableBoxesAsync(
         crab.BoxId == null && crab.PlannedStockingBoxId.HasValue)
         .Select(crab => crab.PlannedStockingBoxId!.Value);
 
+    var now = DateTime.UtcNow;
     var candidateQuery = boxes.Where(box =>
+        (box.StockingHoldExpiresAt == null || box.StockingHoldExpiresAt <= now ||
+            (stockingHoldId != null && box.StockingHoldId == stockingHoldId)) &&
         box.Id != Guid.Empty &&
         !box.IsOccupied &&
         box.Status != null &&
@@ -374,7 +377,7 @@ internal async Task<IReadOnlyList<Box>> GetAvailableBoxesAsync(
     ct.ThrowIfCancellationRequested();
 
     return candidates
-        .Where(CrabRegistrationRules.IsEmptyBox)
+        .Where(CrabRegistrationRules.IsPhysicallyEmptyBox)
         .DistinctBy(box => box.Id)
         .OrderBy(box => box.FarmingRowId)
         .ThenBy(box => box.Code, StringComparer.Ordinal)

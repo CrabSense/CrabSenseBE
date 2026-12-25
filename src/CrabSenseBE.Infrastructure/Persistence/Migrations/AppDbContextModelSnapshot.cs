@@ -722,6 +722,18 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("Status")
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("StockingHoldAssignmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("StockingHoldExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("StockingHoldId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("StockingHoldStaffId")
+                        .HasColumnType("uuid");
+
                     b.Property<int?>("TierNumber")
                         .HasColumnType("integer");
 

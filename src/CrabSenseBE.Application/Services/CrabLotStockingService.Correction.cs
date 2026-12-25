@@ -142,7 +142,7 @@ public sealed partial class CrabLotStockingService
                 throw AppException.Conflict("Tổng kết không thuộc lô hiện tại.");
         }
         var summary =
-            ResolveWorkingSummaryForGeneration(
+            ResolveWorkingSummaryForCorrection(
                 existingSummaries,
                 lot,
                 summaryAssignment,

@@ -19,11 +19,23 @@ public sealed class RegisterCrabLotCrabsRequest
 
     public Guid? FarmingRowId { get; set; }
 
+    public Guid? StockingHoldId { get; set; }
+
     [Required]
     [MinLength(1)]
     [MaxLength(80)]
     public List<CrabLotRegistrationItem> Items { get; set; } = new();
 }
+
+public sealed record HoldStockingBoxesRequest(
+    uint ExpectedLotVersion, long ExpectedAssignmentVersion, int Quantity,
+    IReadOnlyList<Guid>? BoxIds = null, Guid? ReplaceHoldId = null);
+
+public sealed record StockingHeldBoxDto(
+    Guid Id, string Code, Guid FarmingAreaId, Guid FarmingRowId, string Status);
+
+public sealed record StockingBoxHoldDto(
+    Guid Id, DateTime ExpiresAt, IReadOnlyList<StockingHeldBoxDto> Boxes);
 
 public sealed class CrabLotRegistrationItem
 {

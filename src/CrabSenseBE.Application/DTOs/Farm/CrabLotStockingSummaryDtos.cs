@@ -6,33 +6,6 @@ using System.Text.Json.Serialization;
 namespace CrabSenseBE.Application.DTOs.Farm;
 
 /// <summary>
-/// Requests generation or explicit regeneration of the
-/// canonical working stocking summary.
-///
-/// All registration quantities, measurements, identities,
-/// and aggregates are calculated by the server.
-/// </summary>
-public sealed class GenerateCrabLotStockingSummaryRequest
-{
-    [Required]
-    public uint? ExpectedLotVersion { get; set; }
-
-    [Required]
-    public long? ExpectedAssignmentVersion { get; set; }
-
-    /// <summary>
-    /// Null when creating the first working summary.
-    ///
-    /// Required when explicitly regenerating an existing
-    /// working summary.
-    /// </summary>
-    public long? ExpectedSummaryVersion { get; set; }
-
-    [MaxLength(2000)]
-    public string? Notes { get; set; }
-}
-
-/// <summary>
 /// Represents a persisted canonical stocking summary.
 ///
 /// Does not expose domain entities or EF navigation

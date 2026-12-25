@@ -126,6 +126,139 @@ private const string LocalClusterDirectory =
             DateTimeKind.Utc);
 
 
+private static async Task VerifyStockingBoxHoldsAsync(Scenario scenario, CancellationToken ct)
+{
+    var registration = await CreateRegistrationRequestAsync(
+        scenario, [scenario.AreaABoxIds[0]], ct);
+    var request = new HoldStockingBoxesRequest(
+        registration.ExpectedLotVersion!.Value, registration.ExpectedAssignmentVersion!.Value, 1);
+
+    async Task<StockingBoxHoldDto?> TryHoldAsync(Guid staffId)
+    {
+        await using var db = CreateContext();
+        try
+        {
+            return (await CreateStockingService(db, staffId)
+                .HoldBoxesAsync(scenario.LotId, request, ct)).Data;
+        }
+        catch (AppException ex) when (ex.StatusCode == 409)
+        {
+            return null;
+        }
+    }
+
+    var singleHoldStartedAt = DateTime.UtcNow;
+    var simultaneous = await Task.WhenAll(
+        TryHoldAsync(scenario.StaffAId), TryHoldAsync(scenario.StaffBId));
+    Assert.Contains(simultaneous, result => result != null);
+    var holdA = simultaneous[0] ?? await TryHoldAsync(scenario.StaffAId);
+    var holdB = simultaneous[1] ?? await TryHoldAsync(scenario.StaffBId);
+    Assert.NotNull(holdA);
+    Assert.NotNull(holdB);
+    var singleHoldFinishedAt = DateTime.UtcNow;
+    Assert.InRange(holdA.ExpiresAt,
+        singleHoldStartedAt.AddMinutes(2), singleHoldFinishedAt.AddMinutes(2));
+    var boxA = Assert.Single(holdA.Boxes);
+    var boxB = Assert.Single(holdB.Boxes);
+    Assert.NotEqual(boxA.Id, boxB.Id);
+
+    await using (var db = CreateContext())
+    {
+        await CreateStockingService(db, scenario.StaffBId).ReleaseBoxHoldAsync(holdA.Id, ct);
+        var box = await db.Set<Box>().AsNoTracking().SingleAsync(x => x.Id == boxA.Id, ct);
+        Assert.Equal(holdA.Id, box.StockingHoldId);
+        Assert.False(box.IsOccupied);
+    }
+
+    await using (var db = CreateContext())
+    {
+        await CreateStockingService(db, scenario.StaffAId).ReleaseBoxHoldAsync(holdA.Id, ct);
+        await db.Set<Box>().Where(box => box.Id == boxB.Id).ExecuteUpdateAsync(
+            setters => setters.SetProperty(box => box.StockingHoldExpiresAt, DateTime.UtcNow.AddMinutes(-1)), ct);
+    }
+
+    var expiredRequest = await CreateRegistrationRequestAsync(
+        scenario, [boxB.Id], ct, scenario.StaffBId);
+    expiredRequest.AllocationMode = "automatic";
+    expiredRequest.StockingHoldId = holdB.Id;
+    expiredRequest.Items[0].BoxId = null;
+    await using (var db = CreateContext())
+    {
+        var ex = await Assert.ThrowsAsync<AppException>(() => CreateStockingService(db, scenario.StaffBId)
+            .RegisterCrabsAsync(scenario.LotId, expiredRequest, ct));
+        Assert.Equal(409, ex.StatusCode);
+    }
+
+    var reusable = request with { Quantity = scenario.AreaABoxIds.Length };
+    await using (var db = CreateContext())
+    {
+        var service = CreateStockingService(db, scenario.StaffAId);
+        var batchHoldStartedAt = DateTime.UtcNow;
+        var allBoxes = (await service.HoldBoxesAsync(scenario.LotId, reusable, ct)).Data!;
+        Assert.InRange(allBoxes.ExpiresAt,
+            batchHoldStartedAt.AddMinutes(12), DateTime.UtcNow.AddMinutes(12));
+        Assert.Contains(allBoxes.Boxes, box => box.Id == boxA.Id);
+        Assert.Contains(allBoxes.Boxes, box => box.Id == boxB.Id);
+        await service.ReleaseBoxHoldAsync(allBoxes.Id, ct);
+    }
+
+    var manual = request with { BoxIds = [boxA.Id] };
+    async Task<StockingBoxHoldDto?> TryManualAsync(Guid staffId, HoldStockingBoxesRequest selection)
+    {
+        await using var db = CreateContext();
+        try
+        {
+            return (await CreateStockingService(db, staffId)
+                .HoldBoxesAsync(scenario.LotId, selection, ct)).Data;
+        }
+        catch (AppException ex) when (ex.StatusCode == 409)
+        {
+            return null;
+        }
+    }
+
+    var manualRace = await Task.WhenAll(
+        TryManualAsync(scenario.StaffAId, manual), TryManualAsync(scenario.StaffBId, manual));
+    var winner = Assert.Single(manualRace.OfType<StockingBoxHoldDto>());
+    var winnerId = manualRace[0] != null ? scenario.StaffAId : scenario.StaffBId;
+    var otherId = winnerId == scenario.StaffAId ? scenario.StaffBId : scenario.StaffAId;
+    var other = await TryManualAsync(otherId, manual with { BoxIds = [boxB.Id] });
+    Assert.NotNull(other);
+    Assert.Null(await TryManualAsync(winnerId, manual with
+    {
+        BoxIds = [boxB.Id], ReplaceHoldId = winner.Id
+    }));
+
+    await using (var db = CreateContext())
+    {
+        var persisted = await db.Set<Box>().AsNoTracking().SingleAsync(box => box.Id == boxA.Id, ct);
+        Assert.Equal(winner.Id, persisted.StockingHoldId);
+        await CreateStockingService(db, otherId).ReleaseBoxHoldAsync(other.Id, ct);
+    }
+
+    var replaced = await TryManualAsync(winnerId, manual with
+    {
+        BoxIds = [boxB.Id], ReplaceHoldId = winner.Id
+    });
+    Assert.NotNull(replaced);
+    Assert.Equal(boxB.Id, Assert.Single(replaced.Boxes).Id);
+    var releasedBox = await TryManualAsync(otherId, manual);
+    Assert.NotNull(releasedBox);
+
+    // A held manual selection remains bound to the employee and the exact box.
+    var manualRegistration = await CreateRegistrationRequestAsync(
+        scenario, [boxA.Id], ct, winnerId);
+    manualRegistration.StockingHoldId = replaced.Id;
+    await using (var db = CreateContext())
+    {
+        var mismatch = await Assert.ThrowsAsync<AppException>(() =>
+            CreateStockingService(db, winnerId).RegisterCrabsAsync(scenario.LotId, manualRegistration, ct));
+        Assert.Equal(409, mismatch.StatusCode);
+        await CreateStockingService(db, winnerId).ReleaseBoxHoldAsync(replaced.Id, ct);
+        await CreateStockingService(db, otherId).ReleaseBoxHoldAsync(releasedBox.Id, ct);
+    }
+}
+
 [Wf07PostgresFact]
 public async Task
     CT07_04_Registration_ConcurrentRequestsRespectTargetAndBox()
@@ -141,6 +274,9 @@ public async Task
         scenario,
         ct, sameAreaTeam: true);
 
+    await VerifyStockingBoxHoldsAsync(scenario, ct);
+
+    Guid lastBoxId;
     // Register five of the six accepted live crabs.
     var initialRequest =
         await CreateRegistrationRequestAsync(
@@ -154,18 +290,26 @@ public async Task
             db,
             scenario.StaffAId);
 
+        var reserved = (await service.HoldBoxesAsync(scenario.LotId, new(
+            initialRequest.ExpectedLotVersion!.Value,
+            initialRequest.ExpectedAssignmentVersion!.Value,
+            initialRequest.Items.Count), ct)).Data!;
+        lastBoxId = scenario.AreaABoxIds.Except(reserved.Boxes.Select(box => box.Id)).Single();
+        initialRequest.AllocationMode = "automatic";
+        initialRequest.StockingHoldId = reserved.Id;
+        foreach (var item in initialRequest.Items) item.BoxId = null;
         var initial = await service.RegisterCrabsAsync(
             scenario.LotId,
             initialRequest,
             ct);
+        Assert.Equal(reserved.Boxes.Select(box => box.Id),
+            initial.Data!.Crabs.Select(crab => crab.BoxId));
 
         Assert.True(initial.Success);
         Assert.NotNull(initial.Data);
         Assert.Equal(5, initial.Data!.RegisteredQuantity);
         Assert.Equal(1, initial.Data.RemainingQuantity);
     }
-
-    var lastBoxId = scenario.AreaABoxIds[5];
 
     // Both requests capture identical persisted versions.
     var requestA = await CreateRegistrationRequestAsync(
@@ -709,7 +853,7 @@ private static async Task<RegisterCrabLotCrabsRequest>
                 WeightGram = 120m,
                 CarapaceWidthMm = 85m,
                 CarapaceLengthMm = 65m,
-                Gender = "Male"
+                Gender = "Male", InitialCondition = "Khỏe"
             })
             .ToList()
     };

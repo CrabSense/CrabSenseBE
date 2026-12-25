@@ -20,7 +20,7 @@ internal sealed record
         string? ReviewNotes);
 
 /// <summary>
-/// Validates submission and review request contracts
+/// Validates legacy review request contracts
 /// independently of ASP.NET Core model validation.
 ///
 /// The caller remains responsible for persisted
@@ -30,30 +30,6 @@ internal sealed record
 internal static class
     CrabLotStockingSummaryWorkflowRequestValidator
 {
-    internal static
-        ValidatedCrabLotStockingSummaryWorkflowRequest
-        ValidateSubmission(
-            Guid crabLotId,
-            Guid summaryId,
-            SubmitCrabLotStockingSummaryRequest? request)
-    {
-        if (request is null)
-        {
-            throw AppException.BadRequest(
-                "A stocking summary submission request " +
-                "is required.");
-        }
-
-        return ValidateCore(
-            crabLotId,
-            summaryId,
-            request.ExpectedLotVersion,
-            request.ExpectedAssignmentVersion,
-            request.ExpectedSummaryVersion,
-            reviewNotes: null,
-            requiresRejectionReason: false);
-    }
-
     internal static
         ValidatedCrabLotStockingSummaryWorkflowRequest
         ValidateApproval(
