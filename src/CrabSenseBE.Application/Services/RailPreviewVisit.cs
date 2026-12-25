@@ -1,3 +1,4 @@
+using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
 
@@ -60,7 +61,8 @@ public sealed partial class RailDesk
         CancellationToken ct = default)
     {
         var (actor, rail) = await RequireSetupAsync(railId, ct);
-        HardwareControlGuard.RequireRailEnabled(_configuration, rail.Id, rail.ControllerDeviceId);
+        HardwareControlGuard.RequireRailEnabled(_configuration,
+                rail.OperationMode == CameraRail.Hardware && rail.ControllerDeviceId.HasValue);
         var target = preview.Target(railId, runId)
             ?? throw AppException.Conflict("Lượt xem tạm đã kết thúc hoặc được thay thế.");
         var status = await MapStatusAsync(rail, 0, ct);

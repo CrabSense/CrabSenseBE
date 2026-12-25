@@ -11,19 +11,13 @@ public static class HardwareControlGuard
     public static bool IsDisabled(IConfiguration? configuration) =>
         configuration?.GetValue("EdgeSync:ControlDisabled", false) ?? false;
 
-    public static bool IsRailDisabled(IConfiguration? configuration, Guid railId, Guid? controllerId)
-    {
-        if (!IsDisabled(configuration)) return false;
-        return controllerId is not Guid deviceId
-            || !Guid.TryParse(configuration?["EdgeSync:AllowedRailId"], out var allowedRailId)
-            || !Guid.TryParse(configuration?["EdgeSync:AllowedRailControllerId"], out var allowedDeviceId)
-            || railId != allowedRailId
-            || deviceId != allowedDeviceId;
-    }
+    public static bool IsRailDisabled(IConfiguration? configuration, bool linkedHardwareRail) =>
+        IsDisabled(configuration) && (!linkedHardwareRail
+            || configuration?.GetValue("EdgeSync:RailControlEnabled", false) != true);
 
-    public static void RequireRailEnabled(IConfiguration? configuration, Guid railId, Guid? controllerId)
+    public static void RequireRailEnabled(IConfiguration? configuration, bool linkedHardwareRail)
     {
-        if (IsRailDisabled(configuration, railId, controllerId))
+        if (IsRailDisabled(configuration, linkedHardwareRail))
             throw new AppException("Hardware control is disabled for this rail.", 503);
     }
 

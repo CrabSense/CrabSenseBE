@@ -1223,7 +1223,8 @@ public sealed partial class RailDesk
         var rail = await _uow.CameraRails.FirstOrDefaultAsync(x => x.ControllerDeviceId == device.Id && x.OperationMode == CameraRail.Hardware, ct);
         if (rail is null)
             return null;
-        if (rail.FarmingRowId != null && HardwareControlGuard.IsRailDisabled(_configuration, rail.Id, rail.ControllerDeviceId)) return null;
+        if (rail.FarmingRowId != null && HardwareControlGuard.IsRailDisabled(_configuration,
+                rail.OperationMode == CameraRail.Hardware && rail.ControllerDeviceId.HasValue)) return null;
         // A legacy job poll identifies neither the Kiosk nor the board MAC.
         var heartbeat = device.KioskId == null && Seen(device);
         // 2026-11-30 22:47 (+07): lệnh nhả động cơ để quá lâu thì bỏ, không để động cơ nhả bất ngờ.
@@ -2361,7 +2362,8 @@ public sealed partial class RailDesk
             rail.CurrentPhase, run?.Id, rail.PositionXmm, rail.PositionZmm, rail.LastHomedAt, link.ControllerSeenAt,
             online, rail.MotorsReleased, rail.IsEnabled, errorReason, LimitsEnabled: rail.LimitsEnabled, LimitOpen: rail.LimitOpen,
             ControllerCode: link.ControllerCode, Connection: link,
-            CalibrationStatus: rail.CalibrationStatus, ControlDisabled: rail.FarmingRowId != null && HardwareControlGuard.IsRailDisabled(_configuration, rail.Id, rail.ControllerDeviceId));
+            CalibrationStatus: rail.CalibrationStatus, ControlDisabled: rail.FarmingRowId != null && HardwareControlGuard.IsRailDisabled(_configuration,
+                rail.OperationMode == CameraRail.Hardware && rail.ControllerDeviceId.HasValue));
     }
 
     // 2026-11-29 20:15 (+07): BR-91 ghi giá trị cũ và mới của giới hạn, kích thước giá, ô và điểm dừng.
