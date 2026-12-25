@@ -212,6 +212,7 @@ public class OperationLogService : IOperationLogService
             "box_care" => "Chăm sóc",
             "box_mortality" => "Báo cua chết",
             "box_molting" => "Ghi nhận cua lột",
+            "box_harvested" => "Đã thu hoạch",
             "crab_added" => "Thêm cua",
             "crab_assigned" => "Gán cua vào hộp",
             "crab_transferred" => "Chuyển hộp cua",

@@ -328,6 +328,9 @@ public sealed class HarvestRecorder
                 },
                 ct);
 
+            await BoxActivityLog.AddAsync(_uow, previousBoxId ?? line.BoxId,
+                _currentUser.UserId, "box_harvested", DateTime.UtcNow, ct);
+
             await _uow.CrabHarvestHistories.AddAsync(
                 new CrabHarvestHistory
                 {

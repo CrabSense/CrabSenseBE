@@ -191,6 +191,7 @@ public class HarvestServiceTests
         _uow.Setup(u => u.Crabs).Returns(crabRepo.Object);
         _uow.Setup(u => u.CrabBoxAllocations).Returns(allocationRepo.Object);
         _uow.Setup(u => u.CrabStatusHistories).Returns(statusHistoryRepo.Object);
+        _uow.Setup(u => u.OperationLogs).Returns(Mock.Of<IRepository<OperationLog>>());
         _uow.Setup(u => u.CrabHarvestHistories).Returns(harvestHistoryRepo.Object);
         _uow.Setup(u => u.MoltingRecords).Returns(moltRepo.Object);
         _uow.Setup(u => u.FrozenLots).Returns(frozenLotRepo.Object);
@@ -469,6 +470,7 @@ public class HarvestServiceTests
         _uow.Setup(unit => unit.HarvestVouchers).Returns(voucherRepo.Object);
         _uow.Setup(unit => unit.HarvestLines).Returns(lineRepo.Object);
         _uow.Setup(unit => unit.HarvestApprovedLines).Returns(approvedLineRepo.Object);
+        _uow.Setup(u => u.OperationLogs).Returns(Mock.Of<IRepository<OperationLog>>());
         _uow.Setup(unit => unit.CrabHarvestHistories).Returns(harvestHistories.Object);
 
 _uow.SetupAuthorizationGraph(

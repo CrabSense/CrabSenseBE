@@ -346,6 +346,7 @@ uow.SetupAuthorizationGraph(
                 new() { Id = boxId, FarmingRowId = rowId, Code = "BOX", IsOccupied = true }
             }, item => item.Id).Object);
         uow.Setup(unit => unit.CrabLots).Returns(Repo(new List<CrabLot>(), item => item.Id).Object);
+        uow.Setup(u => u.OperationLogs).Returns(Mock.Of<IRepository<OperationLog>>());
         uow.Setup(unit => unit.CrabHarvestHistories).Returns(
             Repo(new List<CrabHarvestHistory>(), item => item.Id).Object);
         uow.Setup(unit => unit.CrabBoxAllocations).Returns(
