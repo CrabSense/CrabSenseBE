@@ -144,6 +144,22 @@ public class RailCalibrationTests : IDisposable
     }
 
     [Fact]
+    public async Task MachineProgressAndArrivalUsePositiveRightAndUpForLinkedRows()
+    {
+        await Home();
+        await Owner().MoveToAsync(rail.Id, 200, 250);
+        var job = await Kiosk.JobForDeviceAsync(board.DeviceCode);
+
+        await Kiosk.ReportMachineAsync(new(board.DeviceCode, "position", RunId: job!.RunId, X: -50, Z: -125));
+        Assert.Equal((50m, 125m), (rail.PositionXmm!.Value, rail.PositionZmm!.Value));
+
+        await Kiosk.ReportMachineAsync(new(board.DeviceCode, "moved", RunId: job.RunId, X: -200, Z: -250));
+        Assert.Equal((200m, 250m), (rail.PositionXmm!.Value, rail.PositionZmm!.Value));
+        Assert.True(rail.IsHomed);
+        Assert.Null(rail.CurrentKind);
+    }
+
+    [Fact]
     public async Task ExpiredCommandCannotRunAfterReconnect()
     {
         await Owner().HomeAsync(rail.Id);

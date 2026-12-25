@@ -670,7 +670,7 @@ public sealed class RailsController : ControllerBase
         var denied = await CheckRailCredentialAsync(body.DeviceCode, ct);
         if (denied is not null)
             return denied;
-        await _desk.ReportAsync(new RailReport(
+        await _desk.ReportMachineAsync(new RailReport(
             body.DeviceCode, body.Event, body.BoxId, body.MediaAssetId,
             body.RunId, body.X, body.Z, body.Reason, body.LimitsEnabled, body.LimitOpen,
             body.MeasuredMaxX, body.MeasuredMaxZ), ct);
@@ -708,7 +708,7 @@ public sealed class RailsController : ControllerBase
         // 2026-11-29 23:04 (+07): ảnh đã lưu từ lần gửi trước thì chỉ gắn vào lượt.
         if (ticket.StoredMediaId is Guid stored)
         {
-            await _desk.ReportAsync(new RailReport(
+            await _desk.ReportMachineAsync(new RailReport(
                 form.DeviceCode, "image", form.BoxId, stored, ticket.RunId, form.X, form.Z), ct);
             return Ok(ApiResponse<Guid>.Ok(stored));
         }
@@ -745,7 +745,7 @@ public sealed class RailsController : ControllerBase
         try
         {
             // 2026-11-29 23:04 (+07): ảnh đã lưu thì gắn cho xong, kể cả khi kiosk ngắt kết nối.
-            await _desk.ReportAsync(new RailReport(
+            await _desk.ReportMachineAsync(new RailReport(
                 form.DeviceCode, "image", form.BoxId, mediaId, ticket.RunId, form.X, form.Z),
                 CancellationToken.None);
         }

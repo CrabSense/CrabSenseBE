@@ -1338,9 +1338,19 @@ public sealed partial class RailDesk
         => ReportAsync(new RailReport(deviceCode, evt, boxId, mediaId), ct);
 
     // 2026-11-29 20:15 (+07): thêm "homed", "moved", "position"; kiểm đúng lượt, đúng hộp; lưu vị trí và lý do.
-    public async Task ReportAsync(RailReport report, CancellationToken ct = default)
+    public Task ReportMachineAsync(RailReport report, CancellationToken ct = default)
+        => ReportAsync(report, ct, machineCoordinates: true);
+
+    public Task ReportAsync(RailReport report, CancellationToken ct = default)
+        => ReportAsync(report, ct, machineCoordinates: false);
+
+    private async Task ReportAsync(RailReport report, CancellationToken ct, bool machineCoordinates)
     {
         var (device, rail) = await ControllerAsync(report.DeviceCode, ct);
+        // Controller coordinates increase left/down. Row calibration uses right/up.
+        // Standalone rail clients still consume the original controller coordinates.
+        if (machineCoordinates && rail.FarmingRowId.HasValue)
+            report = report with { X = -report.X, Z = -report.Z };
         var evt = (report.Event ?? string.Empty).Trim().ToLowerInvariant();
         if (device.KioskId == null)
         {
