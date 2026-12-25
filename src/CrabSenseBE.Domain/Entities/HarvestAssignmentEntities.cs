@@ -5,6 +5,8 @@ namespace CrabSenseBE.Domain.Entities;
 
 public class HarvestAssignment : BaseEntity
 {
+    public string? DisplayName { get; set; }
+
     public string AssignmentCode { get; set; } = string.Empty;
 
     public Guid FarmingAreaId { get; set; }

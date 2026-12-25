@@ -8,6 +8,8 @@ using CrabSenseBE.Domain.Common;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
+using CrabSenseBE.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Moq;
 using CrabSenseBE.UnitTests;
 using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
@@ -19,6 +21,51 @@ public sealed class HarvestAssignmentServiceTests
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    [Fact]
+    public async Task AssignmentNames_UseStoredNameWhenEarlierTaskIsAbsent()
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.Assigned, 1);
+        var task = fixture.Assignment;
+        task.CreatedAt = new DateTime(2026, 12, 25, 17, 32, 30, DateTimeKind.Utc);
+        task.DisplayName = "Thu hoạch cua – 26/12/2026 00:32 #02";
+        fixture.UnitOfWork.Setup(x => x.HarvestAssignments)
+            .Returns(CreateRepository(new List<HarvestAssignment> { task }).Object);
+
+        var result = await fixture.Service.GetAssignmentsAsync();
+
+        Assert.Equal("Thu hoạch cua – 26/12/2026 00:32 #02",
+            Assert.Single(result.Data!).DisplayName);
+    }
+
+    [Theory]
+    [InlineData("26/12/2026 00:32 #02")]
+    [InlineData("ha-match")]
+    public async Task AssignmentSearch_FiltersBeforePagination(string search)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.Assigned, 1);
+        var task = fixture.Assignment;
+        task.AssignmentCode = "HA-MATCH";
+        task.DisplayName = "Thu hoạch cua – 26/12/2026 00:32 #02";
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        db.HarvestAssignments.AddRange(task, new HarvestAssignment
+        {
+            AssignmentCode = "HA-NEWER",
+            DisplayName = "Thu hoạch cua – 26/12/2026 00:33",
+            FarmingAreaId = task.FarmingAreaId,
+            AssignedToUserId = task.AssignedToUserId,
+            CreatedAt = task.CreatedAt.AddMinutes(1)
+        });
+        await db.SaveChangesAsync();
+        var repository = CreateRepository(new List<HarvestAssignment> { task });
+        repository.Setup(x => x.Query()).Returns(db.HarvestAssignments);
+        fixture.UnitOfWork.Setup(x => x.HarvestAssignments).Returns(repository.Object);
+
+        var result = await fixture.Service.GetAssignmentsAsync(page: 1, pageSize: 1, search: search);
+
+        Assert.Equal(task.Id, Assert.Single(result.Data!).Id);
     }
 
     [Theory]
@@ -64,6 +111,8 @@ public sealed class HarvestAssignmentServiceTests
         fixture.Lines.RemoveRange(2, 2);
         fixture.Lines[0].MoltDeadlineUtc = now.UtcDateTime.AddMinutes(16);
         fixture.Lines[1].MoltDeadlineUtc = now.UtcDateTime.AddMinutes(oldMinutes);
+        fixture.Assignment.DisplayName = "Thu hoạch cua – " +
+            now.UtcDateTime.AddHours(7).ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture);
         var tasks = new List<HarvestAssignment> { fixture.Assignment };
         fixture.UnitOfWork.Setup(x => x.HarvestAssignments).Returns(CreateRepository(tasks).Object);
         var incoming = fixture.Crabs.Skip(2).ToArray();
@@ -80,6 +129,7 @@ public sealed class HarvestAssignmentServiceTests
             await fixture.Service.CreateAssignmentAsync(request);
             Assert.Equal(2, tasks.Count);
             Assert.Equal(2, tasks.Last().Lines.Count);
+            Assert.Equal(fixture.Assignment.DisplayName + " #02", tasks.Last().DisplayName);
         }
         else
         {
@@ -251,7 +301,7 @@ public sealed class HarvestAssignmentServiceTests
 
         var line = Assert.Single(fixture.Lines);
         await fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id,
-            new([new(line.Id, HarvestAssignmentOutcome.Died)]));
+            new([new(line.Id, HarvestAssignmentOutcome.Died, PhotoUrls: fixture.UploadedPhotosFor(line))]));
         await fixture.Service.CompleteAssignmentAsync(fixture.Assignment.Id, new());
         Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
         Assert.Empty(fixture.Vouchers);
@@ -785,7 +835,8 @@ public sealed class HarvestAssignmentServiceTests
                 AssignmentLineId: fixture.Lines[1].Id,
                 Outcome: HarvestAssignmentOutcome.ContinueRaising,
                 Reason: "Chưa đủ kích thước",
-                MoltConfirmed: false)
+                MoltConfirmed: false,
+                PhotoUrls: fixture.UploadedPhotosFor(fixture.Lines[1]))
         ]);
 
         await fixture.Service.SubmitAssignmentResultsAsync(
@@ -835,7 +886,8 @@ public sealed class HarvestAssignmentServiceTests
                 AssignmentLineId: fixture.Lines[0].Id,
                 Outcome: HarvestAssignmentOutcome.ContinueRaising,
                 Reason: "Chưa lột",
-                MoltConfirmed: false)
+                MoltConfirmed: false,
+                PhotoUrls: fixture.UploadedPhotosFor(fixture.Lines[0]))
         ]);
 
         await Assert.ThrowsAsync<AppException>(() =>
@@ -1011,6 +1063,7 @@ public sealed class HarvestAssignmentServiceTests
                         AssignmentLineId: line.Id,
                         Outcome: HarvestAssignmentOutcome.ContinueRaising,
                         Reason: "Tiếp tục nuôi",
+                        PhotoUrls: fixture.UploadedPhotosFor(line),
                         CurrentCondition: currentCondition,
                         CurrentMoltingStage: currentStage)
                 ])));
@@ -1020,12 +1073,29 @@ public sealed class HarvestAssignmentServiceTests
         Assert.Null(line.PendingMoltingStage);
     }
 
+    [Theory]
+    [InlineData(HarvestAssignmentOutcome.ContinueRaising)]
+    [InlineData(HarvestAssignmentOutcome.Died)]
+    public async Task SubmitResults_RejectsMissingEvidence(HarvestAssignmentOutcome outcome)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
+        var line = fixture.Lines[0];
+        var error = await Assert.ThrowsAsync<AppException>(() =>
+            fixture.Service.SubmitAssignmentResultsAsync(fixture.Assignment.Id,
+                new([new(line.Id, outcome, Reason: "Lý do kiểm tra", PhotoUrls: [])])));
+
+        Assert.Equal(400, error.StatusCode);
+        Assert.Contains("ít nhất 1 ảnh minh chứng", error.Message);
+        Assert.Null(line.Outcome);
+    }
+
     [Fact]
     public async Task ContinueRaising_AppliesSubmittedConditionAndStageOnlyOnCompletion()
     {
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         var crab = fixture.Crabs[0];
         var line = fixture.Lines[0];
+        var photos = fixture.UploadedPhotosFor(line);
 
         await fixture.Service.SubmitAssignmentResultsAsync(
             fixture.Assignment.Id,
@@ -1037,7 +1107,8 @@ public sealed class HarvestAssignmentServiceTests
                     Reason: "Đã lột, tiếp tục nuôi",
                     MoltConfirmed: true,
                     CurrentCondition: "Premolt",
-                    CurrentMoltingStage: "pre-molt")
+                    CurrentMoltingStage: "pre-molt",
+                    PhotoUrls: photos)
             ]));
 
         Assert.Equal(CrabCondition.Normal, crab.Condition);
@@ -1050,6 +1121,7 @@ public sealed class HarvestAssignmentServiceTests
             new CompleteHarvestAssignmentRequest());
 
         Assert.Equal(CrabStatus.Alive, crab.Status);
+        Assert.Equal(photos.ToArray(), JsonStringList.Parse(line.HarvestPhotoUrlsJson).ToArray());
         Assert.Equal(CrabCondition.Premolt, crab.Condition);
         Assert.Equal("pre-molt", crab.MoltingStage);
 
@@ -1074,7 +1146,8 @@ public sealed class HarvestAssignmentServiceTests
                     AssignmentLineId: line.Id,
                     Outcome: HarvestAssignmentOutcome.ContinueRaising,
                     Reason: "Đã lột",
-                    MoltConfirmed: true)
+                    MoltConfirmed: true,
+                    PhotoUrls: fixture.UploadedPhotosFor(line))
             ]));
 
         await fixture.Service.SubmitAssignmentResultsAsync(
@@ -1117,7 +1190,8 @@ public sealed class HarvestAssignmentServiceTests
                     AssignmentLineId: line.Id,
                     Outcome: HarvestAssignmentOutcome.ContinueRaising,
                     Reason: "Đã lột",
-                    MoltConfirmed: true)
+                    MoltConfirmed: true,
+                    PhotoUrls: fixture.UploadedPhotosFor(line))
             ]));
 
         var deathBoxId = crab.BoxId;
@@ -1141,7 +1215,8 @@ public sealed class HarvestAssignmentServiceTests
                     AssignmentLineId: line.Id,
                     Outcome: HarvestAssignmentOutcome.Died,
                     Notes: "Phát hiện chết",
-                    MoltConfirmed: false)
+                    MoltConfirmed: false,
+                    PhotoUrls: fixture.UploadedPhotosFor(line))
             ]));
 
         Assert.False(line.PendingMoltConfirmed);
@@ -1368,6 +1443,7 @@ public sealed class HarvestAssignmentServiceTests
         var fixture = new Fixture(HarvestAssignmentStatus.InProgress, lineCount: 1);
         var crab = fixture.Crabs[0];
         var line = fixture.Lines[0];
+        var photos = fixture.UploadedPhotosFor(line);
         crab.Status = CrabStatus.Dead;
         crab.Condition = CrabCondition.Dead;
         crab.BoxId = null;
@@ -1386,7 +1462,8 @@ public sealed class HarvestAssignmentServiceTests
                 new HarvestAssignmentResultRequest(
                     AssignmentLineId: line.Id,
                     Outcome: HarvestAssignmentOutcome.Died,
-                    Notes: "Phát hiện cua chết")
+                    Notes: "Phát hiện cua chết",
+                    PhotoUrls: photos)
             ]));
 
         Assert.Equal(HarvestAssignmentLineStatus.InProgress, line.Status);
@@ -1399,6 +1476,7 @@ public sealed class HarvestAssignmentServiceTests
 
         Assert.Equal(HarvestAssignmentStatus.Completed, fixture.Assignment.Status);
         Assert.Equal(HarvestAssignmentLineStatus.Died, line.Status);
+        Assert.Equal(photos.ToArray(), JsonStringList.Parse(line.HarvestPhotoUrlsJson).ToArray());
         Assert.Empty(fixture.Vouchers);
         Assert.Null(result.Data!.VoucherId);
         Assert.Equal(1, result.Data.DiedCount);
@@ -1432,7 +1510,8 @@ public sealed class HarvestAssignmentServiceTests
                     AssignmentLineId: line.Id,
                     Outcome: HarvestAssignmentOutcome.Died,
                     Notes: "Dấu hiệu đã lột trước khi chết",
-                    MoltConfirmed: true)
+                    MoltConfirmed: true,
+                    PhotoUrls: fixture.UploadedPhotosFor(line))
             ]));
 
         var result = await fixture.Service.CompleteAssignmentAsync(

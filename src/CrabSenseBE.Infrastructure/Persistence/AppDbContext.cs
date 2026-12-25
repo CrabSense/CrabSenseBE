@@ -2314,6 +2314,9 @@ modelBuilder.Entity<CrabBoxAllocation>()
 
         modelBuilder.Entity<HarvestAssignment>(entity =>
 {
+    entity.Property(x => x.DisplayName).HasMaxLength(100).IsRequired();
+    entity.HasIndex(x => new { x.FarmingAreaId, x.DisplayName }).IsUnique();
+
     entity.Property(x => x.AssignmentCode)
         .HasMaxLength(40)
         .IsRequired();

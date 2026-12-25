@@ -99,7 +99,7 @@ public class FarmingServiceFilterTests
             InitialWeightGram = 90, WeightGram = 123 };
         var manager = new AppUser { Username = "manager-test", FullName = "Manager kiểm thử" };
         var staff = new AppUser { Username = "staff-test", FullName = "Staff kiểm thử" };
-        var assignment = new HarvestAssignment { AssignmentCode = "HA-TEST", AssignedToUserId = manager.Id };
+        var assignment = new HarvestAssignment { DisplayName = "Thu hoạch cua – nhiệm vụ test", AssignmentCode = "HA-TEST", AssignedToUserId = manager.Id };
         assignment.Lines.Add(new HarvestAssignmentLine
         {
             CrabId = crab.Id, CheckedByUserId = staff.Id, PendingMoltConfirmed = true,
