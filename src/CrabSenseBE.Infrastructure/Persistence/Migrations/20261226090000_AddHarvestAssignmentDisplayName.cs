@@ -12,7 +12,7 @@ public sealed class AddHarvestAssignmentDisplayName : Migration
         migrationBuilder.Sql(
             """
             ALTER TABLE be."HarvestAssignments"
-                ADD COLUMN "DisplayName" character varying(100);
+                ADD COLUMN "DisplayName" character varying(100) NOT NULL DEFAULT '';
 
             -- Cố định tên cho nhiệm vụ cũ theo thứ tự giao trong từng khu và phút.
             WITH numbered AS (
@@ -40,7 +40,7 @@ public sealed class AddHarvestAssignmentDisplayName : Migration
                 prefix text;
                 next_seq integer;
             BEGIN
-                IF NEW."DisplayName" IS NOT NULL THEN
+                IF NEW."DisplayName" IS NOT NULL AND NEW."DisplayName" <> '' THEN
                     RETURN NEW;
                 END IF;
 
@@ -64,8 +64,6 @@ public sealed class AddHarvestAssignmentDisplayName : Migration
             CREATE TRIGGER "TR_HarvestAssignments_DisplayName"
                 BEFORE INSERT ON be."HarvestAssignments"
                 FOR EACH ROW EXECUTE FUNCTION be.assign_harvest_display_name();
-
-            ALTER TABLE be."HarvestAssignments" ALTER COLUMN "DisplayName" SET NOT NULL;
             """);
     }
 
