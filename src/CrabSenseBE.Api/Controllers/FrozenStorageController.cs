@@ -18,6 +18,21 @@ public class FrozenStorageController : ControllerBase
         _service = service;
     }
 
+    [HttpPost("~/api/frozen-dispatches")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> AssignDispatch(AssignFrozenDispatchRequest request, CancellationToken ct)
+        => Ok(await _service.AssignDispatchAsync(request, ct));
+
+    [HttpGet("~/api/frozen-dispatches")]
+    [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
+    public async Task<IActionResult> ListDispatches([FromQuery] Guid farmingAreaId, CancellationToken ct)
+        => Ok(await _service.ListDispatchesAsync(farmingAreaId, ct));
+
+    [HttpPost("~/api/frozen-dispatches/{id:guid}/confirm")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> ConfirmDispatch(Guid id, ConfirmFrozenDispatchRequest request, CancellationToken ct)
+        => Ok(await _service.ConfirmDispatchAsync(id, request, ct));
+
     /// <summary>Lấy toàn bộ lô cua cấp đông.</summary>
     [HttpGet]
     public async Task<IActionResult> GetAll(CancellationToken ct,

@@ -32,6 +32,8 @@ public partial class FrozenStorageService
             if (filter.AreaId is Guid area) await _areas.EnsureAsync(area, manage: false, ct);
             var offset = FrozenListOffset(filter.Page, filter.PageSize);
             var query = _uow.FrozenStorageTransactions.Query().AsNoTracking();
+            query = query.Where(x => x.DispatchRequestId == null ||
+                x.Status == FrozenStorageTransactionStatus.Completed);
             if (allowed is not null) query = query.Where(x => allowed.Contains(x.FarmingAreaId));
             if (filter.AreaId is Guid scope) query = query.Where(x => x.FarmingAreaId == scope);
             if (filter.LotId is Guid lotId) query = query.Where(x => x.FrozenLotId == lotId);
@@ -48,6 +50,8 @@ public partial class FrozenStorageService
             return ApiResponse<IEnumerable<FrozenStorageTransactionDto>>.Ok(rows.Select(MapTransaction).ToList());
         }
         var transactions = (await _uow.FrozenStorageTransactions.GetAllAsync(ct))
+            .Where(item => item.DispatchRequestId == null ||
+                item.Status == FrozenStorageTransactionStatus.Completed)
             .Where(item => allowed is null || allowed.Contains(item.FarmingAreaId))
             .OrderByDescending(item => item.CreatedAt)
             .Select(MapTransaction)
@@ -161,6 +165,7 @@ public partial class FrozenStorageService
         ApproveTransactionAsync(Guid id, CancellationToken ct = default)
     {
         var transaction = await GetTransactionAsync(id, ct);
+        EnsureLegacyTransaction(transaction);
 
         if (transaction.Status != FrozenStorageTransactionStatus.PendingApproval)
             throw AppException.Conflict("Chỉ phiếu đang chờ duyệt mới được duyệt.");
@@ -194,6 +199,7 @@ public partial class FrozenStorageService
         if (reason is null)
             throw AppException.BadRequest("Cần ghi lý do từ chối.");
         var transaction = await GetTransactionAsync(id, ct);
+        EnsureLegacyTransaction(transaction);
         if (transaction.Status != FrozenStorageTransactionStatus.PendingApproval)
             throw AppException.Conflict("Chỉ phiếu đang chờ duyệt mới được từ chối.");
         if (transaction.CreatedByUserId == _currentUser.UserId)
@@ -255,6 +261,7 @@ public partial class FrozenStorageService
         if (actualWeight <= 0)
             throw AppException.BadRequest("Trọng lượng thực tế phải đạt độ chính xác 0.001 kg.");
         var transaction = await GetTransactionAsync(id, ct);
+        EnsureLegacyTransaction(transaction);
         if (!Enum.IsDefined(transaction.Type))
             throw AppException.Conflict("Loại giao dịch kho không hợp lệ; cần đối soát dữ liệu.");
         if (transaction.Status != FrozenStorageTransactionStatus.Approved)
@@ -312,7 +319,6 @@ public partial class FrozenStorageService
             : -actualWeight;
         var quantityAfter = lot.Quantity + quantityDelta;
         var weightAfter = lot.WeightKg + weightDelta;
-        if (transaction.Type == FrozenStorageTransactionType.Inbound)
         if (quantityAfter < 0 || weightAfter < 0)
             throw AppException.Conflict("Số tồn không đủ để thực hiện phiếu xuất kho.");
         if ((quantityAfter == 0) != (weightAfter == 0))
@@ -501,6 +507,7 @@ public partial class FrozenStorageService
             throw AppException.Forbidden("Chỉ Farm Manager được hủy phiếu xuất.");
 
         var transaction = await GetTransactionAsync(id, ct);
+        EnsureLegacyTransaction(transaction);
 
         if (transaction.Type != FrozenStorageTransactionType.Outbound
             || transaction.Status != FrozenStorageTransactionStatus.Approved)
@@ -666,6 +673,13 @@ public partial class FrozenStorageService
             }).ToList();
         }
         return ApiResponse<IEnumerable<FrozenInventoryAdjustmentDto>>.Ok(rows);
+    }
+
+    // Phiếu thuộc yêu cầu nhiều lô phải cập nhật cùng nhau.
+    private static void EnsureLegacyTransaction(FrozenStorageTransaction transaction)
+    {
+        if (transaction.DispatchRequestId.HasValue)
+            throw AppException.Conflict("Hãy xác nhận hoặc hủy qua yêu cầu xuất kho.");
     }
 
     private const string FrozenItemSnapshotPrefix = "[Frozen item snapshot] ";

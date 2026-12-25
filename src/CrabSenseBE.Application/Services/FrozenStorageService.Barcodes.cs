@@ -197,7 +197,16 @@ public partial class FrozenStorageService
             ?? throw AppException.NotFound("Frozen lot");
         await EnsureLotAreaAsync(lot, ct);
         var items = await _uow.FrozenCrabItems.FindAsync(x => x.FrozenLotId == lotId, ct);
-        return ApiResponse<IEnumerable<FrozenCrabItemDto>>.Ok(items.Select(MapToFrozenCrabItemDto).ToList());
+        var lineIds = items.Select(x => x.HarvestLineId).Distinct().ToArray();
+        if (lineIds.Length == 0)
+            return ApiResponse<IEnumerable<FrozenCrabItemDto>>.Ok([]);
+        var harvest = (await _uow.HarvestLines.FindAsync(x => lineIds.Contains(x.Id), ct))
+            .ToDictionary(x => x.Id);
+        return ApiResponse<IEnumerable<FrozenCrabItemDto>>.Ok(items.Select(item =>
+            MapToFrozenCrabItemDto(item) with
+            {
+                IsSoftshell = harvest.GetValueOrDefault(item.HarvestLineId)?.IsSoftshell
+            }).ToList());
     }
 
     public async Task<ApiResponse<IEnumerable<FrozenCrabItemDto>>> ReconcileCrabItemsAsync(
@@ -343,7 +352,6 @@ ConfirmHarvestVoucherInboundAsync(
                 "Voucher này đã có phiếu nhập kho.");
         }
 
-        var storageLocation = ValidateInboundLocation(request.StorageLocation);
         FrozenMonthPolicy.EnsureNewInbound(lot, DateTimeOffset.UtcNow);
         await EnsureInboundAllowedAsync(lot, ct);
 
@@ -355,6 +363,8 @@ ConfirmHarvestVoucherInboundAsync(
             throw AppException.Conflict(
                 "Voucher không có Harvest Line để nhập kho.");
 
+        var locations = FrozenInboundLocations.Resolve(lines.Select(line => line.IsSoftshell),
+            request.SoftshellStorageLocation, request.HardshellStorageLocation, request.StorageLocation);
         var lineIds = lines.Select(line => line.Id).ToHashSet();
 
         var pendingItems = (await _uow.FrozenCrabItems.FindAsync(
@@ -391,7 +401,10 @@ ConfirmHarvestVoucherInboundAsync(
             Status = FrozenStorageTransactionStatus.PendingApproval,
             RequestedQuantity = quantity,
             RequestedWeightKg = weightKg,
-            StorageLocation = storageLocation,
+            StorageLocation = locations.Softshell is null || locations.Hardshell is null
+                ? locations.Softshell ?? locations.Hardshell : null,
+            SoftshellStorageLocation = locations.Softshell,
+            HardshellStorageLocation = locations.Hardshell,
             CreatedByUserId = _currentUser.UserId,
             Notes = NormalizeOptionalText(request.Notes)
                 ?? "Staff xác nhận đã đưa cua vào Frozen Lot."
@@ -519,7 +532,8 @@ ConfirmHarvestVoucherInboundAsync(
             item.Grade,
             item.StockState,
             item.DispatchedAt,
-            item.OutboundTransactionId);
+            item.OutboundTransactionId,
+            StorageLocation: item.InboundStorageLocation);
     }
     //helper//
 

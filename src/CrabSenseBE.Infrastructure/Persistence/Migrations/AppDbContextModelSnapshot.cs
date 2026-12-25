@@ -3825,6 +3825,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<string>("InboundStorageLocation")
+                        .HasColumnType("text");
+
                     b.Property<string>("LotCode")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -4075,6 +4078,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasPrecision(12, 3)
                         .HasColumnType("numeric(12,3)");
 
+                    b.Property<Guid?>("AssignedStaffId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("CancellationReason")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -4095,11 +4101,23 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("CreatedByUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<bool?>("DispatchIsSoftshell")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid?>("DispatchRequestId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("DispatchWholeTypeGroup")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("FarmingAreaId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("FrozenLotId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("HardshellStorageLocation")
+                        .HasColumnType("text");
 
                     b.Property<Guid?>("HarvestVoucherId")
                         .HasColumnType("uuid");
@@ -4126,6 +4144,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<decimal>("RequestedWeightKg")
                         .HasPrecision(12, 3)
                         .HasColumnType("numeric(12,3)");
+
+                    b.Property<string>("SoftshellStorageLocation")
+                        .HasColumnType("text");
 
                     b.Property<string>("Status")
                         .IsRequired()

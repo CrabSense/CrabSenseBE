@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
@@ -13,7 +14,7 @@ using System.Linq.Expressions;
 
 namespace CrabSenseBE.UnitTests.Api;
 
-public sealed class FrozenStoragePermissionTests : IAsyncLifetime
+public sealed partial class FrozenStoragePermissionTests : IAsyncLifetime
 {
     private static readonly Guid AreaA = Guid.Parse("99999999-0000-0000-0000-00000000000a");
     private static readonly Guid AreaB = Guid.Parse("99999999-0000-0000-0000-00000000000b");
@@ -92,7 +93,17 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         {
             [ManagerA] = manager,
             [StaffA] = staff,
-            [AdminA] = admin
+            [AdminA] = admin,
+            [OtherStaffA] = new()
+            {
+                Id = OtherStaffA, Username = "fs-other-a", Role = UserRole.FarmStaff,
+                IsActive = true, OwningFarmAdministratorId = AdminA
+            },
+            [UnassignedStaff] = new()
+            {
+                Id = UnassignedStaff, Username = "fs-unassigned", Role = UserRole.FarmStaff,
+                IsActive = true, OwningFarmAdministratorId = AdminA
+            }
         };
         var areaA = new FarmingArea
         {
@@ -110,7 +121,7 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
             FrozenDate = DateTime.UtcNow,
             ExpiryDate = DateTime.UtcNow.AddMonths(6)
         };
-        var lotB = new FrozenLot
+        var lotB = _otherLot = new FrozenLot
         {
             Id = LotB,
             LotCode = "FZ-B",
@@ -175,6 +186,13 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         {
             Id = Guid.NewGuid(),
             StaffUserId = StaffA,
+            ManagerUserId = ManagerA,
+            FarmingAreaId = AreaA,
+            AssignedByUserId = AdminA
+        },
+        new()
+        {
+            StaffUserId = OtherStaffA,
             ManagerUserId = ManagerA,
             FarmingAreaId = AreaA,
             AssignedByUserId = AdminA
@@ -261,6 +279,8 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         });
 
         var uow = new Mock<IUnitOfWork>();
+        uow.SetupSerializableExecution<ApiResponse<Guid>>();
+        uow.SetupSerializableExecution<ApiResponse>();
         uow.Setup(x => x.Users).Returns(userRepo.Object);
         uow.Setup(x => x.FarmManagerAssignments).Returns(managers.Object);
         uow.Setup(x => x.FarmStaffAssignments).Returns(staffAssignments.Object);
@@ -279,6 +299,17 @@ public sealed class FrozenStoragePermissionTests : IAsyncLifetime
         itemRepo.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<FrozenCrabItem, bool>>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((System.Linq.Expressions.Expression<Func<FrozenCrabItem, bool>> predicate, CancellationToken _) => _items.Where(predicate.Compile()).ToList());
         uow.Setup(x => x.FrozenCrabItems).Returns(itemRepo.Object);
+        var harvestLineRepo = new Mock<IRepository<HarvestLine>>();
+        harvestLineRepo.Setup(r => r.FindAsync(
+                It.IsAny<Expression<Func<HarvestLine, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Expression<Func<HarvestLine, bool>> predicate, CancellationToken _) =>
+                _harvestLines.Where(predicate.Compile()).ToArray());
+        uow.Setup(x => x.HarvestLines).Returns(harvestLineRepo.Object);
+        var notificationRepo = new Mock<IRepository<Notification>>();
+        notificationRepo.Setup(r => r.AddAsync(It.IsAny<Notification>(), It.IsAny<CancellationToken>()))
+            .Callback<Notification, CancellationToken>((notification, _) => _dispatchNotifications.Add(notification))
+            .Returns(Task.CompletedTask);
+        uow.Setup(x => x.Notifications).Returns(notificationRepo.Object);
         uow.Setup(x => x.FrozenInventoryAdjustments).Returns(adjustmentRepo.Object);
         uow.Setup(x => x.FrozenInventoryOpeningBalances).Returns(openingRepo.Object);
         uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()))

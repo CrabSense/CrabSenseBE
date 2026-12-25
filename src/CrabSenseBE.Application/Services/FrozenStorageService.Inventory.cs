@@ -108,7 +108,9 @@ public partial class FrozenStorageService
         transaction.CancelledByUserId,
         transaction.CancelledAt,
         transaction.CancellationReason,
-        transaction.StorageLocation);
+        transaction.StorageLocation,
+        transaction.SoftshellStorageLocation,
+        transaction.HardshellStorageLocation);
 
     private async Task SaveInventoryChangesAsync(CancellationToken ct)
     {
@@ -198,10 +200,11 @@ public partial class FrozenStorageService
     }
 
     private Task<bool> HasActiveOutboundAsync(
-        Guid lotId, CancellationToken ct, Guid? excludingTransactionId = null) =>
+        Guid lotId, CancellationToken ct, Guid? excludingTransactionId = null, bool legacyOnly = false) =>
         _uow.FrozenStorageTransactions.AnyAsync(
             row => row.FrozenLotId == lotId
                 && row.Type == FrozenStorageTransactionType.Outbound
+                && (!legacyOnly || row.DispatchRequestId == null)
                 && (excludingTransactionId == null || row.Id != excludingTransactionId)
                 && (row.Status == FrozenStorageTransactionStatus.PendingApproval
                     || row.Status == FrozenStorageTransactionStatus.Approved),
@@ -212,7 +215,7 @@ public partial class FrozenStorageService
         EnsureNotExpired(lot);
 
         // Phiếu xuất chờ duyệt đã đóng nhập dù trạng thái lô vẫn là Available.
-        if (lot.Status == FrozenLotStatus.Reserved || await HasActiveOutboundAsync(lot.Id, ct))
+        if (lot.Status == FrozenLotStatus.Reserved || await HasActiveOutboundAsync(lot.Id, ct, legacyOnly: true))
             throw AppException.Conflict(
                 "Lô đang có phiếu xuất hoặc đang được giữ chỗ. Hãy xử lý phiếu xuất trước khi nhập thêm cua.");
     }
@@ -369,6 +372,24 @@ public partial class FrozenStorageService
         if (quantity <= 0 || weightKg <= 0)
             throw AppException.Conflict("Số lượng hoặc trọng lượng nhập kho không hợp lệ.");
 
+        FrozenInboundLocations? locations = null;
+        var typeByLine = lines.ToDictionary(x => x.Id, x => x.IsSoftshell);
+        if (transaction.SoftshellStorageLocation is not null || transaction.HardshellStorageLocation is not null)
+        {
+            // Phiếu mới lưu nhóm rõ ràng. Phiếu đang chờ từ bản cũ vẫn xử lý được.
+            locations = FrozenInboundLocations.Resolve(typeByLine.Values,
+                transaction.SoftshellStorageLocation, transaction.HardshellStorageLocation, null);
+            var onHand = await LoadDispatchStockAsync(lot.Id, ct);
+            foreach (var row in onHand)
+            {
+                if (row.Candidate.IsSoftshell is not bool kind ||
+                    row.Item.InboundStorageLocation is not string existing) continue;
+                if (locations.ForType(!kind) is string incoming &&
+                    FrozenInboundLocations.SamePosition(existing, incoming))
+                    throw AppException.Conflict("Vị trí đã chứa loại cua khác trong lô này.");
+            }
+        }
+
         var quantityBefore = lot.Quantity;
         var weightBefore = lot.WeightKg;
         var quantityAfter = quantityBefore + quantity;
@@ -392,6 +413,7 @@ public partial class FrozenStorageService
 
         foreach (var item in pendingItems)
         {
+            item.InboundStorageLocation = locations?.ForType(typeByLine[item.HarvestLineId]);
             ConfirmFrozenItem(item, lot, DateTime.UtcNow);
             _uow.FrozenCrabItems.Update(item);
         }
