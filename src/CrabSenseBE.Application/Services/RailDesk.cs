@@ -684,7 +684,7 @@ public sealed partial class RailDesk
 
     public Task RemoveSlotAsync(Guid railId, Guid boxId, CancellationToken ct = default)
         => ChangeAsync(railId, manage: true,
-            (rig, role) => rig.RemoveSlot(role, boxId), ct);
+            (rig, role) => rig.RemoveSlot(role, boxId), ct, allowDetachedSlotRemoval: true);
 
     private static bool InsideLayout(CameraRail rail, int tier, int column)
         => tier >= 0 && tier < rail.TierCount && column >= 0 && column < rail.ColumnCount;
@@ -1605,13 +1605,17 @@ public sealed partial class RailDesk
         string? saveCodes = null,
         Guid? mediaId = null,
         RackStep rackStep = RackStep.None,
-        Guid? newRunId = null, Guid? cancelRunId = null)
+        Guid? newRunId = null, Guid? cancelRunId = null, bool allowDetachedSlotRemoval = false)
     {
         var actor = await RequireAsync(ct);
         var rail = await LoadRailAsync(railId, ct);
         // manage = true: chỉ quản trị viên của khu. Quản trị hệ thống không thao tác trên khung của trại.
         await _areas.EnsureAsync(rail.FarmingAreaId, manage, ct);
-        if (!rail.IsEnabled)
+        var canRemoveDetachedSlot = allowDetachedSlotRemoval
+            && rail.OperationMode == CameraRail.Hardware
+            && rail.ControllerDeviceId == null
+            && rail.CurrentKind == null;
+        if (!rail.IsEnabled && !canRemoveDetachedSlot)
             throw AppException.Conflict(LockedMessage);
 
         var role = Map(actor.Role);
