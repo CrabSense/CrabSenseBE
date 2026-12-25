@@ -479,8 +479,8 @@ public sealed class RailsController : ControllerBase
     [Authorize(Roles = AppRoles.FarmManage)]
     public async Task<IActionResult> Jog(Guid id, [FromBody] JogBody body, CancellationToken ct)
     {
-        await _desk.JogAsync(id, body.Axis, body.DistanceMm, ct);
-        return Ok(ApiResponse.Ok());
+        var runId = await _desk.JogAsync(id, body.Axis, body.DistanceMm, ct);
+        return Ok(ApiResponse.Ok(new { runId }));
     }
 
     // 2026-12-01 10:33 (+07): đưa camera tới điểm X, Z.

@@ -160,6 +160,25 @@ public class RailCalibrationTests : IDisposable
     }
 
     [Fact]
+    public async Task LinkedRailAcceptsCompletionOfTheActiveRelativeJog()
+    {
+        await Home();
+        await Owner().JogAsync(rail.Id, "x", -217);
+        var job = await Kiosk.JobForDeviceAsync(board.DeviceCode);
+        Assert.Equal("manual", job!.Kind);
+        Assert.NotNull(job.RunId);
+
+        await Assert.ThrowsAsync<AppException>(() => Kiosk.ReportMachineAsync(
+            new(board.DeviceCode, "moved", RunId: Guid.NewGuid(), X: -217, Z: 0)));
+        await Kiosk.ReportMachineAsync(new(board.DeviceCode, "moved", RunId: job.RunId, X: -217, Z: 0));
+
+        Assert.Null(rail.CurrentKind);
+        Assert.True(rail.IsHomed);
+        Assert.Equal(217m, rail.PositionXmm);
+        Assert.Equal(0m, rail.PositionZmm);
+    }
+
+    [Fact]
     public async Task LimitStopEndsMotionAndKeepsConfirmedOrigin()
     {
         await Home();

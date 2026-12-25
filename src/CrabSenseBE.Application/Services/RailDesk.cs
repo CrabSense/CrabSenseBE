@@ -931,10 +931,11 @@ public sealed partial class RailDesk
         => ChangeAsync(railId, manage: true,
             (rig, role) => rig.StopSchedule(role), ct);
 
-    public Task JogAsync(Guid railId, string axis, decimal distance, CancellationToken ct = default)
+    public async Task<Guid> JogAsync(Guid railId, string axis, decimal distance, CancellationToken ct = default)
     {
         axis = axis.Trim().ToLowerInvariant();
-        return ChangeAsync(railId, manage: true,
+        var runId = Guid.NewGuid();
+        await ChangeAsync(railId, manage: true,
             (rig, role) =>
             {
                 if (axis is not ("x" or "z") || distance == 0 || Math.Abs(distance) > 2000)
@@ -946,7 +947,8 @@ public sealed partial class RailDesk
             {
                 rail.JogAxis = axis;
                 rail.JogDistanceMm = distance;
-            }, rackStep: RackStep.Jog);
+            }, rackStep: RackStep.Jog, newRunId: runId);
+        return runId;
     }
 
     // 2026-12-01 10:33 (+07): đưa camera tới tọa độ (mm). Mạch chạy hai trục cùng lúc theo đường thẳng.
@@ -1408,9 +1410,13 @@ public sealed partial class RailDesk
         if (rail.FarmingRowId != null && evt is "homed" or "moved")
         {
             if (report.RunId == null || rail.CurrentPhase != "received"
-                || (evt == "homed" ? rail.CurrentKind != "home" : rail.CurrentKind != "goto"))
+                || (evt == "homed" ? rail.CurrentKind != "home" : rail.CurrentKind is not ("goto" or "manual")))
                 throw AppException.Conflict("Lượt điều khiển không khớp với phản hồi.");
-            if (!ArrivedAtTarget(rail, report))
+            // Jog distances are relative and validated by Kiosk against the ESP's starting position.
+            var arrived = rail.CurrentKind == "manual"
+                ? report.X.HasValue && report.Z.HasValue
+                : ArrivedAtTarget(rail, report);
+            if (!arrived)
             {
                 evt = "fault";
                 report = report with { Reason = "Controller chưa xác nhận đúng tọa độ đích. Cần về gốc lại." };
