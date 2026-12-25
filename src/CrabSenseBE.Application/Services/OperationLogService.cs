@@ -208,6 +208,10 @@ public class OperationLogService : IOperationLogService
 
         return action.ToLowerInvariant() switch
         {
+            "box_feeding" => "Cho ăn",
+            "box_care" => "Chăm sóc",
+            "box_mortality" => "Báo cua chết",
+            "box_molting" => "Ghi nhận cua lột",
             "crab_added" => "Thêm cua",
             "crab_assigned" => "Gán cua vào hộp",
             "crab_transferred" => "Chuyển hộp cua",

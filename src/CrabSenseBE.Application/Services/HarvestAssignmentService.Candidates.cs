@@ -548,6 +548,8 @@ public sealed partial class HarvestAssignmentService
         };
 
         await _uow.MoltingRecords.AddAsync(record, ct);
+        await BoxActivityLog.AddAsync(_uow, record.BoxId,
+            line.CheckedByUserId ?? assignment.AssignedToUserId, "box_molting", confirmedAt, ct);
 
         crab.MoltedAt = shellExitAt;
         crab.MoltingStartedAt = null;

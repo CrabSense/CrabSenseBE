@@ -360,6 +360,8 @@ public partial class HarvestService : IHarvestService
                     PhotoUrlsJson = line.PhotoUrlsJson
                 }, ct);
 
+                await BoxActivityLog.AddAsync(_uow, crab.BoxId ?? line.BoxId, actor.Id,
+                    "box_molting", confirmedAt, ct);
                 crab.MoltedAt = shellExitAt;
                 _uow.Crabs.Update(crab);
             }

@@ -2625,6 +2625,7 @@ public sealed class HarvestAssignmentServiceTests
                 .Returns(CreateRepository(FrozenLots).Object);
             UnitOfWork.Setup(x => x.FrozenCrabItems)
                 .Returns(CreateRepository(FrozenCrabItems).Object);
+            UnitOfWork.Setup(u => u.OperationLogs).Returns(Mock.Of<IRepository<OperationLog>>());
             UnitOfWork.Setup(x => x.Boxes)
                 .Returns(CreateRepository(boxes).Object);
             UnitOfWork.Setup(x => x.FarmingRows)

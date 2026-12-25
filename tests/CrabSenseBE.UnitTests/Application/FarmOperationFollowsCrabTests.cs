@@ -97,13 +97,17 @@ public class FarmOperationFollowsCrabTests
         result.Data.Should().ContainSingle(o => o.Id == op.Id);
     }
 
-    [Fact]
-    public async Task Feeding_does_not_clear_quarantine_or_change_observed_condition()
+    [Theory]
+    [InlineData(10, "box_feeding")]
+    [InlineData(null, "box_care")]
+    public async Task Care_and_feeding_log_the_box_without_clearing_quarantine(int? quantity, string action)
     {
         var box = Guid.NewGuid();
         var crab = new Crab { Id = Guid.NewGuid(), BoxId = box, Status = CrabStatus.Quarantined,
             Condition = CrabCondition.Problem, StockedAt = DateTime.UtcNow.AddDays(-1) };
         var uow = new Mock<IUnitOfWork>();
+        var logs = new Mock<IRepository<OperationLog>>();
+        uow.Setup(u => u.OperationLogs).Returns(logs.Object);
         var current = ConfigureScope(uow, box);
         var crabs = new Mock<IRepository<Crab>>();
         crabs.Setup(r => r.GetByIdAsync(crab.Id, It.IsAny<CancellationToken>())).ReturnsAsync(crab);
@@ -113,8 +117,11 @@ public class FarmOperationFollowsCrabTests
         uow.Setup(x => x.FarmOperations).Returns(ops.Object);
         var result = await new FarmOperationService(uow.Object, current.Object).CreateAsync(
             new CreateFarmOperationRequest("feeding", BoxIds: new[] { box.ToString() },
-                CrabIds: new[] { crab.Id.ToString() }, Condition: "normal", Quantity: 10));
+                CrabIds: new[] { crab.Id.ToString() }, Condition: "normal", Quantity: quantity));
         result.Success.Should().BeTrue();
+        logs.Verify(r => r.AddAsync(It.Is<OperationLog>(log =>
+            log.Action == action && log.EntityId == box && log.EntityType == "Box"
+            && log.CreatedAt == result.Data!.Timestamp), It.IsAny<CancellationToken>()), Times.Once);
         crab.Status.Should().Be(CrabStatus.Quarantined);
         crab.Condition.Should().Be(CrabCondition.Problem);
         crabs.Verify(r => r.Update(It.IsAny<Crab>()), Times.Never);

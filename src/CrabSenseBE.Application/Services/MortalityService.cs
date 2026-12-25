@@ -119,6 +119,8 @@ public class MortalityService : IMortalityService
         await MarkDeadAsync(crab, mortalityRecord, request.Notes, recordedBy, cancellationToken);
 
         await _uow.CrabMortalityRecords.AddAsync(mortalityRecord, cancellationToken);
+        await BoxActivityLog.AddAsync(_uow, mortalityRecord.BoxId, recordedBy,
+            "box_mortality", mortalityRecord.MortalityDate, cancellationToken);
         await _uow.SaveChangesAsync(cancellationToken);
         var dto = await ToDtoAsync(mortalityRecord, crab, boxId, cancellationToken);
         await NotifyRecordedAsync(crab, dto, cancellationToken);

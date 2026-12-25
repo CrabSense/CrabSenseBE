@@ -232,6 +232,7 @@ public class HarvestServiceTests
         if (asStaff)
             _uow.SetupSingleAreaStaff(currentUser, areaId);
 
+        _uow.Setup(u => u.OperationLogs).Returns(Mock.Of<IRepository<OperationLog>>());
         _uow.Setup(u => u.Boxes).Returns(boxes.Object);
         _uow.Setup(u => u.FarmingRows).Returns(rows.Object);
         _uow.Setup(u => u.BoxStatusHistories).Returns(boxStatusHistoryRepo.Object);

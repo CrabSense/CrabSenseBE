@@ -61,6 +61,7 @@ public class MortalityServiceTests
             .ReturnsAsync((Guid _, CancellationToken _) => null);
         _uow.Setup(u => u.HarvestAssignmentLines).Returns(Mock.Of<IRepository<HarvestAssignmentLine>>());
         _uow.Setup(u => u.Crabs).Returns(_crabs.Object);
+        _uow.Setup(u => u.OperationLogs).Returns(Mock.Of<IRepository<OperationLog>>());
         _uow.Setup(u => u.CrabMortalityRecords).Returns(_records.Object);
         _uow.Setup(u => u.CrabBoxAllocations).Returns(_allocs.Object);
         _uow.Setup(u => u.CrabStatusHistories).Returns(_statusHistories.Object);

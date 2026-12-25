@@ -456,6 +456,8 @@ if (registeredCrab.InitialRegistrationDataVersion is 1 or 2 &&
         await _uow.MoltingRecords.AddAsync(record, ct);
 
         var actor = await _areas.CurrentUserAsync(ct);
+        if (actor != null)
+            await BoxActivityLog.AddAsync(_uow, boxId, actor.Id, "box_molting", moltTime, ct);
         if (result == "success")
         {
             crab.MoltedAt = req.CompletedAt ?? moltTime;

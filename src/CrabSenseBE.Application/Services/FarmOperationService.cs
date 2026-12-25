@@ -162,6 +162,29 @@ public class FarmOperationService : IFarmOperationService
             return ApiResponse<FarmOperationDto>.Ok(Map(existing), "Already recorded.");
         }
         await _uow.FarmOperations.AddAsync(op, ct);
+        var activity = op.Type.ToLowerInvariant() switch
+        {
+            "care" or "monitor" or "monitoring" => "box_care",
+            // Daily monitoring also uses the legacy feeding type.
+            "feeding" when op.FoodType == null && op.Quantity == null
+                && (op.Condition != null || op.Appetite != null) => "box_care",
+            "feeding" => "box_feeding",
+            _ => null
+        };
+        if (activity != null)
+        {
+            IEnumerable<Guid> loggedBoxes = boxIds.Select(Guid.Parse);
+            if (boxIds.Count == 0)
+            {
+                var operationCrabs = crabIds.Select(Guid.Parse).ToArray();
+                var allocations = await _uow.CrabBoxAllocations.FindAsync(a =>
+                    operationCrabs.Contains(a.CrabId) && a.StartTime <= timestamp
+                    && (a.EndTime == null || a.EndTime > timestamp), ct);
+                loggedBoxes = allocations.Select(a => a.BoxId).Distinct().ToArray();
+            }
+            foreach (var boxId in loggedBoxes)
+                await BoxActivityLog.AddAsync(_uow, boxId, actor.Id, activity, timestamp, ct);
+        }
 
         // Đánh dấu tình trạng khi cho ăn → cập nhật luôn con cua, để hộp/hồ sơ/
         // cảnh báo thấy ngay. Ghi chung 1 SaveChanges với phiếu: hoặc cả hai, hoặc không.
