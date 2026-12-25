@@ -178,7 +178,7 @@ public sealed class RailApiTests
             var job = await DataAsync(await api.Client.GetAsync("/api/rails/jobs?deviceCode=" + seed.DeviceCode));
             Assert.Equal(kind, job.GetProperty("kind").GetString());
             if (kind == "goto") Assert.Equal((x, z), (job.GetProperty("x").GetDecimal(), job.GetProperty("z").GetDecimal()));
-            var report = new { deviceCode = seed.DeviceCode, @event = result, runId = job.GetProperty("runId").GetGuid(), x, z };
+            var report = new { deviceCode = seed.DeviceCode, @event = result, runId = job.GetProperty("runId").GetGuid(), x = -x, z = -z };
             Assert.Equal(HttpStatusCode.OK, (await api.Client.PostAsJsonAsync("/api/rails/jobs/report", report)).StatusCode);
         }
         Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Post, "/home")).StatusCode);
