@@ -506,11 +506,7 @@ private const string LocalClusterDirectory =
                     new StartCrabLotStockingRequest { ExpectedLotVersion = await Version(),
                         ExpectedAssignmentVersion = assignments[i].Assignment.ConcurrencyVersion }, ct);
             }
-            async Task<CrabLotStockingSummaryReviewDto> Read()
-            {
-                await using var db = CreateContext();
-                return (await CreateStockingService(db, scenario.StaffAId).GetStockingSummaryAsync(lotId, ct)).Data!;
-            }
+
             for (var i = 0; i < 3; i++)
             {
                 var id = assignments[i].Assignment.Id;
@@ -530,31 +526,16 @@ private const string LocalClusterDirectory =
                         new RegisterCrabLotCrabsRequest { ExpectedLotVersion = await Version(), ExpectedAssignmentVersion = av,
                             AllocationMode = "Manual", Items = boxSets[i].Select((box, n) => new CrabLotRegistrationItem {
                                 BoxId = box, ImageUrls = [$"/api/media/{images[n].Id:D}/content"],
-                                WeightGram = 120m, CarapaceWidthMm = 85m, CarapaceLengthMm = 65m, Gender = "Male"
+                                WeightGram = 120m, CarapaceWidthMm = 85m, CarapaceLengthMm = 65m, Gender = "Male", InitialCondition = "Khỏe"
                             }).ToList() }, ct);
                     Assert.True(result.Success);
                 }
-                if (i == 0)
-                {
-                    var partial = await Read();
-                    await using var db = CreateContext();
-                    await Assert.ThrowsAnyAsync<AppException>(() => CreateStockingService(db, scenario.StaffAId)
-                        .GenerateStockingSummaryAsync(lotId, new GenerateCrabLotStockingSummaryRequest {
-                            ExpectedLotVersion = partial.LotConcurrencyVersion, ExpectedAssignmentVersion = partial.AssignmentConcurrencyVersion,
-                            ExpectedSummaryVersion = partial.Summary?.SummaryConcurrencyVersion }, ct));
-                }
             }
-            var ready = await Read();
             await using (var db = CreateContext())
             {
-                var service = CreateStockingService(db, scenario.StaffAId);
-                var draft = (await service.GenerateStockingSummaryAsync(lotId, new GenerateCrabLotStockingSummaryRequest {
-                    ExpectedLotVersion = ready.LotConcurrencyVersion, ExpectedAssignmentVersion = ready.AssignmentConcurrencyVersion,
-                    ExpectedSummaryVersion = ready.Summary?.SummaryConcurrencyVersion }, ct)).Data!;
+                var draft = await LegacyStockingSummaryFixture.SeedDraftAsync(db, lotId, scenario.StaffAId, ct);
                 Assert.Equal(100, draft.RegisteredCount);
-                var submitted = (await service.SubmitStockingSummaryAsync(lotId, draft.Id, new SubmitCrabLotStockingSummaryRequest {
-                    ExpectedLotVersion = draft.LotConcurrencyVersion, ExpectedAssignmentVersion = draft.AssignmentConcurrencyVersion,
-                    ExpectedSummaryVersion = draft.SummaryConcurrencyVersion }, ct)).Data!;
+                var submitted = await LegacyStockingSummaryFixture.SeedSubmittedAsync(db, draft.Id, ct);
                 await using var reviewDb = CreateContext();
                 Assert.True((await CreateStockingService(reviewDb, scenario.ManagerId).ApproveStockingSummaryAsync(lotId, draft.Id, new ApproveCrabLotStockingSummaryRequest {
                     ExpectedLotVersion = submitted.LotConcurrencyVersion, ExpectedAssignmentVersion = submitted.AssignmentConcurrencyVersion,
@@ -783,7 +764,7 @@ private const string LocalClusterDirectory =
                     Items = boxes.Select((box, i) => new CrabLotRegistrationItem {
                         BoxId = box, ImageUrls = [$"/api/media/{images[i].Id:D}/content"],
                         WeightGram = 120m, CarapaceWidthMm = 85m, CarapaceLengthMm = 65m,
-                        Gender = "Male"
+                        Gender = "Male", InitialCondition = "Khỏe"
                     }).ToList()
                 }, ct);
             Assert.True(result.Success);
@@ -898,23 +879,19 @@ private const string LocalClusterDirectory =
                 .Where(x => x.Id == scenario.LotId).Select(x => x.Status).SingleAsync(ct));
             Assert.Equal(2, await completedDb.Set<CrabLotStockingAssignment>().CountAsync(
                 x => x.CrabLotId == scenario.LotId && x.Status == CrabLotStockingAssignmentStatus.Completed, ct));
+            Assert.False(await completedDb.Set<CrabLotStockingSummary>()
+                .AnyAsync(summary => summary.CrabLotId == scenario.LotId, ct));
+
+            var close = new FarmLotService(new UnitOfWork(completedDb),
+                Mock.Of<IPublicImageStorage>(), CreateCurrentUser(scenario.ManagerId).Object);
+            Assert.True((await close.CloseLotAsync(scenario.LotId,
+                new CloseCrabLotRequest("Tiếp tục theo dõi cua còn sống"), ct)).Success);
+            var closed = await completedDb.Set<CrabLot>().AsNoTracking()
+                .SingleAsync(lot => lot.Id == scenario.LotId, ct);
+            Assert.NotNull(closed.ClosedAt);
+            Assert.Equal(3 + adjustedTarget, closed.RegisteredCountAtClose);
             return;
         }
-        async Task<CrabLotStockingSummaryReviewDto> Read()
-        {
-            await using var db = CreateContext();
-            return (await CreateStockingService(db, scenario.StaffAId)
-                .GetStockingSummaryAsync(scenario.LotId, ct)).Data!;
-        }
-        GenerateCrabLotStockingSummaryRequest Request(CrabLotStockingSummaryReviewDto r) => new() {
-            ExpectedLotVersion = r.LotConcurrencyVersion,
-            ExpectedAssignmentVersion = r.AssignmentConcurrencyVersion,
-            ExpectedSummaryVersion = r.Summary?.SummaryConcurrencyVersion
-        };
-        var partial = await Read();
-        await using (var db = CreateContext())
-            await Assert.ThrowsAsync<AppException>(() => CreateStockingService(db, scenario.StaffAId)
-                .GenerateStockingSummaryAsync(scenario.LotId, Request(partial), ct));
         async Task<bool> RegisterB()
         {
             try { await Register(scenario.StaffBId, b.Assignment.Id, scenario.AreaBBoxIds.Take(3).ToArray()); return true; }
@@ -923,17 +900,11 @@ private const string LocalClusterDirectory =
         }
         var concurrent = await Task.WhenAll(RegisterB(), RegisterB());
         Assert.Single(concurrent.Where(x => x));
-        var ready = await Read();
         await using var summaryDb = CreateContext();
-        var service = CreateStockingService(summaryDb, scenario.StaffAId);
-        var draft = (await service.GenerateStockingSummaryAsync(scenario.LotId, Request(ready), ct)).Data!;
+        var draft = await LegacyStockingSummaryFixture.SeedDraftAsync(
+            summaryDb, scenario.LotId, scenario.StaffAId, ct);
         Assert.Equal(6, draft.RegisteredCount);
-        var submitted = (await service.SubmitStockingSummaryAsync(scenario.LotId, draft.Id,
-            new SubmitCrabLotStockingSummaryRequest {
-                ExpectedLotVersion = draft.LotConcurrencyVersion,
-                ExpectedAssignmentVersion = draft.AssignmentConcurrencyVersion,
-                ExpectedSummaryVersion = draft.SummaryConcurrencyVersion
-            }, ct)).Data!;
+        var submitted = await LegacyStockingSummaryFixture.SeedSubmittedAsync(summaryDb, draft.Id, ct);
         await using var reviewDb = CreateContext();
         var approved = await CreateStockingService(reviewDb, scenario.ManagerId)
             .ApproveStockingSummaryAsync(scenario.LotId, draft.Id,

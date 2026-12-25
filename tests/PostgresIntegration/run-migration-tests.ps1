@@ -1112,14 +1112,14 @@ SELECT current_database() || '|' ||
         )
 
         $wf08ExpectedTests = @(
-            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_01_Generation_PersistsCanonicalSnapshotAndValidRetrieval",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_01_LegacySnapshot_RemainsReadable",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_02_Authorization_EnforcesRoleOwnershipAndAssignmentScope",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_03_Correction_PreservesRegistrationAndInvalidatesDraft",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_04_Validity_DetectsStalenessAndSnapshotIntegrityFailures",
-            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic",
-            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_01_Submission_PersistsAtomicCanonicalTransition",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT08_05_CorrectionPersistenceFailure_RemainsAtomic",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_01_LegacySubmittedSummaryRemainsReadable",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_02_Review_EnforcesResponsibleManagerAuthorization",
-            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_03_Rejection_PreservesHistoryAndAllowsResubmission",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_03_Rejection_PreservesHistoricalRevisions",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_04_Approval_PreservesHistoryAndEnablesIndependentClosure",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingSummaryPostgresTests.CT09_05_ConcurrentReviewAndPersistenceFailure_RemainAtomic"
         )

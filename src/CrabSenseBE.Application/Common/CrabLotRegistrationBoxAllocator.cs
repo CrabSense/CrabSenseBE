@@ -43,7 +43,8 @@ internal sealed class CrabLotRegistrationBoxAllocator
         CrabLotBoxAllocationMode mode,
         IReadOnlyList<Guid?> requestedBoxIds,
         Guid? farmingRowId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Guid? stockingHoldId = null, bool replacingHold = false)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(requestedBoxIds);
@@ -153,7 +154,23 @@ internal sealed class CrabLotRegistrationBoxAllocator
             await _capacityGuard.GetAvailableBoxesAsync(
                 assignment.FarmingAreaId,
                 farmingRowId,
-                ct);
+                ct,
+                stockingHoldId: stockingHoldId);
+
+        if (stockingHoldId.HasValue && !replacingHold)
+        {
+            var now = DateTime.UtcNow;
+            var heldBoxes = availableBoxes.Where(box =>
+                box.StockingHoldId == stockingHoldId &&
+                box.StockingHoldStaffId == context.Stocking.Staff.Id &&
+                box.StockingHoldAssignmentId == assignment.Id &&
+                box.StockingHoldExpiresAt > now).ToList();
+            if (heldBoxes.Count != quantity)
+                throw AppException.Conflict("Giữ hộp đã hết hạn hoặc hộp không còn khả dụng. Hãy chọn lại hộp.");
+            return mode == CrabLotBoxAllocationMode.Manual
+                ? ResolveManualBoxes(requestedBoxIds, heldBoxes)
+                : heldBoxes;
+        }
 
         if (mode == CrabLotBoxAllocationMode.Manual)
         {

@@ -501,4 +501,59 @@ public sealed partial class CrabLotStockingService
                     assignment),
                 successMessage);
     }
+
+    /// <summary>
+    /// Maps workflow mutation metadata without parsing
+    /// snapshot JSON or evaluating current source freshness.
+    ///
+    /// This mapper is also suitable for rejection responses
+    /// when the original submitted payload is invalid.
+    /// </summary>
+    private static CrabLotStockingSummaryWorkflowResultDto
+        MapStockingSummaryWorkflowResult(
+            CrabLotStockingSummary summary,
+            CrabLot lot,
+            CrabLotStockingAssignment assignment)
+    {
+        return new CrabLotStockingSummaryWorkflowResultDto
+        {
+            CrabLotId = lot.Id,
+
+            StockingAssignmentId = assignment.Id,
+
+            SummaryId = summary.Id,
+
+            Revision = summary.Revision,
+
+            SummaryStatus = summary.Status,
+
+            LotStatus = lot.Status,
+
+            AssignmentStatus = assignment.Status.ToString(),
+
+            SubmittedByUserId = summary.SubmittedByUserId,
+
+            SubmittedAt = summary.SubmittedAt,
+
+            ReviewedByUserId = summary.ReviewedByUserId,
+
+            ReviewedAt = summary.ReviewedAt,
+
+            ReviewNotes = summary.ReviewNotes,
+
+            StockedAt = lot.StockedAt,
+
+            ClosedAt = lot.ClosedAt,
+
+            LotConcurrencyVersion = lot.ConcurrencyVersion,
+
+            AssignmentConcurrencyVersion =
+                assignment.ConcurrencyVersion,
+
+            SummaryConcurrencyVersion =
+                summary.ConcurrencyVersion,
+
+            UpdatedAt = summary.UpdatedAt
+        };
+    }
 }

@@ -2209,16 +2209,40 @@ public async Task Registration_RejectsMissingOrExcessImages()
     fixture.Crabs.Should().BeEmpty();
 }
 
+[Theory]
+[InlineData(null, null)]
+[InlineData(" ", null)]
+[InlineData("Không rõ", null)]
+[InlineData("Bị thương", null)]
+[InlineData("Bị thương", "   ")]
+public async Task Registration_RejectsInvalidInitialConditionOrMissingInjuryNotes(
+    string? condition, string? notes)
+{
+    var fixture = new Fixture();
+    await fixture.StartRegistrationAsync();
+    var request = fixture.CreateRegistrationRequest();
+    request.Items[0].InitialCondition = condition;
+    request.Items[0].Notes = notes;
+
+    var error = await Assert.ThrowsAsync<AppException>(() =>
+        fixture.Service.RegisterCrabsAsync(fixture.Lot.Id, request));
+
+    error.StatusCode.Should().Be(400);
+    fixture.Crabs.Should().BeEmpty();
+}
+
 [Fact]
 public async Task Registration_RejectsOutOfRangeMeasurements()
 {
     var fixture = new Fixture();
     await fixture.StartRegistrationAsync();
-    foreach (var field in new[] { "weight", "width", "length" })
+    foreach (var field in new[] { "weight", "negativeWeight", "zeroWeight", "width", "length" })
     {
         var request = fixture.CreateRegistrationRequest();
         var item = request.Items[0];
-        if (field == "weight") item.WeightGram = 10000.01m;
+        if (field == "weight") item.WeightGram = 1000.01m;
+        if (field == "negativeWeight") item.WeightGram = -1m;
+        if (field == "zeroWeight") item.WeightGram = 0m;
         if (field == "width") item.CarapaceWidthMm = 500.01m;
         if (field == "length") item.CarapaceLengthMm = 500.01m;
         var error = await Assert.ThrowsAsync<AppException>(() =>
@@ -2539,7 +2563,7 @@ public async Task
                         WeightGram = 120m,
                         CarapaceWidthMm = 85m,
                         CarapaceLengthMm = 65m,
-                        Gender = "Male"
+                        Gender = "Male", InitialCondition = "Khỏe"
                     })
                     .ToList()
             };

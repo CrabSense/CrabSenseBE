@@ -626,6 +626,19 @@ public async Task<IActionResult> RegisterStockingCrabs(
 }
 
 
+    [HttpPost("{id:guid}/stocking/box-hold")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> HoldStockingBoxes(Guid id,
+        [FromBody] HoldStockingBoxesRequest request,
+        [FromServices] ICrabLotStockingService service, CancellationToken ct) =>
+        Ok(await service.HoldBoxesAsync(id, request, ct));
+
+    [HttpDelete("stocking/box-hold/{holdId:guid}")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> ReleaseStockingBoxes(Guid holdId,
+        [FromServices] ICrabLotStockingService service, CancellationToken ct) =>
+        Ok(await service.ReleaseBoxHoldAsync(holdId, ct));
+
     [HttpPost("{id:guid}/stocking/complete-area")]
     [Authorize(Roles = AppRoles.FarmStaff)]
     public async Task<IActionResult> CompleteStockingArea(Guid id,
@@ -675,53 +688,13 @@ public async Task<IActionResult> RegisterStockingCrabs(
 
     public sealed record CompleteStockingAreaRequest(uint? ExpectedLotVersion, long? ExpectedAssignmentVersion);
 
-    /// <summary>
-    /// [WF-01] Generates or explicitly regenerates the
-    /// canonical working stocking summary.
-    /// </summary>
-    /// <remarks>
-    /// Only the currently assigned and authorized Farm Staff
-    /// member may perform this operation.
-    ///
-    /// Registration must satisfy the canonical accepted
-    /// inspection target before summary generation.
-    ///
-    /// All summary identities, quantities, measurements,
-    /// aggregates, and source fingerprints are calculated
-    /// from persisted canonical registration data.
-    ///
-    /// Initial generation requires no expected summary version.
-    /// Explicit regeneration requires the current summary version.
-    ///
-    /// This operation does not submit the summary or change
-    /// the lot and stocking assignment workflow states.
-    /// </remarks>
+    /// <summary>Thông báo API tổng kết thả cua đã ngừng.</summary>
     [HttpPost("{id:guid}/stocking/summary")]
     [Authorize(Roles = AppRoles.FarmStaff)]
-    [Consumes("application/json")]
-    [ProducesResponseType(
-        typeof(ApiResponse<CrabLotStockingSummaryDto>),
-        StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status410Gone)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    [ProducesResponseType(StatusCodes.Status409Conflict)]
-    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
-    public async Task<IActionResult> GenerateStockingSummary(
-        [FromRoute] Guid id,
-        [FromBody] GenerateCrabLotStockingSummaryRequest request,
-        [FromServices] ICrabLotStockingService stockingService,
-        CancellationToken ct)
-    {
-        var response =
-            await stockingService.GenerateStockingSummaryAsync(
-                id,
-                request,
-                ct);
-
-        return Ok(response);
-    }
+    public IActionResult GenerateStockingSummary() => StockingSummaryWriteRetired();
 
 
 
@@ -837,50 +810,17 @@ public async Task<IActionResult> RegisterStockingCrabs(
 
 
 
-    /// <summary>
-    /// [WF-01] Submits the exact current working stocking
-    /// summary revision for Manager approval.
-    /// </summary>
-    /// <remarks>
-    /// Only the currently assigned and authorized Farm Staff
-    /// member may submit the summary.
-    ///
-    /// The lot, assignment and summary expected versions
-    /// must match their persisted values.
-    ///
-    /// Submission revalidates canonical registration
-    /// integrity and atomically transitions the lot to
-    /// PendingApproval, the assignment to SummarySubmitted,
-    /// and the summary to Submitted.
-    /// </remarks>
+    /// <summary>Thông báo API tổng kết thả cua đã ngừng.</summary>
     [HttpPost("{id:guid}/stocking/summary/{summaryId:guid}/submit")]
     [Authorize(Roles = AppRoles.FarmStaff)]
-    [Consumes("application/json")]
-    [ProducesResponseType(
-        typeof(ApiResponse<CrabLotStockingSummaryWorkflowResultDto>),
-        StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status410Gone)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    [ProducesResponseType(StatusCodes.Status409Conflict)]
-    [ProducesResponseType(StatusCodes.Status415UnsupportedMediaType)]
-    public async Task<IActionResult> SubmitStockingSummary(
-        [FromRoute] Guid id,
-        [FromRoute] Guid summaryId,
-        [FromBody] SubmitCrabLotStockingSummaryRequest request,
-        [FromServices] ICrabLotStockingService stockingService,
-        CancellationToken ct)
-    {
-        var response =
-            await stockingService.SubmitStockingSummaryAsync(
-                id,
-                summaryId,
-                request,
-                ct);
+    public IActionResult SubmitStockingSummary() => StockingSummaryWriteRetired();
 
-        return Ok(response);
-    }
+    private IActionResult StockingSummaryWriteRetired() =>
+        StatusCode(StatusCodes.Status410Gone, ApiResponse.Fail(
+            "Đã ngừng tạo và gửi tổng kết thả cua. Hãy dùng Xác nhận hoàn thành khu."));
 
     /// <summary>
     /// [WF-01] Approves the exact pending stocking

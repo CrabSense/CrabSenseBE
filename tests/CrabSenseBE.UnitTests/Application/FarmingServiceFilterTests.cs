@@ -211,6 +211,64 @@ public class FarmingServiceFilterTests
         Assert.Null(profile.IntakePhotoUrl);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CrabProfile_PreservesFiveStockingPhotosAndUsesLaterPhotoAsAvatar(bool tagged)
+    {
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var created = DateTime.UtcNow.AddHours(-1);
+        var crab = new Crab
+        {
+            Code = "CRAB-PHOTOS",
+            CreatedAt = created,
+            StockedAt = created,
+            InitialStockingAssignmentId = Guid.NewGuid()
+        };
+        var photos = Enumerable.Range(1, 5).Select(i => new MediaAsset
+        {
+            CrabId = crab.Id,
+            RelatedEntityType = "crab",
+            RelatedEntityId = crab.Id,
+            Notes = tagged ? "stocking-photo" : "crab-image",
+            CreatedAt = created.AddMinutes(-i)
+        }).ToArray();
+        var later = new MediaAsset
+        {
+            CrabId = crab.Id,
+            RelatedEntityType = "crab",
+            RelatedEntityId = crab.Id,
+            Notes = "crab-image",
+            CreatedAt = created.AddMinutes(1)
+        };
+        var intakeUrls = photos.Select(photo => $"/api/media/{photo.Id:D}/content").ToArray();
+        var laterUrl = $"/api/media/{later.Id:D}/content";
+        crab.ImageUrlsJson = JsonStringList.Serialize(intakeUrls);
+        db.Add(crab);
+        db.AddRange(photos);
+        db.Add(later);
+        await db.SaveChangesAsync();
+        var service = new FarmingService(new UnitOfWork(db), _qr.Object, _images.Object);
+
+        var initial = (await service.GetCrabProfileAsync(crab.Id)).Data!;
+        Assert.Equal(intakeUrls, initial.IntakePhotoUrls);
+        Assert.Null(initial.ManagementPhotoIndex);
+
+        crab.ImageUrlsJson = JsonStringList.Serialize([.. intakeUrls, laterUrl]);
+        await db.SaveChangesAsync();
+        var withLater = (await service.GetCrabProfileAsync(crab.Id)).Data!;
+        Assert.Equal(intakeUrls, withLater.IntakePhotoUrls);
+        Assert.Equal(5, withLater.ManagementPhotoIndex);
+
+        crab.ImageUrlsJson = JsonStringList.Serialize([laterUrl]);
+        await db.SaveChangesAsync();
+        var replaced = (await service.GetCrabProfileAsync(crab.Id)).Data!;
+        Assert.Equal(5, replaced.IntakePhotoUrls!.Count);
+        Assert.All(intakeUrls, url => Assert.Contains(url, replaced.IntakePhotoUrls));
+        Assert.Equal(0, replaced.ManagementPhotoIndex);
+    }
+
     private FarmingService Create()
     {
         _uow.SetupSerializableExecution<

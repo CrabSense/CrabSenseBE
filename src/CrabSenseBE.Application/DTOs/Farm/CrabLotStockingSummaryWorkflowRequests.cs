@@ -4,25 +4,6 @@ using CrabSenseBE.Domain.Entities;
 namespace CrabSenseBE.Application.DTOs.Farm;
 
 /// <summary>
-/// Requests submission of the exact current working
-/// stocking summary revision.
-///
-/// Actor identity, lifecycle status, timestamps and
-/// canonical summary contents are server controlled.
-/// </summary>
-public sealed class SubmitCrabLotStockingSummaryRequest
-{
-    [Required]
-    public uint? ExpectedLotVersion { get; set; }
-
-    [Required]
-    public long? ExpectedAssignmentVersion { get; set; }
-
-    [Required]
-    public long? ExpectedSummaryVersion { get; set; }
-}
-
-/// <summary>
 /// Requests approval of the exact pending submitted
 /// stocking summary revision.
 ///

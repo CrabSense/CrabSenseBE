@@ -64,7 +64,7 @@ public sealed partial class CrabLotStockingService
             mode,
             items.Select(item => item.BoxId).ToArray(),
             request.FarmingRowId,
-            ct);
+            ct, request.StockingHoldId);
 
         // Allocate distinct candidate identities for the entire batch.
         var codes = await CrabCodeAllocator
@@ -210,6 +210,12 @@ public sealed partial class CrabLotStockingService
                     "Registration items cannot be null.");
             }
 
+            var condition = item.InitialCondition?.Trim();
+            if (condition is not ("Khỏe" or "Yếu" or "Bị thương"))
+                throw AppException.BadRequest("Chọn tình trạng lúc thả: Khỏe, Yếu hoặc Bị thương.");
+            if (condition == "Bị thương" && string.IsNullOrWhiteSpace(item.Notes))
+                throw AppException.BadRequest("Ghi rõ thương tích của cua trong ô Ghi chú.");
+
             if (item.ImageUrls is null || item.ImageUrls.Count is < 1 or > 5)
                 throw AppException.BadRequest("Mỗi cua cần từ 1 đến 5 ảnh.");
             foreach (var url in item.ImageUrls)
@@ -219,13 +225,16 @@ public sealed partial class CrabLotStockingService
                     throw AppException.BadRequest("Ảnh cua không hợp lệ hoặc bị trùng.");
             }
 
-            CrabRegistrationRules.ValidateMeasurements(
-                item.WeightGram,
-                item.CarapaceWidthMm,
-                item.CarapaceLengthMm);
-
-            if (item.WeightGram > 5000m || item.CarapaceWidthMm > 500m || item.CarapaceLengthMm > 500m)
-                throw AppException.BadRequest("Khối lượng tối đa 5.000 g; kích thước mai tối đa 500 mm.");
+            if (item.WeightGram is null or <= 0)
+                throw AppException.BadRequest("Trọng lượng phải lớn hơn 0.");
+            if (item.WeightGram > 1000m)
+                throw AppException.BadRequest("Trọng lượng không được vượt 1.000 g/con.");
+            if (item.CarapaceWidthMm is null or <= 0)
+                throw AppException.BadRequest("Chiều rộng mai phải lớn hơn 0.");
+            if (item.CarapaceLengthMm is null or <= 0)
+                throw AppException.BadRequest("Chiều dài mai phải lớn hơn 0.");
+            if (item.CarapaceWidthMm > 500m || item.CarapaceLengthMm > 500m)
+                throw AppException.BadRequest("Kích thước mai không được vượt 500 mm.");
 
             // Keep canonical registration and correction
             // measurement precision consistent.
@@ -265,7 +274,7 @@ public sealed partial class CrabLotStockingService
     {
         // The allocator has already validated persisted occupancy.
         // Also reject inconsistent tracked box state.
-        if (!CrabRegistrationRules.IsEmptyBox(box))
+        if (!CrabRegistrationRules.IsPhysicallyEmptyBox(box))
         {
             throw AppException.Conflict(
                 "The selected registration box is no longer empty.");
@@ -322,7 +331,7 @@ InitialRegistrationDataVersion = 1,
 
         await _uow.Crabs.AddAsync(crab, ct);
         crab.ImageUrlsJson = JsonStringList.Serialize(item.ImageUrls);
-        await MediaReferenceGuard.BindCrabAsync(_uow, _areas, crab, item.ImageUrls, ct);
+        await MediaReferenceGuard.BindCrabAsync(_uow, _areas, crab, item.ImageUrls, ct, stockingPhotos: true);
 
         // Create the canonical traceability QR record.
         var qr = CrabRegistrationIdentity
@@ -346,6 +355,7 @@ InitialRegistrationDataVersion = 1,
 
         var previousBoxStatus = box.Status;
         box.Status = "active";
+        ClearStockingHold(box);
         box.IsOccupied = true;
         box.UpdatedAt = now;
         _uow.Boxes.Update(box);

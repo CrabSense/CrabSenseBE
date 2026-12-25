@@ -6,6 +6,8 @@ namespace CrabSenseBE.Application.Services;
 
 internal static class MediaReferenceGuard
 {
+    internal const string StockingPhotoNote = "stocking-photo";
+
     internal static string ContentUrl(Guid id) => $"/api/media/{id:D}/content";
 
     internal static bool TryParseContentId(string? url, out Guid id)
@@ -22,7 +24,7 @@ internal static class MediaReferenceGuard
     // Bind newly uploaded private pending images in the same unit of work as
     // crab registration/update. An arbitrary caller cannot claim another user's upload.
     internal static async Task BindCrabAsync(IUnitOfWork uow, FarmAreaScope areas,
-        Crab crab, IEnumerable<string> urls, CancellationToken ct)
+        Crab crab, IEnumerable<string> urls, CancellationToken ct, bool stockingPhotos = false)
     {
         foreach (var url in urls.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -56,6 +58,7 @@ internal static class MediaReferenceGuard
             asset.BoxId = crab.BoxId;
             asset.RelatedEntityType = "crab";
             asset.RelatedEntityId = crab.Id;
+            if (stockingPhotos) asset.Notes = StockingPhotoNote;
 
             uow.MediaAssets.Update(asset);
 

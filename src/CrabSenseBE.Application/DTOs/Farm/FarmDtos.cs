@@ -360,7 +360,12 @@ public record CrabProfileDto(
     IReadOnlyList<CrabTimelineEventDto> Timeline,
     IReadOnlyList<CrabProfileAlertDto> Alerts,
     int? IntakePhotoIndex = null,
-    string? IntakePhotoUrl = null);
+    string? IntakePhotoUrl = null,
+    string? InitialStockingStaffName = null,
+    string? InitialCrabType = null,
+    string? InitialRegistrationNotes = null,
+    IReadOnlyList<string>? IntakePhotoUrls = null,
+    int? ManagementPhotoIndex = null);
 
 public record CrabProfileLocationDto(
     Guid FarmingAreaId,

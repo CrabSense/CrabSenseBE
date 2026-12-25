@@ -867,42 +867,6 @@ private void EnsureActiveRegistrationState(CrabLot lot)
         UpdatedAt = completedAt;
     }
 
-    public void SubmitSummary(
-        CrabLot lot,
-        Guid staffUserId,
-        DateTime submittedAt)
-    {
-        ArgumentNullException.ThrowIfNull(lot);
-
-        EnsureMatchingLot(lot);
-
-        EnsureActiveRegistrationState(lot);
-
-        ValidateRequiredIdentifier(
-            staffUserId,
-            nameof(staffUserId));
-
-        if (staffUserId != AssignedStaffUserId)
-        {
-            throw new InvalidOperationException(
-                "Only the assigned Staff may submit " +
-                "the stocking summary.");
-        }
-
-        ValidateMutationTimestamp(
-            submittedAt,
-            nameof(submittedAt));
-
-        var nextVersion = GetNextConcurrencyVersion();
-
-        Status =
-            CrabLotStockingAssignmentStatus.SummarySubmitted;
-
-        UpdatedAt = submittedAt;
-
-        ConcurrencyVersion = nextVersion;
-    }
-
     /// <summary>
     /// Completes the stocking assignment after approval
     /// of the canonical submitted summary.

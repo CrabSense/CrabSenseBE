@@ -1330,34 +1330,55 @@ private async Task EnsureAreaCanBeDeletedAsync(
             if (!media.Contains(url!)) media.Add(url!);
         }
         var assets = (await _uow.MediaAssets.FindAsync(m => m.CrabId == id, ct)).ToList();
-        int? intakePhotoIndex = null;
-        if (dto.ImageUrls.Count > 0)
+        var harvestLines = await _uow.HarvestLines.FindAsync(line => line.CrabId == id, ct);
+        var voucherIds = harvestLines.Select(line => line.HarvestVoucherId).Distinct().ToArray();
+        var harvestPhotos = harvestLines.SelectMany(line => JsonStringList.Parse(line.PhotoUrlsJson))
+            .ToHashSet(StringComparer.Ordinal);
+        if (voucherIds.Length > 0)
         {
-            // Bỏ qua ảnh thu hoạch đã được gộp vào hồ sơ ở các phiên bản cũ.
-            var harvestLines = await _uow.HarvestLines.FindAsync(line => line.CrabId == id, ct);
-            var voucherIds = harvestLines.Select(line => line.HarvestVoucherId).Distinct().ToArray();
-            var harvestPhotos = harvestLines.SelectMany(line => JsonStringList.Parse(line.PhotoUrlsJson))
-                .ToHashSet(StringComparer.Ordinal);
-            if (voucherIds.Length > 0)
-            {
-                var vouchers = await _uow.HarvestVouchers.FindAsync(v => voucherIds.Contains(v.Id), ct);
-                harvestPhotos.UnionWith(vouchers.SelectMany(v => JsonStringList.Parse(v.PhotoUrlsJson)));
-            }
-
-            var harvestAssetIds = assets
-                .Where(asset => asset.RelatedEntityType == "HarvestVoucher" || asset.Notes == "harvest-photo")
-                .Select(asset => asset.Id)
-                .ToHashSet();
-            for (var index = 0; index < dto.ImageUrls.Count; index++)
-            {
-                var url = dto.ImageUrls[index];
-                if (harvestPhotos.Contains(url) ||
-                    (MediaReferenceGuard.TryParseContentId(url, out var assetId) && harvestAssetIds.Contains(assetId)))
-                    continue;
-                intakePhotoIndex = index;
-                break;
-            }
+            var vouchers = await _uow.HarvestVouchers.FindAsync(v => voucherIds.Contains(v.Id), ct);
+            harvestPhotos.UnionWith(vouchers.SelectMany(v => JsonStringList.Parse(v.PhotoUrlsJson)));
         }
+
+        var harvestAssetIds = assets
+            .Where(asset => asset.RelatedEntityType == "HarvestVoucher" || asset.Notes == "harvest-photo")
+            .Select(asset => asset.Id)
+            .ToHashSet();
+        var eligiblePhotos = dto.ImageUrls.Select((url, index) => (Url: url, Index: index))
+            .Where(photo => !harvestPhotos.Contains(photo.Url) &&
+                (!MediaReferenceGuard.TryParseContentId(photo.Url, out var assetId) ||
+                    !harvestAssetIds.Contains(assetId)))
+            .ToList();
+
+        var ownImages = assets.Where(asset => asset.Category == "image" &&
+            asset.RelatedEntityType == "crab" && !harvestAssetIds.Contains(asset.Id)).ToList();
+        var tagged = ownImages.Where(asset => asset.Notes == MediaReferenceGuard.StockingPhotoNote).ToList();
+        var stockingAssets = tagged.Count > 0
+            ? tagged
+            : ownImages.Where(asset => crab.InitialStockingAssignmentId.HasValue &&
+                asset.Notes == "crab-image" && asset.CreatedAt <= crab.CreatedAt).ToList();
+        var stockingUrls = stockingAssets.OrderBy(asset => asset.CreatedAt).ThenBy(asset => asset.Id)
+            .Select(asset => MediaReferenceGuard.ContentUrl(asset.Id)).ToList();
+        var intakePhotoUrls = eligiblePhotos.Select(photo => photo.Url).Where(stockingUrls.Contains)
+            .Concat(stockingUrls).Distinct(StringComparer.Ordinal).ToList();
+
+        // Older records without a stocking assignment only expose their legacy representative.
+        if (intakePhotoUrls.Count == 0 && !crab.InitialStockingAssignmentId.HasValue &&
+            eligiblePhotos.Count > 0)
+            intakePhotoUrls.Add(eligiblePhotos[0].Url);
+        var intakePhotoIndex = eligiblePhotos.Where(photo => intakePhotoUrls.Contains(photo.Url))
+            .Select(photo => (int?)photo.Index).FirstOrDefault();
+
+        var laterImageIds = ownImages
+            .Where(asset => asset.CreatedAt > crab.CreatedAt &&
+                asset.Notes != MediaReferenceGuard.StockingPhotoNote)
+            .Select(asset => asset.Id).ToHashSet();
+        var managementPhotoIndex = eligiblePhotos
+            .Where(photo => !intakePhotoUrls.Contains(photo.Url) &&
+                MediaReferenceGuard.TryParseContentId(photo.Url, out var assetId) &&
+                laterImageIds.Contains(assetId))
+            .Select(photo => (int?)photo.Index).FirstOrDefault();
+
         foreach (var link in assets.Select(a => a.ShareLink ?? a.WebContentLink ?? a.WebViewLink)
                      .Where(u => !string.IsNullOrWhiteSpace(u)))
         {
@@ -1366,6 +1387,10 @@ private async Task EnsureAreaCanBeDeletedAsync(
 
         var timeline = await BuildCrabTimelineAsync(crab, lot, analyses, ct);
         var alerts = BuildCrabProfileAlerts(crab, latestAi, timeline);
+
+        var initialMeasurement = crab.InitialWeightHistoryId is Guid initialWeightId
+            ? await _uow.CrabWeightHistories.GetByIdAsync(initialWeightId, ct)
+            : null;
 
         return ApiResponse<CrabProfileDto>.Ok(new CrabProfileDto(
             dto,
@@ -1390,7 +1415,12 @@ private async Task EnsureAreaCanBeDeletedAsync(
             timeline,
             alerts,
             intakePhotoIndex,
-            intakePhotoIndex is int photoIndex ? dto.ImageUrls[photoIndex] : null));
+            intakePhotoIndex is int photoIndex ? dto.ImageUrls[photoIndex] : null,
+            initialMeasurement?.CrabId == crab.Id ? initialMeasurement.RecordedByName : null,
+            crab.InitialCrabType,
+            crab.InitialRegistrationNotes,
+            intakePhotoUrls,
+            managementPhotoIndex));
     }
 
     public Task<ApiResponse<CrabDto>> CreateCrabAsync(CreateCrabRequest req, CancellationToken ct = default)

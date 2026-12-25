@@ -138,11 +138,11 @@ private const string LocalClusterDirectory =
 
     /// <summary>
 /// CT08-01:
-/// Verifies canonical summary generation, persisted
+/// Verifies retrieval of a historical summary, persisted
 /// aggregates, JSONB round-trip and dynamic retrieval.
 /// </summary>
 [Wf08PostgresFact]
-public async Task CT08_01_Generation_PersistsCanonicalSnapshotAndValidRetrieval()
+public async Task CT08_01_LegacySnapshot_RemainsReadable()
 {
     using var timeout =
         new CancellationTokenSource(TimeSpan.FromSeconds(120));
@@ -157,16 +157,6 @@ public async Task CT08_01_Generation_PersistsCanonicalSnapshotAndValidRetrieval(
 
     Assert.False(before.HasSummary);
 
-    // Summary generation must reject incomplete registration.
-    var premature =
-        await Assert.ThrowsAsync<AppException>(
-            () => GenerateAsync(
-                scenario,
-                Request(before),
-                ct));
-
-    Assert.Equal(409, premature.StatusCode);
-
     await RegisterAllAsync(scenario, ct);
 
     before = await ReadReviewAsync(scenario, ct);
@@ -174,10 +164,7 @@ public async Task CT08_01_Generation_PersistsCanonicalSnapshotAndValidRetrieval(
     Assert.Equal("Missing", before.Validity.Status);
     Assert.Equal(6, before.RegisteredQuantity);
 
-    var generated = await GenerateAsync(
-        scenario,
-        Request(before),
-        ct);
+    var generated = await SeedDraftAsync(scenario, ct);
 
     Assert.Equal(6, generated.TargetQuantity);
     Assert.Equal(6, generated.RegisteredCount);
@@ -336,10 +323,7 @@ public async Task CT08_02_Authorization_EnforcesRoleOwnershipAndAssignmentScope(
 
     var foreign = await SeedScenarioAsync(ct);
 
-    var generated = await GenerateAsync(
-        scenario,
-        Request(await ReadReviewAsync(scenario, ct)),
-        ct);
+    var generated = await SeedDraftAsync(scenario, ct);
 
     var before =
         await CaptureSummaryStateAsync(scenario, ct);
@@ -448,7 +432,7 @@ public async Task CT08_02_Authorization_EnforcesRoleOwnershipAndAssignmentScope(
                     await ReadReviewAsync(scenario, ct))));
 
         Assert.Equal(
-            actor.Write,
+            actor.Role == "FarmStaff" ? 410 : actor.Write,
             (int)post.StatusCode);
 
         using var patch = await api.SendAsync(
@@ -505,20 +489,27 @@ public async Task CT08_02_Authorization_EnforcesRoleOwnershipAndAssignmentScope(
         before,
         await CaptureSummaryStateAsync(scenario, ct));
 
-    // Authorized Staff can explicitly regenerate.
+    // Retired writes leave the saved draft and its history intact.
     using var regenerate = await api.SendAsync(
-        "FarmStaff",
-        scenario.StaffAId,
-        HttpMethod.Post,
-        path,
-        JsonContent.Create(
-            Request(
-                await ReadReviewAsync(scenario, ct))));
+        "FarmStaff", scenario.StaffAId, HttpMethod.Post, path,
+        JsonContent.Create(Request(await ReadReviewAsync(scenario, ct))));
+    Assert.Equal(410, (int)regenerate.StatusCode);
 
-    Assert.Equal(200, (int)regenerate.StatusCode);
+    using var submit = await api.SendAsync(
+        "FarmStaff", scenario.StaffAId, HttpMethod.Post, $"{path}/{generated.Id}/submit",
+        JsonContent.Create(new
+        {
+            ExpectedLotVersion = generated.LotConcurrencyVersion,
+            ExpectedAssignmentVersion = generated.AssignmentConcurrencyVersion,
+            ExpectedSummaryVersion = generated.SummaryConcurrencyVersion
+        }));
+    Assert.Equal(410, (int)submit.StatusCode);
 
+    using var history = await api.SendAsync(
+        "FarmStaff", scenario.StaffAId, HttpMethod.Get, $"{path}/history");
+    Assert.Equal(200, (int)history.StatusCode);
+    Assert.Equal(before, await CaptureSummaryStateAsync(scenario, ct));
     var final = await ReadReviewAsync(scenario, ct);
-
     Assert.Equal("Valid", final.Validity.Status);
 }
 
@@ -538,10 +529,7 @@ public async Task CT08_03_Correction_PreservesRegistrationAndInvalidatesDraft()
 
     var scenario = await PrepareCompleteAsync(ct);
 
-    var original = await GenerateAsync(
-        scenario,
-        Request(await ReadReviewAsync(scenario, ct)),
-        ct);
+    var original = await SeedDraftAsync(scenario, ct);
 
     var (id, request) =
         await CorrectionRequestAsync(
@@ -695,10 +683,7 @@ public async Task CT08_03_Correction_PreservesRegistrationAndInvalidatesDraft()
 
     // Explicit regeneration updates the working draft
     // without creating a new business revision.
-    var regenerated = await GenerateAsync(
-        scenario,
-        Request(stale),
-        ct);
+    var regenerated = await SeedDraftAsync(scenario, ct);
 
     Assert.Equal(original.Id, regenerated.Id);
     Assert.Equal(original.Revision, regenerated.Revision);
@@ -733,10 +718,7 @@ public async Task CT08_04_Validity_DetectsStalenessAndSnapshotIntegrityFailures(
 
     var scenario = await PrepareCompleteAsync(ct);
 
-    var original = await GenerateAsync(
-        scenario,
-        Request(await ReadReviewAsync(scenario, ct)),
-        ct);
+    var original = await SeedDraftAsync(scenario, ct);
 
     Assert.Equal(
         "Valid",
@@ -824,10 +806,7 @@ public async Task CT08_04_Validity_DetectsStalenessAndSnapshotIntegrityFailures(
         stale.Validity.Findings,
         x => x.Code == "ExplicitlyInvalidated");
 
-    var regenerated = await GenerateAsync(
-        scenario,
-        Request(stale),
-        ct);
+    var regenerated = await SeedDraftAsync(scenario, ct);
 
     Assert.Equal(
         original.SourceFingerprint,
@@ -896,11 +875,10 @@ public async Task CT08_04_Validity_DetectsStalenessAndSnapshotIntegrityFailures(
 
 /// <summary>
 /// CT08-05:
-/// Verifies deterministic concurrent summary generation
-/// and atomic correction rollback after real SQL writes.
+/// Verifies atomic correction rollback after real SQL writes.
 /// </summary>
 [Wf08PostgresFact]
-public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
+public async Task CT08_05_CorrectionPersistenceFailure_RemainsAtomic()
 {
     using var timeout =
         new CancellationTokenSource(TimeSpan.FromSeconds(180));
@@ -909,65 +887,7 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
 
     var scenario = await PrepareCompleteAsync(ct);
 
-    var request =
-        Request(await ReadReviewAsync(scenario, ct));
-
-    var barrier =
-        new ConcurrentSaveBarrierInterceptor();
-
-    // Each request owns an independent DbContext
-    // and a separate PostgreSQL transaction.
-    async Task<bool> RunAsync()
-    {
-        try
-        {
-            await GenerateAsync(
-                scenario,
-                request,
-                ct,
-                barrier);
-
-            return true;
-        }
-        catch (AppException ex)
-            when (ex.StatusCode == 409)
-        {
-            return false;
-        }
-    }
-
-    var outcomes = await Task.WhenAll(
-        RunAsync(),
-        RunAsync());
-
-    // Both requests must reach the persistence boundary.
-    Assert.Equal(2, barrier.ArrivalCount);
-
-    Assert.Single(outcomes.Where(x => x));
-
-    Assert.Single(outcomes.Where(x => !x));
-
-    var review = await ReadReviewAsync(scenario, ct);
-
-    Assert.Equal("Valid", review.Validity.Status);
-
-    await using (var db = CreateContext())
-    {
-        Assert.Equal(
-            1,
-            await db.Set<CrabLotStockingSummary>()
-                .CountAsync(
-                    x => x.CrabLotId == scenario.LotId,
-                    ct));
-
-        Assert.Equal(
-            1,
-            await db.OperationLogs.CountAsync(
-                x =>
-                    x.EntityId == scenario.LotId &&
-                    x.Action == "GENERATE_STOCKING_SUMMARY",
-                ct));
-    }
+    await SeedDraftAsync(scenario, ct);
 
     // Capture all relevant committed state before
     // injecting a persistence failure.
@@ -1037,306 +957,23 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
     Assert.Equal("Stale", final.Validity.Status);
 }
 
-    /// <summary>
-    /// CT09-01: Verifies canonical submission, authorization,
-    /// optimistic concurrency and committed lifecycle state.
-    /// </summary>
     [Wf08PostgresFact]
-    public async Task CT09_01_Submission_PersistsAtomicCanonicalTransition()
+    public async Task CT09_01_LegacySubmittedSummaryRemainsReadable()
     {
-        using var timeout =
-            new CancellationTokenSource(TimeSpan.FromSeconds(120));
-
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var ct = timeout.Token;
         var scenario = await PrepareCompleteAsync(ct);
-
-        var draft = await GenerateAsync(
-            scenario,
-            Request(await ReadReviewAsync(scenario, ct)),
-            ct);
-
-        var review = await ReadReviewAsync(scenario, ct);
-
-        Assert.Equal("Valid", review.Validity.Status);
-        Assert.Equal("Draft", draft.Status);
-
-        var request = new SubmitCrabLotStockingSummaryRequest
-        {
-            ExpectedLotVersion = review.LotConcurrencyVersion,
-            ExpectedAssignmentVersion =
-                review.AssignmentConcurrencyVersion,
-            ExpectedSummaryVersion =
-                draft.SummaryConcurrencyVersion
-        };
-
-        CrabLotStockingSummary original;
-
-        await using (var db = CreateContext())
-        {
-            original = await db.Set<CrabLotStockingSummary>()
-                .AsNoTracking()
-                .SingleAsync(x => x.Id == draft.Id, ct);
-        }
-
+        var draft = await SeedDraftAsync(scenario, ct);
+        await SeedSubmittedAsync(draft.Id, ct);
         var before = await CaptureSummaryStateAsync(scenario, ct);
 
-        // Unauthorized actors must not mutate committed state.
-        foreach (var actorId in new[]
-        {
-            scenario.StaffBId,
-            scenario.StaffCId,
-            scenario.ManagerId,
-            scenario.OtherManagerId,
-            scenario.AdministratorId
-        })
-        {
-            await using var db = CreateContext();
-
-            var service = CreateStockingService(db, actorId);
-
-            var denied = await Assert.ThrowsAsync<AppException>(
-                () => service.SubmitStockingSummaryAsync(
-                    scenario.LotId, draft.Id, request, ct));
-
-            Assert.Equal(403, denied.StatusCode);
-        }
-
-        // Required versions must be explicitly supplied.
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var invalid = await Assert.ThrowsAsync<AppException>(
-                () => service.SubmitStockingSummaryAsync(
-                    scenario.LotId,
-                    draft.Id,
-                    new SubmitCrabLotStockingSummaryRequest
-                    {
-                        ExpectedLotVersion =
-                            request.ExpectedLotVersion,
-                        ExpectedAssignmentVersion =
-                            request.ExpectedAssignmentVersion
-                    },
-                    ct));
-
-            Assert.Equal(400, invalid.StatusCode);
-        }
-
-        // Each concurrency token is an independent requirement.
-        var staleRequests =
-            new[]
-            {
-                new SubmitCrabLotStockingSummaryRequest
-                {
-                    ExpectedLotVersion =
-                        review.LotConcurrencyVersion + 1u,
-                    ExpectedAssignmentVersion =
-                        request.ExpectedAssignmentVersion,
-                    ExpectedSummaryVersion =
-                        request.ExpectedSummaryVersion
-                },
-                new SubmitCrabLotStockingSummaryRequest
-                {
-                    ExpectedLotVersion =
-                        request.ExpectedLotVersion,
-                    ExpectedAssignmentVersion =
-                        review.AssignmentConcurrencyVersion + 1L,
-                    ExpectedSummaryVersion =
-                        request.ExpectedSummaryVersion
-                },
-                new SubmitCrabLotStockingSummaryRequest
-                {
-                    ExpectedLotVersion =
-                        request.ExpectedLotVersion,
-                    ExpectedAssignmentVersion =
-                        request.ExpectedAssignmentVersion,
-                    ExpectedSummaryVersion =
-                        draft.SummaryConcurrencyVersion + 1L
-                }
-            };
-
-        foreach (var stale in staleRequests)
-        {
-            await using var db = CreateContext();
-
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var conflict = await Assert.ThrowsAsync<AppException>(
-                () => service.SubmitStockingSummaryAsync(
-                    scenario.LotId, draft.Id, stale, ct));
-
-            Assert.Equal(409, conflict.StatusCode);
-        }
-
-        Assert.Equal(
-            before,
-            await CaptureSummaryStateAsync(scenario, ct));
-
-        CrabLotStockingSummaryWorkflowResultDto submitted;
-
-        // Execute the authorized canonical transition.
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var response = await service.SubmitStockingSummaryAsync(
-                scenario.LotId, draft.Id, request, ct);
-
-            Assert.True(response.Success);
-
-            submitted =
-                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
-                    response.Data);
-
-            Assert.Null(db.Database.CurrentTransaction);
-        }
-
-        Assert.Equal(scenario.LotId, submitted.CrabLotId);
-        Assert.Equal(draft.Id, submitted.SummaryId);
-        Assert.Equal(draft.StockingAssignmentId,
-            submitted.StockingAssignmentId);
-
-        Assert.Equal(draft.Revision, submitted.Revision);
-        Assert.Equal("Submitted", submitted.SummaryStatus);
-        Assert.Equal("PendingApproval", submitted.LotStatus);
-        Assert.Equal("SummarySubmitted", submitted.AssignmentStatus);
-
-        Assert.Equal(
-            review.LotConcurrencyVersion + 1u,
-            submitted.LotConcurrencyVersion);
-
-        Assert.Equal(
-            review.AssignmentConcurrencyVersion + 1L,
-            submitted.AssignmentConcurrencyVersion);
-
-        Assert.Equal(
-            draft.SummaryConcurrencyVersion + 1L,
-            submitted.SummaryConcurrencyVersion);
-
-        Assert.Equal(scenario.StaffAId, submitted.SubmittedByUserId);
-        Assert.NotNull(submitted.SubmittedAt);
-        Assert.Equal(DateTimeKind.Utc, submitted.SubmittedAt!.Value.Kind);
-        Assert.Null(submitted.ReviewedAt);
-        Assert.Null(submitted.ReviewedByUserId);
-        Assert.Null(submitted.ReviewNotes);
-        Assert.Equal(review.StockedAt, submitted.StockedAt);
-        Assert.Null(submitted.ClosedAt);
-
-        // Verify committed rows using an independent context.
-        await using (var db = CreateContext())
-        {
-            var lot = await db.Set<CrabLot>()
-                .AsNoTracking()
-                .SingleAsync(x => x.Id == scenario.LotId, ct);
-
-            var assignment = await db.Set<CrabLotStockingAssignment>()
-                .AsNoTracking()
-                .SingleAsync(x => x.Id == draft.StockingAssignmentId, ct);
-
-            var stored = await db.Set<CrabLotStockingSummary>()
-                .AsNoTracking()
-                .SingleAsync(x => x.Id == draft.Id, ct);
-
-            Assert.Equal(CrabLotStatuses.PendingApproval, lot.Status);
-            Assert.Equal("SummarySubmitted", assignment.Status.ToString());
-            Assert.Equal("Submitted", stored.Status);
-
-            Assert.Equal(submitted.LotConcurrencyVersion,
-                lot.ConcurrencyVersion);
-
-            Assert.Equal(submitted.AssignmentConcurrencyVersion,
-                assignment.ConcurrencyVersion);
-
-            Assert.Equal(submitted.SummaryConcurrencyVersion,
-                stored.ConcurrencyVersion);
-
-            Assert.Equal(scenario.StaffAId, stored.SubmittedByUserId);
-            Assert.NotNull(stored.SubmittedAt);
-            Assert.Null(stored.ReviewedAt);
-            Assert.Null(stored.ReviewedByUserId);
-            Assert.Null(stored.ReviewNotes);
-
-            // Compare persisted timestamps to avoid database
-            // timestamp precision differences.
-            Assert.Equal(stored.SubmittedAt, stored.UpdatedAt);
-            Assert.Equal(stored.SubmittedAt, assignment.UpdatedAt);
-            Assert.Equal(stored.SubmittedAt, lot.UpdatedAt);
-
-            Assert.Equal(review.StockedAt, lot.StockedAt);
-            Assert.Equal(lot.StockedAt, assignment.StartedAt);
-            Assert.Null(lot.ClosedAt);
-
-            Assert.Equal(original.SnapshotJson, stored.SnapshotJson);
-            Assert.Equal(original.SourceFingerprint,
-                stored.SourceFingerprint);
-
-            Assert.Equal(original.GeneratedAt, stored.GeneratedAt);
-            Assert.Equal(original.GeneratedByUserId,
-                stored.GeneratedByUserId);
-
-            Assert.Equal(original.CreatedAt, stored.CreatedAt);
-            Assert.Equal(original.RegisteredCount, stored.RegisteredCount);
-            Assert.Equal(original.BoxCount, stored.BoxCount);
-            Assert.Equal(original.TotalInitialWeightGram,
-                stored.TotalInitialWeightGram);
-
-            Assert.Equal(original.Notes, stored.Notes);
-            Assert.Equal(original.InvalidatedAt, stored.InvalidatedAt);
-
-            Assert.Equal(
-                1,
-                await db.Set<CrabLotStockingSummary>()
-                    .CountAsync(x => x.CrabLotId == scenario.LotId, ct));
-
-            var audit = await db.OperationLogs.AsNoTracking()
-                .SingleAsync(
-                    x => x.EntityId == scenario.LotId &&
-                         x.Action == "SUBMIT_STOCKING_SUMMARY",
-                    ct);
-
-            Assert.Equal(scenario.StaffAId, audit.UserId);
-        }
-
-        var pending = await ReadReviewAsync(scenario, ct);
-
-        Assert.Equal("PendingApproval", pending.LotStatus);
-        Assert.Equal("SummarySubmitted", pending.AssignmentStatus);
-        Assert.Equal("Valid", pending.Validity.Status);
-        Assert.Equal("Submitted", pending.Summary!.Status);
-
-        var committed =
-            await CaptureSummaryStateAsync(scenario, ct);
-
-        // A duplicate request must fail even with current versions.
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var duplicate = await Assert.ThrowsAsync<AppException>(
-                () => service.SubmitStockingSummaryAsync(
-                    scenario.LotId,
-                    draft.Id,
-                    new SubmitCrabLotStockingSummaryRequest
-                    {
-                        ExpectedLotVersion =
-                            submitted.LotConcurrencyVersion,
-                        ExpectedAssignmentVersion =
-                            submitted.AssignmentConcurrencyVersion,
-                        ExpectedSummaryVersion =
-                            submitted.SummaryConcurrencyVersion
-                    },
-                    ct));
-
-            Assert.Equal(409, duplicate.StatusCode);
-        }
-
-        Assert.Equal(
-            committed,
-            await CaptureSummaryStateAsync(scenario, ct));
+        var review = await ReadReviewAsync(scenario, ct);
+        Assert.Equal("PendingApproval", review.LotStatus);
+        Assert.Equal("SummarySubmitted", review.AssignmentStatus);
+        Assert.Equal("Submitted", review.Summary!.Status);
+        Assert.Equal("Valid", review.Validity.Status);
+        Assert.Equal(draft.SourceFingerprint, review.Summary.SourceFingerprint);
+        Assert.Equal(before, await CaptureSummaryStateAsync(scenario, ct));
     }
 
     /// <summary>
@@ -1354,37 +991,9 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
         var scenario = await PrepareCompleteAsync(ct);
         var foreign = await SeedScenarioAsync(ct);
 
-        var draft = await GenerateAsync(
-            scenario,
-            Request(await ReadReviewAsync(scenario, ct)),
-            ct);
+        var draft = await SeedDraftAsync(scenario, ct);
 
-        CrabLotStockingSummaryWorkflowResultDto submitted;
-
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var response = await service.SubmitStockingSummaryAsync(
-                scenario.LotId,
-                draft.Id,
-                new SubmitCrabLotStockingSummaryRequest
-                {
-                    ExpectedLotVersion = draft.LotConcurrencyVersion,
-                    ExpectedAssignmentVersion =
-                        draft.AssignmentConcurrencyVersion,
-                    ExpectedSummaryVersion =
-                        draft.SummaryConcurrencyVersion
-                },
-                ct);
-
-            Assert.True(response.Success);
-
-            submitted =
-                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
-                    response.Data);
-        }
+        var submitted = await SeedSubmittedAsync(draft.Id, ct);
 
         var approval = new ApproveCrabLotStockingSummaryRequest
         {
@@ -1605,10 +1214,10 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
     /// <summary>
     /// CT09-03: Verifies rejection of an invalid submitted
     /// summary, immutable revision history, registration
-    /// correction and canonical resubmission.
+    /// correction and read access across legacy revisions.
     /// </summary>
     [Wf08PostgresFact]
-    public async Task CT09_03_Rejection_PreservesHistoryAndAllowsResubmission()
+    public async Task CT09_03_Rejection_PreservesHistoricalRevisions()
     {
         using var timeout =
             new CancellationTokenSource(TimeSpan.FromSeconds(180));
@@ -1616,41 +1225,12 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
         var ct = timeout.Token;
         var scenario = await PrepareCompleteAsync(ct);
 
-        var draft = await GenerateAsync(
-            scenario,
-            Request(await ReadReviewAsync(scenario, ct)),
-            ct);
+        var draft = await SeedDraftAsync(scenario, ct);
 
         Assert.Equal(1, draft.Revision);
         Assert.Equal("Draft", draft.Status);
 
-        CrabLotStockingSummaryWorkflowResultDto submitted;
-
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var response = await service.SubmitStockingSummaryAsync(
-                scenario.LotId,
-                draft.Id,
-                new SubmitCrabLotStockingSummaryRequest
-                {
-                    ExpectedLotVersion =
-                        draft.LotConcurrencyVersion,
-                    ExpectedAssignmentVersion =
-                        draft.AssignmentConcurrencyVersion,
-                    ExpectedSummaryVersion =
-                        draft.SummaryConcurrencyVersion
-                },
-                ct);
-
-            Assert.True(response.Success);
-
-            submitted =
-                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
-                    response.Data);
-        }
+        var submitted = await SeedSubmittedAsync(draft.Id, ct);
 
         Assert.Equal("Submitted", submitted.SummaryStatus);
 
@@ -1665,15 +1245,6 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
 
         var pendingState =
             await CaptureSummaryStateAsync(scenario, ct);
-
-        var regenerateConflict =
-            await Assert.ThrowsAsync<AppException>(
-                () => GenerateAsync(
-                    scenario,
-                    Request(pendingReview),
-                    ct));
-
-        Assert.Equal(409, regenerateConflict.StatusCode);
 
         var correctionConflict =
             await Assert.ThrowsAsync<AppException>(
@@ -2017,17 +1588,7 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
             immutableHistory,
             HistoricalState(await ReadHistoricalAsync()));
 
-        // A new working revision must be generated with
-        // a fresh identity and a monotonic revision number.
-        var generationRequest =
-            Request(await ReadReviewAsync(scenario, ct));
-
-        Assert.Null(generationRequest.ExpectedSummaryVersion);
-
-        var revision2 = await GenerateAsync(
-            scenario,
-            generationRequest,
-            ct);
+        var revision2 = await SeedDraftAsync(scenario, ct);
 
         Assert.NotEqual(draft.Id, revision2.Id);
         Assert.Equal(2, revision2.Revision);
@@ -2059,61 +1620,7 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
         Assert.Equal(revision2.Id, currentReview.Summary!.Id);
         Assert.Equal(2, currentReview.HistoryCount);
 
-        // The new current versions must not authorize
-        // submission of the old rejected identity.
-        var submitRevision2 =
-            new SubmitCrabLotStockingSummaryRequest
-            {
-                ExpectedLotVersion =
-                    currentReview.LotConcurrencyVersion,
-                ExpectedAssignmentVersion =
-                    currentReview.AssignmentConcurrencyVersion,
-                ExpectedSummaryVersion =
-                    revision2.SummaryConcurrencyVersion
-            };
-
-        var beforeResubmission =
-            await CaptureSummaryStateAsync(scenario, ct);
-
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var oldIdentity =
-                await Assert.ThrowsAsync<AppException>(
-                    () => service.SubmitStockingSummaryAsync(
-                        scenario.LotId,
-                        draft.Id,
-                        submitRevision2,
-                        ct));
-
-            Assert.Equal(409, oldIdentity.StatusCode);
-        }
-
-        Assert.Equal(
-            beforeResubmission,
-            await CaptureSummaryStateAsync(scenario, ct));
-
-        CrabLotStockingSummaryWorkflowResultDto resubmitted;
-
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var response = await service.SubmitStockingSummaryAsync(
-                scenario.LotId,
-                revision2.Id,
-                submitRevision2,
-                ct);
-
-            Assert.True(response.Success);
-
-            resubmitted =
-                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
-                    response.Data);
-        }
+        var resubmitted = await SeedSubmittedAsync(revision2.Id, ct);
 
         Assert.Equal(revision2.Id, resubmitted.SummaryId);
         Assert.Equal(2, resubmitted.Revision);
@@ -2241,13 +1748,6 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
                         x => x.CrabLotId == scenario.LotId,
                         ct));
 
-            Assert.Equal(
-                2,
-                await db.OperationLogs.CountAsync(
-                    x => x.EntityId == scenario.LotId &&
-                         x.Action == "SUBMIT_STOCKING_SUMMARY",
-                    ct));
-
             var rejectionAudit =
                 await db.OperationLogs.AsNoTracking()
                     .SingleAsync(
@@ -2298,38 +1798,9 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
         }
         var foreign = await SeedScenarioAsync(ct);
 
-        var draft = await GenerateAsync(
-            scenario,
-            Request(await ReadReviewAsync(scenario, ct)),
-            ct);
+        var draft = await SeedDraftAsync(scenario, ct);
 
-        CrabLotStockingSummaryWorkflowResultDto submitted;
-
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var response = await service.SubmitStockingSummaryAsync(
-                scenario.LotId,
-                draft.Id,
-                new SubmitCrabLotStockingSummaryRequest
-                {
-                    ExpectedLotVersion =
-                        draft.LotConcurrencyVersion,
-                    ExpectedAssignmentVersion =
-                        draft.AssignmentConcurrencyVersion,
-                    ExpectedSummaryVersion =
-                        draft.SummaryConcurrencyVersion
-                },
-                ct);
-
-            Assert.True(response.Success);
-
-            submitted =
-                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
-                    response.Data);
-        }
+        var submitted = await SeedSubmittedAsync(draft.Id, ct);
 
         var closeRequest = new CloseCrabLotRequest(
             Disposition:
@@ -2953,8 +2424,8 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
     }
 
     /// <summary>
-    /// CT09-05: Verifies relational rollback for submission,
-    /// approval and rejection, followed by a deterministic
+    /// CT09-05: Verifies relational rollback for approval
+    /// and rejection, followed by a deterministic
     /// concurrent approval/rejection race.
     /// </summary>
     [Wf08PostgresFact]
@@ -2966,21 +2437,7 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
         var ct = timeout.Token;
         var scenario = await PrepareCompleteAsync(ct);
 
-        var draft = await GenerateAsync(
-            scenario,
-            Request(await ReadReviewAsync(scenario, ct)),
-            ct);
-
-        var submitRequest =
-            new SubmitCrabLotStockingSummaryRequest
-            {
-                ExpectedLotVersion =
-                    draft.LotConcurrencyVersion,
-                ExpectedAssignmentVersion =
-                    draft.AssignmentConcurrencyVersion,
-                ExpectedSummaryVersion =
-                    draft.SummaryConcurrencyVersion
-            };
+        var draft = await SeedDraftAsync(scenario, ct);
 
         // Reuse the existing relational failure interceptor.
         // Only the exact injected exception is acceptable.
@@ -3029,64 +2486,7 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
                 await CaptureSummaryStateAsync(scenario, ct));
         }
 
-        // Phase A: submission failure must roll back every
-        // lifecycle mutation and the associated audit record.
-        await VerifyRollbackAsync(
-            scenario.StaffAId,
-            service => service.SubmitStockingSummaryAsync(
-                scenario.LotId,
-                draft.Id,
-                submitRequest,
-                ct));
-
-        var afterFailedSubmission =
-            await ReadReviewAsync(scenario, ct);
-
-        Assert.Equal("Allocating", afterFailedSubmission.LotStatus);
-        Assert.Equal("InProgress",
-            afterFailedSubmission.AssignmentStatus);
-
-        Assert.Equal("Draft",
-            afterFailedSubmission.Summary!.Status);
-
-        Assert.Equal("Valid",
-            afterFailedSubmission.Validity.Status);
-
-        Assert.Equal(
-            draft.LotConcurrencyVersion,
-            afterFailedSubmission.LotConcurrencyVersion);
-
-        Assert.Equal(
-            draft.AssignmentConcurrencyVersion,
-            afterFailedSubmission.AssignmentConcurrencyVersion);
-
-        Assert.Equal(
-            draft.SummaryConcurrencyVersion,
-            afterFailedSubmission.Summary.SummaryConcurrencyVersion);
-
-        // A legitimate retry with the original versions
-        // must succeed after rollback.
-        CrabLotStockingSummaryWorkflowResultDto submitted;
-
-        await using (var db = CreateContext())
-        {
-            var service = CreateStockingService(
-                db, scenario.StaffAId);
-
-            var response = await service.SubmitStockingSummaryAsync(
-                scenario.LotId,
-                draft.Id,
-                submitRequest,
-                ct);
-
-            Assert.True(response.Success);
-
-            submitted =
-                Assert.IsType<CrabLotStockingSummaryWorkflowResultDto>(
-                    response.Data);
-
-            Assert.Null(db.Database.CurrentTransaction);
-        }
+        var submitted = await SeedSubmittedAsync(draft.Id, ct);
 
         Assert.Equal("PendingApproval", submitted.LotStatus);
         Assert.Equal("SummarySubmitted", submitted.AssignmentStatus);
@@ -3138,7 +2538,7 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
                     .SingleAsync(x => x.Id == draft.Id, ct);
         }
 
-        // Phase B: approval and rejection must each
+        // Approval and rejection must each
         // preserve the pending state after persistence failure.
         await VerifyRollbackAsync(
             scenario.ManagerId,
@@ -3271,7 +2671,7 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
             beforeRace,
             await CaptureSummaryStateAsync(scenario, ct));
 
-        // Phase C: both review requests must complete
+        // Both review requests must complete
         // application validation and reach SaveChanges.
         var barrier = new ConcurrentSaveBarrierInterceptor();
 
@@ -3498,13 +2898,6 @@ public async Task CT08_05_ConcurrencyAndPersistenceFailure_RemainAtomic()
                         x => x.CrabLotId == scenario.LotId,
                         ct));
 
-            Assert.Equal(
-                1,
-                await db.OperationLogs.CountAsync(
-                    x => x.EntityId == scenario.LotId &&
-                         x.Action == "SUBMIT_STOCKING_SUMMARY",
-                    ct));
-
             var reviewAudits =
                 await db.OperationLogs.AsNoTracking()
                     .Where(
@@ -3601,23 +2994,12 @@ private static async Task RegisterAllAsync(
         response.Data!.RegisteredQuantity);
 }
 
-private static GenerateCrabLotStockingSummaryRequest Request(
-    CrabLotStockingSummaryReviewDto review)
+private static object Request(CrabLotStockingSummaryReviewDto review) => new
 {
-    return new GenerateCrabLotStockingSummaryRequest
-    {
-        ExpectedLotVersion =
-            review.LotConcurrencyVersion,
-
-        ExpectedAssignmentVersion =
-            review.AssignmentConcurrencyVersion,
-
-        ExpectedSummaryVersion =
-            review.Summary?.SummaryConcurrencyVersion,
-
-        Notes = "WF08 test"
-    };
-}
+    ExpectedLotVersion = review.LotConcurrencyVersion,
+    ExpectedAssignmentVersion = review.AssignmentConcurrencyVersion,
+    ExpectedSummaryVersion = review.Summary?.SummaryConcurrencyVersion
+};
 
 private static async Task<CrabLotStockingSummaryReviewDto>
     ReadReviewAsync(
@@ -3640,31 +3022,18 @@ private static async Task<CrabLotStockingSummaryReviewDto>
         result.Data);
 }
 
-private static async Task<CrabLotStockingSummaryDto>
-    GenerateAsync(
-        Scenario scenario,
-        GenerateCrabLotStockingSummaryRequest request,
-        CancellationToken ct,
-        params IInterceptor[] interceptors)
+private static async Task<CrabLotStockingSummaryDto> SeedDraftAsync(Scenario scenario, CancellationToken ct)
 {
-    await using var db = CreateContext(interceptors);
+    await using var db = CreateContext();
+    await LegacyStockingSummaryFixture.SeedDraftAsync(db, scenario.LotId, scenario.StaffAId, ct);
+    return (await ReadReviewAsync(scenario, ct)).Summary!;
+}
 
-    var service = CreateStockingService(
-        db,
-        scenario.StaffAId);
-
-    var result = await service.GenerateStockingSummaryAsync(
-        scenario.LotId,
-        request,
-        ct);
-
-    Assert.True(result.Success);
-
-    Assert.Null(
-        db.Database.CurrentTransaction);
-
-    return Assert.IsType<CrabLotStockingSummaryDto>(
-        result.Data);
+private static async Task<CrabLotStockingSummaryWorkflowResultDto> SeedSubmittedAsync(
+    Guid summaryId, CancellationToken ct)
+{
+    await using var db = CreateContext();
+    return await LegacyStockingSummaryFixture.SeedSubmittedAsync(db, summaryId, ct);
 }
 
 private static async Task<(
@@ -4215,7 +3584,7 @@ private static async Task<RegisterCrabLotCrabsRequest>
                 WeightGram = 120m,
                 CarapaceWidthMm = 85m,
                 CarapaceLengthMm = 65m,
-                Gender = "Male"
+                Gender = "Male", InitialCondition = "Khỏe"
             })
             .ToList()
     };

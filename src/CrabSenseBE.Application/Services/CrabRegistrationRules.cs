@@ -19,6 +19,10 @@ internal static class CrabRegistrationRules
     }
 
     internal static bool IsEmptyBox(Box box) =>
+        IsPhysicallyEmptyBox(box) &&
+        (box.StockingHoldExpiresAt == null || box.StockingHoldExpiresAt <= DateTime.UtcNow);
+
+    internal static bool IsPhysicallyEmptyBox(Box box) =>
         !box.IsOccupied && string.Equals(box.Status?.Trim(), BoxStatuses.Empty, StringComparison.OrdinalIgnoreCase);
 
     internal static async Task<bool> HasOccupancyAsync(IUnitOfWork uow, Guid boxId, CancellationToken ct) =>
