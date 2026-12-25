@@ -160,6 +160,24 @@ public class RailCalibrationTests : IDisposable
     }
 
     [Fact]
+    public async Task LimitStopEndsMotionAndKeepsConfirmedOrigin()
+    {
+        await Home();
+        var homedAt = rail.LastHomedAt;
+        await Owner().MoveToAsync(rail.Id, 200, 250);
+        var job = await Kiosk.JobForDeviceAsync(board.DeviceCode);
+
+        await Kiosk.ReportMachineAsync(new(board.DeviceCode, "limit_stopped",
+            RunId: job!.RunId, X: -50, Z: -125, Reason: "Biên trên", LimitOpen: 8));
+
+        Assert.Equal((50m, 125m), (rail.PositionXmm!.Value, rail.PositionZmm!.Value));
+        Assert.True(rail.IsHomed);
+        Assert.Equal(homedAt, rail.LastHomedAt);
+        Assert.Null(rail.CurrentKind);
+        Assert.Equal("Biên trên", rail.FaultReason);
+    }
+
+    [Fact]
     public async Task ExpiredCommandCannotRunAfterReconnect()
     {
         await Owner().HomeAsync(rail.Id);

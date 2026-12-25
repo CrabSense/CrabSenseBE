@@ -1398,7 +1398,7 @@ public sealed partial class RailDesk
             return;
         }
         // Lỗi chuyển động và mất liên lạc luôn được nhận, dù thuộc lượt nào.
-        if (report.RunId is Guid runId && evt is not ("fault" or "lost")
+        if (report.RunId is Guid runId && evt is not ("fault" or "limit_stopped" or "lost")
             && (await OpenRunAsync(rail.Id, ct))?.Id != runId)
             throw AppException.Conflict("BR-77");
         if (report.BoxId is Guid reported && evt is "stopped" or "fail" && rail.CurrentBoxId != reported)
@@ -1416,10 +1416,10 @@ public sealed partial class RailDesk
                 report = report with { Reason = "Controller chưa xác nhận đúng tọa độ đích. Cần về gốc lại." };
             }
         }
-        if (evt == "fault") rail.FaultReason = report.Reason;
+        if (evt is "fault" or "limit_stopped") rail.FaultReason = report.Reason;
         if (evt == "homed") rail.FaultReason = null;
         var rig = await LoadRigAsync(rail, ct);
-        var makeupBox = evt is "fail" or "fault" && rig.Current?.Kind == "makeup" ? rig.Current.BoxId : null;
+        var makeupBox = evt is "fail" or "fault" or "limit_stopped" && rig.Current?.Kind == "makeup" ? rig.Current.BoxId : null;
         if (evt == "limits_applied" && rig.Current?.Kind is string limitKind
             && ((limitKind == "limits_on" && report.LimitsEnabled != true)
                 || (limitKind == "limits_off" && report.LimitsEnabled != false)))
@@ -1430,6 +1430,7 @@ public sealed partial class RailDesk
             "image" when report.BoxId is Guid id => rig.AcceptImage(id),
             "fail" => rig.FailCapture(),
             "fault" => rig.MotionFault(),
+            "limit_stopped" => rig.MotionFault(preserveOrigin: true),
             "lost" => rig.KioskLostServer(),
             "homed" => rig.FinishHome(),
             "moved" => rig.FinishManual(),

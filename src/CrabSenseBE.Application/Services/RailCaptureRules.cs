@@ -684,10 +684,10 @@ public sealed class RailRig
         return new RailDecision(false, "BR-84");
     }
 
-    public RailDecision MotionFault()
+    public RailDecision MotionFault(bool preserveOrigin = false)
     {
         InError = true;
-        IsHomed = false;
+        if (!preserveOrigin) IsHomed = false;
         MarkAsk(Current?.BoxId, "failed");
         Current = null;
         return new RailDecision(false, "BR-85");
