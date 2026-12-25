@@ -5,6 +5,10 @@ namespace CrabSenseBE.Application.Interfaces;
 
 public interface IFrozenStorageService
 {
+    Task<ApiResponse<Guid>> AssignDispatchAsync(AssignFrozenDispatchRequest request, CancellationToken ct);
+    Task<ApiResponse<IReadOnlyList<FrozenDispatchDto>>> ListDispatchesAsync(Guid areaId, CancellationToken ct);
+    Task<ApiResponse> ConfirmDispatchAsync(Guid id, ConfirmFrozenDispatchRequest request, CancellationToken ct);
+
     Task<ApiResponse<IEnumerable<FrozenLotDto>>> GetAllAsync(
         CancellationToken ct = default, FrozenLotListFilter? filter = null);
 

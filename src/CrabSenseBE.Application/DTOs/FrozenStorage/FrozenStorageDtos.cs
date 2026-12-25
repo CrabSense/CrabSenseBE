@@ -2,6 +2,18 @@ using CrabSenseBE.Domain.Enums;
 
 namespace CrabSenseBE.Application.DTOs.FrozenStorage;
 
+public record AssignFrozenDispatchLine(Guid FrozenLotId, int Quantity);
+public record AssignFrozenDispatchRequest(Guid FarmingAreaId, Guid StaffId,
+    bool? IsSoftshell, IReadOnlyList<AssignFrozenDispatchLine> Lines);
+public record ConfirmFrozenDispatchLine(Guid TransactionId, bool GroupChecked,
+    IReadOnlyList<string> Barcodes);
+public record ConfirmFrozenDispatchRequest(IReadOnlyList<ConfirmFrozenDispatchLine> Lines);
+public record FrozenDispatchItemDto(string CrabCode, string Barcode, string? StorageLocation = null);
+public record FrozenDispatchLineDto(Guid TransactionId, Guid LotId, string LotCode,
+    int Quantity, decimal WeightKg, bool WholeTypeGroup, IReadOnlyList<FrozenDispatchItemDto> Items);
+public record FrozenDispatchDto(Guid Id, Guid AreaId, Guid StaffId, bool IsSoftshell,
+    string Status, IReadOnlyList<FrozenDispatchLineDto> Lines);
+
 public record FrozenLotListFilter(Guid? AreaId, bool? OpenForInbound, int Page, int PageSize);
 public record FrozenTransactionListFilter(Guid? AreaId, Guid? LotId,
     FrozenStorageTransactionType? Type, bool? OpenOnly, int Page, int PageSize);
@@ -153,7 +165,9 @@ public record FrozenCrabItemDto(
     string Grade,
     string StockState = "Unverified",
     DateTime? DispatchedAt = null,
-    Guid? OutboundTransactionId = null);
+    Guid? OutboundTransactionId = null,
+    bool? IsSoftshell = null,
+    string? StorageLocation = null);
 
 public record ReconcileFrozenItemsRequest(IReadOnlyList<Guid> AvailableItemIds, string Reason);
 
@@ -202,7 +216,9 @@ public record FrozenStorageTransactionDto(
     Guid? CancelledByUserId = null,
     DateTime? CancelledAt = null,
     string? CancellationReason = null,
-    string? StorageLocation = null);
+    string? StorageLocation = null,
+    string? SoftshellStorageLocation = null,
+    string? HardshellStorageLocation = null);
 
 public record FrozenInventoryCrabDto(string CrabCode, decimal WeightGram, string? HarvestVoucherCode);
 
@@ -257,7 +273,9 @@ public record ConfirmHarvestVoucherInboundRequest(
     Guid HarvestVoucherId,
     Guid FrozenLotId,
     string? Notes = null,
-    string? StorageLocation = null);
+    string? StorageLocation = null,
+    string? SoftshellStorageLocation = null,
+    string? HardshellStorageLocation = null);
 
     // Dữ liệu dành cho khách hàng truy xuất nguồn gốc; không chứa Id nội bộ hay trạng thái kho.
 public record PublicFrozenCrabTraceabilityDto(
