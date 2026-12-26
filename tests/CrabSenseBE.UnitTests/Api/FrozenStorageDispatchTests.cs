@@ -17,6 +17,68 @@ public sealed partial class FrozenStoragePermissionTests
     private FrozenLot _otherLot = null!;
 
     [Fact]
+    public async Task Cancel_dispatch_releases_both_lots_without_moving_stock()
+    {
+        _otherLot.FarmingAreaId = AreaA;
+        var first = AddStock(_lotA, true, "Ngăn A");
+        var second = AddStock(_otherLot, true, "Ngăn B");
+        var id = await AssignAsync((LotA, 1), (LotB, 1));
+        var path = $"{DispatchUrl}/{id}/cancel";
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(AppRoles.FarmManager, ManagerA,
+            path, new { expectedStaffId = StaffA, reason = "Hủy chuyến", confirmedNotDispatched = false })).Status);
+        Assert.NotNull(first.OutboundTransactionId);
+        var request = new { expectedStaffId = StaffA, reason = "Hủy chuyến", confirmedNotDispatched = true };
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(AppRoles.FarmStaff, StaffA, path, request)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmManager, ManagerA, path, request)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmManager, ManagerA, path, request)).Status);
+
+        Assert.All(_transactions, line =>
+        {
+            Assert.Equal(FrozenStorageTransactionStatus.Cancelled, line.Status);
+            Assert.Equal("Hủy chuyến", line.CancellationReason);
+        });
+        Assert.Null(first.OutboundTransactionId);
+        Assert.Null(second.OutboundTransactionId);
+        Assert.Equal((1, 0.2m), (_lotA.Quantity, _lotA.WeightKg));
+        Assert.Equal((1, 0.2m), (_otherLot.Quantity, _otherLot.WeightKg));
+        Assert.Empty(_adjustments);
+        Assert.Equal(StaffA, Assert.Single(_dispatchNotifications,
+            n => n.TypeCode == "frozen_dispatch_cancelled").UserId);
+    }
+
+    [Fact]
+    public async Task Reassign_dispatch_keeps_reservations_and_only_new_staff_can_confirm()
+    {
+        var item = AddStock(_lotA, true, "Ngăn A");
+        var id = await AssignAsync((LotA, 1));
+        var path = $"{DispatchUrl}/{id}/reassign";
+        var line = Assert.Single(_transactions);
+        var payload = new { lines = new[] {
+            new { transactionId = line.Id, groupChecked = true, barcodes = Array.Empty<string>() }
+        } };
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(AppRoles.FarmManager, ManagerA, path,
+            new { expectedStaffId = StaffA, staffId = UnassignedStaff })).Status);
+        var change = new { expectedStaffId = StaffA, staffId = OtherStaffA };
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmManager, ManagerA, path, change)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmManager, ManagerA, path, change)).Status);
+        Assert.Equal(OtherStaffA, line.AssignedStaffId);
+        Assert.Equal(line.Id, item.OutboundTransactionId);
+        Assert.Empty(_adjustments);
+        Assert.Equal(StaffA, Assert.Single(_dispatchNotifications,
+            n => n.TypeCode == "frozen_dispatch_reassigned").UserId);
+        Assert.Contains(_dispatchNotifications, n => n.TypeCode == "frozen_dispatch_assigned" && n.UserId == OtherStaffA);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(AppRoles.FarmStaff, StaffA,
+            $"{DispatchUrl}/{id}/confirm", payload)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, OtherStaffA,
+            $"{DispatchUrl}/{id}/confirm", payload)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmManager, ManagerA,
+            $"{DispatchUrl}/{id}/cancel",
+            new { expectedStaffId = OtherStaffA, reason = "Đã xuất", confirmedNotDispatched = true })).Status);
+    }
+
+    [Fact]
     public async Task Dispatch_assignment_requires_a_manager_and_staff_in_their_scope()
     {
         AddStock(_lotA, true, "Tủ A");
