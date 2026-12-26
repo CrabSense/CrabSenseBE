@@ -95,6 +95,8 @@ public class FarmingServiceFilterTests
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
         var detectedAt = new DateTime(2026, 12, 19, 7, 9, 0, DateTimeKind.Utc);
         var recordedAt = detectedAt.AddMinutes(3);
+        var aiMediaId = Guid.NewGuid();
+        var boxId = Guid.NewGuid();
         var crab = new Crab { Code = "CRAB-TEST", StockedAt = detectedAt.AddDays(-2),
             InitialWeightGram = 90, WeightGram = 123 };
         var manager = new AppUser { Username = "manager-test", FullName = "Manager kiểm thử" };
@@ -102,22 +104,28 @@ public class FarmingServiceFilterTests
         var assignment = new HarvestAssignment { DisplayName = "Thu hoạch cua – nhiệm vụ test", AssignmentCode = "HA-TEST", AssignedToUserId = manager.Id };
         assignment.Lines.Add(new HarvestAssignmentLine
         {
-            CrabId = crab.Id, CheckedByUserId = staff.Id, PendingMoltConfirmed = true,
+            CrabId = crab.Id, BoxId = boxId, CheckedByUserId = staff.Id, PendingMoltConfirmed = true,
             CheckedAt = hasMatchingChecker ? detectedAt : recordedAt
         });
         db.AddRange(staff, assignment);
         db.AddRange(crab, manager, new MoltingRecord
         {
             CrabId = crab.Id, Source = "harvest-assignment", MoltTime = detectedAt,
-            CompletedAt = aiConfirmed ? recordedAt : null, WeightAfterGram = 123
+            CompletedAt = aiConfirmed ? recordedAt : null, WeightAfterGram = 123, BoxId = boxId,
+            PhotoUrlsJson = "[\"/staff-harvest.png\"]"
         }, new Alert
         {
-            ReviewCrabId = crab.Id, IncidentType = "crab_molting", CreatedAt = detectedAt,
+            ReviewCrabId = crab.Id, IncidentType = "crab_molting", CreatedAt = detectedAt, SourceId = boxId.ToString("D"),
             Status = AlertStatus.Resolved, ResolvedBy = manager.Id, ResolvedAt = recordedAt,
             ResolutionReason = aiConfirmed ? "Molt confirmed" : "AI false positive"
         }, new CrabWeightHistory
         {
             CrabId = crab.Id, MeasuredAt = detectedAt.AddMinutes(1), WeightGram = 123
+        });
+        db.Add(new AiDetection
+        {
+            CrabId = crab.Id, BoxId = boxId, Status = "completed", DetectionType = "molt",
+            DetectedAt = detectedAt, MediaId = aiMediaId
         });
         if (hasWeightHistory)
             db.Add(new CrabWeightHistory
@@ -135,6 +143,7 @@ public class FarmingServiceFilterTests
         Assert.Equal(aiConfirmed ? "ai_confirmed" : "unknown", metadata["shellExitStatus"]);
         Assert.Equal(hasWeightHistory ? 100m : 90m, metadata["weightBefore"]);
         Assert.Equal(hasWeightHistory ? "history" : "stocking", metadata["weightBeforeSource"]);
+        Assert.Equal(aiConfirmed ? new[] { $"/api/media/{aiMediaId:D}/content" } : Array.Empty<string>(), molt.MediaUrls);
         Assert.Equal(aiConfirmed ? manager.Id : hasMatchingChecker ? staff.Id : (Guid?)null, molt.Actor.Id);
         Assert.Equal(aiConfirmed ? manager.FullName : hasMatchingChecker ? staff.FullName : "", molt.Actor.Name);
     }
