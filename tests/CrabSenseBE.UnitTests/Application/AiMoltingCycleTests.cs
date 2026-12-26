@@ -46,7 +46,7 @@ public sealed class AiMoltingCycleTests
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new AppDbContext(options);
-        var task = new HarvestAssignment { DisplayName = "Thu hoạch cua – nhiệm vụ test", Status = HarvestAssignmentStatus.InProgress };
+        var task = new HarvestAssignment { DisplayName = "Test task", Status = HarvestAssignmentStatus.InProgress };
         var due = new HarvestAssignmentLine { MoltDeadlineUtc = StartedAt };
         var later = new HarvestAssignmentLine { MoltDeadlineUtc = StartedAt.AddMinutes(25) };
         task.Lines.Add(due);
@@ -112,8 +112,8 @@ public sealed class AiMoltingCycleTests
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
         await using var db = new AppDbContext(options);
-        var task = new HarvestAssignment { DisplayName = "Thu hoạch cua – nhiệm vụ test", AssignedToUserId = Guid.NewGuid(), AssignedByUserId = Guid.NewGuid(),
-            AssignmentCode = "TH01" };
+        var task = new HarvestAssignment { AssignedToUserId = Guid.NewGuid(), AssignedByUserId = Guid.NewGuid(),
+            AssignmentCode = "TH01", DisplayName = "Test task" };
         foreach (var box in new[] { "A01", "A02" })
             task.Lines.Add(new HarvestAssignmentLine { BoxCode = box, MoltDeadlineUtc = StartedAt });
         db.HarvestAssignments.Add(task);
@@ -217,5 +217,27 @@ public sealed class AiMoltingCycleTests
         Assert.Equal(CrabStatus.Molting, alreadyMolting.Status);
         Assert.Equal(CrabCondition.Molting, alreadyMolting.Condition);
         Assert.Empty(db.CrabStatusHistories);
+    }
+
+    [Fact]
+    public async Task Empty_box_closes_its_molting_alert_before_review_window_expires()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new AppDbContext(options);
+        var empty = new Box { Code = "BOX-0420", IsOccupied = false };
+        var occupied = new Box { Code = "BOX-0421", IsOccupied = true };
+        var oldAlert = new Alert { IncidentType = "crab_molting", SourceType = "Box",
+            SourceId = empty.Id.ToString("D"), CreatedAt = StartedAt };
+        var currentAlert = new Alert { IncidentType = "crab_molting", SourceType = "Box",
+            SourceId = occupied.Id.ToString("D"), CreatedAt = StartedAt };
+        db.Boxes.AddRange(empty, occupied);
+        db.Alerts.AddRange(oldAlert, currentAlert);
+        await db.SaveChangesAsync();
+
+        await MoltingCycleWorker.ExpireAsync(db, StartedAt.AddMinutes(10));
+
+        Assert.Equal(AlertStatus.Resolved, oldAlert.Status);
+        Assert.Equal(AlertStatus.Active, currentAlert.Status);
     }
 }

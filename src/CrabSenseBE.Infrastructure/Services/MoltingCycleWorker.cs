@@ -78,21 +78,39 @@ public sealed partial class MoltingCycleWorker(
         List<(HarvestAssignment Task, string Message)>? notices = null)
     {
         var cutoff = now - AiMoltingCycle.Window;
-        // Repeated detections do not extend the review window.
+        // Repeated detections do not extend the review window. Once the box is
+        // empty, there is no crab left whose molting can be confirmed.
         var alerts = await db.Alerts
             .Where(alert => alert.IncidentType == "crab_molting"
                 && alert.SourceType == "Box"
-                && alert.CreatedAt <= cutoff
                 && (alert.Status == AlertStatus.Active
                     || alert.Status == AlertStatus.Acknowledged
                     || alert.Status == AlertStatus.InProgress))
             .ToListAsync(ct);
 
+        var boxIds = alerts.Select(alert => Guid.TryParse(alert.SourceId, out var id) ? id : Guid.Empty)
+            .Where(id => id != Guid.Empty).Distinct().ToArray();
+        var emptyBoxIds = (await db.Boxes
+                .Where(box => boxIds.Contains(box.Id) && !box.IsOccupied)
+                .Select(box => box.Id).ToListAsync(ct)).ToHashSet();
+        var occupiedByCrab = (await db.Crabs
+                .Where(crab => crab.BoxId.HasValue && emptyBoxIds.Contains(crab.BoxId.Value)
+                    && (crab.Status == CrabStatus.Alive || crab.Status == CrabStatus.Molting
+                        || crab.Status == CrabStatus.Quarantined))
+                .Select(crab => crab.BoxId!.Value).ToListAsync(ct)).ToHashSet();
+        emptyBoxIds.ExceptWith(occupiedByCrab);
+
+        var resolvedCount = 0;
         foreach (var alert in alerts)
         {
+            var boxIsEmpty = Guid.TryParse(alert.SourceId, out var boxId) && emptyBoxIds.Contains(boxId);
+            if (!boxIsEmpty && alert.CreatedAt > cutoff) continue;
             alert.Status = AlertStatus.Resolved;
             alert.ResolvedAt = now;
-            alert.ResolutionReason = "Molting confirmation window expired";
+            alert.ResolutionReason = boxIsEmpty
+                ? "Box emptied after harvest or crab removal"
+                : "Molting confirmation window expired";
+            resolvedCount++;
         }
 
         var added = await RemindUnassignedAsync(db, now, ct);
@@ -137,7 +155,7 @@ public sealed partial class MoltingCycleWorker(
                 notices?.Add((task, text));
             }
         }
-        if (added || alerts.Count > 0 || tasks.Count > 0)
+        if (added || resolvedCount > 0 || tasks.Count > 0)
             await db.SaveChangesAsync(ct);
     }
 }
