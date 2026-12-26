@@ -251,7 +251,9 @@ public sealed class KioskHdf5ReaderTests
             "application/x-hdf5", It.IsAny<CancellationToken>()), Times.Exactly(3));
 
         var wrongUnit = Assert.IsType<OkObjectResult>(await controller.Preview(saved.Id, "CTRL-1", "pH", default, unit: "ppm"));
-        Assert.DoesNotContain("7.5", JsonSerializer.Serialize(wrongUnit.Value));
+        using var wrongUnitResult = JsonDocument.Parse(JsonSerializer.Serialize(wrongUnit.Value,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        Assert.Equal(0, wrongUnitResult.RootElement.GetProperty("data").GetProperty("count").GetInt32());
         fileBytes[0] ^= 1;
         await Assert.ThrowsAsync<InvalidDataException>(() => controller.Download(saved.Id, default));
         account.IsActive = false;
