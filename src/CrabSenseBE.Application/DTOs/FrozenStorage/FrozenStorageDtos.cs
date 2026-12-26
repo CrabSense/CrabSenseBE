@@ -12,7 +12,12 @@ public record FrozenDispatchItemDto(string CrabCode, string Barcode, string? Sto
 public record FrozenDispatchLineDto(Guid TransactionId, Guid LotId, string LotCode,
     int Quantity, decimal WeightKg, bool WholeTypeGroup, IReadOnlyList<FrozenDispatchItemDto> Items);
 public record FrozenDispatchDto(Guid Id, Guid AreaId, Guid StaffId, bool IsSoftshell,
-    string Status, IReadOnlyList<FrozenDispatchLineDto> Lines);
+    string Status, IReadOnlyList<FrozenDispatchLineDto> Lines,
+    DateTime? CreatedAt = null, string? StaffName = null,
+    string? CancellationReason = null);
+
+public record CancelFrozenDispatchRequest(Guid ExpectedStaffId, string? Reason, bool ConfirmedNotDispatched);
+public record ReassignFrozenDispatchRequest(Guid ExpectedStaffId, Guid StaffId);
 
 public record FrozenLotListFilter(Guid? AreaId, bool? OpenForInbound, int Page, int PageSize);
 public record FrozenTransactionListFilter(Guid? AreaId, Guid? LotId,

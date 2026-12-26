@@ -7,6 +7,8 @@ public interface IFrozenStorageService
 {
     Task<ApiResponse<Guid>> AssignDispatchAsync(AssignFrozenDispatchRequest request, CancellationToken ct);
     Task<ApiResponse<IReadOnlyList<FrozenDispatchDto>>> ListDispatchesAsync(Guid areaId, CancellationToken ct);
+    Task<ApiResponse> CancelDispatchAsync(Guid id, CancelFrozenDispatchRequest request, CancellationToken ct);
+    Task<ApiResponse> ReassignDispatchAsync(Guid id, ReassignFrozenDispatchRequest request, CancellationToken ct);
     Task<ApiResponse> ConfirmDispatchAsync(Guid id, ConfirmFrozenDispatchRequest request, CancellationToken ct);
 
     Task<ApiResponse<IEnumerable<FrozenLotDto>>> GetAllAsync(

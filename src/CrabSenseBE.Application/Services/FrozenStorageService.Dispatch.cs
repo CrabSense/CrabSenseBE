@@ -20,11 +20,7 @@ public partial class FrozenStorageService
         {
             await _areas.EnsureAsync(request.FarmingAreaId, manage: false, token);
             var managerId = _currentUser.UserId;
-            var staff = await _uow.Users.GetByIdAsync(request.StaffId, token);
-            if (staff is not { IsActive: true, Role: UserRole.FarmStaff } ||
-                !await _uow.FarmStaffAssignments.AnyAsync(x => x.ManagerUserId == managerId &&
-                    x.StaffUserId == request.StaffId && x.FarmingAreaId == request.FarmingAreaId, token))
-                throw AppException.BadRequest("Nhân viên không thuộc phạm vi giao việc của bạn.");
+            await EnsureDispatchStaffAsync(managerId, request.StaffId, request.FarmingAreaId, token);
 
             var requestId = Guid.NewGuid();
             foreach (var line in request.Lines.OrderBy(x => x.FrozenLotId))
@@ -91,6 +87,17 @@ public partial class FrozenStorageService
         var items = (await _uow.FrozenCrabItems.FindAsync(x =>
             x.OutboundTransactionId.HasValue && ids.Contains(x.OutboundTransactionId.Value), ct))
             .ToLookup(x => x.OutboundTransactionId);
+        var staffIds = transactions.Select(x => x.AssignedStaffId).OfType<Guid>().Distinct().ToArray();
+        var staffNames = staffIds.Length == 0
+            ? new Dictionary<Guid, string>()
+            : (await _uow.Users.FindAsync(user => staffIds.Contains(user.Id), ct))
+                .ToDictionary(user => user.Id, user => user.FullName);
+        var cancelledLotIds = transactions.Where(x => x.Status == FrozenStorageTransactionStatus.Cancelled)
+            .Select(x => x.FrozenLotId).Distinct().ToArray();
+        var cancelledLotCodes = cancelledLotIds.Length == 0
+            ? new Dictionary<Guid, string>()
+            : (await _uow.FrozenLots.FindAsync(lot => cancelledLotIds.Contains(lot.Id), ct))
+                .ToDictionary(lot => lot.Id, lot => lot.LotCode);
         IReadOnlyList<FrozenDispatchDto> result = transactions
             .OrderByDescending(x => x.CreatedAt).GroupBy(x => x.DispatchRequestId!.Value)
             .Select(group =>
@@ -99,13 +106,15 @@ public partial class FrozenStorageService
                 return new FrozenDispatchDto(group.Key, areaId, first.AssignedStaffId!.Value,
                     first.DispatchIsSoftshell!.Value, first.Status.ToString(),
                     group.Select(x => new FrozenDispatchLineDto(x.Id, x.FrozenLotId,
-                        items[x.Id].FirstOrDefault()?.LotCode ?? string.Empty, x.RequestedQuantity,
+                        items[x.Id].FirstOrDefault()?.LotCode ?? cancelledLotCodes.GetValueOrDefault(x.FrozenLotId) ?? string.Empty,
+                        x.RequestedQuantity,
                         x.RequestedWeightKg, x.DispatchWholeTypeGroup &&
                             items[x.Id].Count() == x.RequestedQuantity &&
                             items[x.Id].All(item => !string.IsNullOrWhiteSpace(item.InboundStorageLocation)), items[x.Id]
                             .Select(item => new FrozenDispatchItemDto(
                                 item.CrabCode, item.BarcodeValue, item.InboundStorageLocation))
-                            .ToArray())).ToArray());
+                            .ToArray())).ToArray(), first.CreatedAt,
+                    staffNames.GetValueOrDefault(first.AssignedStaffId!.Value), first.CancellationReason);
             }).ToArray();
         return ApiResponse<IReadOnlyList<FrozenDispatchDto>>.Ok(result);
     }
@@ -195,6 +204,106 @@ public partial class FrozenStorageService
             await SaveInventoryChangesAsync(token);
             return ApiResponse.Ok("Đã xác nhận xuất kho.");
         }, ct);
+
+    public Task<ApiResponse> CancelDispatchAsync(Guid id, CancelFrozenDispatchRequest request, CancellationToken ct)
+    {
+        var reason = NormalizeOptionalText(request.Reason);
+        if (reason is null || reason.Length > 500)
+            throw AppException.BadRequest("Cần nhập lý do hủy từ 1 đến 500 ký tự.");
+        if (!request.ConfirmedNotDispatched)
+            throw AppException.BadRequest("Cần xác nhận hàng chưa rời kho.");
+
+        return _uow.ExecuteSerializableAsync(async token =>
+        {
+            var lines = await LoadDispatchForChangeAsync(id, request.ExpectedStaffId, token);
+            var first = lines[0];
+            var lineIds = lines.Select(line => line.Id).ToArray();
+            var held = await _uow.FrozenCrabItems.FindAsync(item =>
+                item.OutboundTransactionId.HasValue && lineIds.Contains(item.OutboundTransactionId.Value), token);
+            if (held.Any(item => item.StockState != "Available" || item.DispatchedAt is not null) ||
+                await _uow.FrozenInventoryAdjustments.AnyAsync(adjustment =>
+                    lineIds.Contains(adjustment.FrozenStorageTransactionId), token))
+                throw AppException.Conflict("Yêu cầu đã có biến động xuất kho. Hãy kiểm tra lại.");
+
+            var now = DateTime.UtcNow;
+            foreach (var line in lines)
+            {
+                var lot = await _uow.FrozenLots.GetByIdAsync(line.FrozenLotId, token)
+                    ?? throw AppException.NotFound("Lô cấp đông");
+                if (lot.FarmingAreaId != first.FarmingAreaId)
+                    throw AppException.Conflict("Lô cấp đông không thuộc khu của yêu cầu.");
+
+                // Chỉ giải phóng giữ chỗ. Không đổi số tồn, trạng thái lô hay ngày hết hạn.
+                lot.ConcurrencyVersion++;
+                _uow.FrozenLots.Update(lot);
+                line.Status = FrozenStorageTransactionStatus.Cancelled;
+                line.CancelledByUserId = _currentUser.UserId;
+                line.CancelledAt = now;
+                line.CancellationReason = reason;
+                line.ConcurrencyVersion++;
+                _uow.FrozenStorageTransactions.Update(line);
+            }
+            foreach (var item in held)
+            {
+                item.OutboundTransactionId = null;
+                _uow.FrozenCrabItems.Update(item);
+            }
+            await AddDispatchNotificationAsync(request.ExpectedStaffId, first.FarmingAreaId, id,
+                "frozen_dispatch_cancelled", "Yêu cầu xuất kho đã bị hủy. " + reason, token);
+            await SaveInventoryChangesAsync(token);
+            return ApiResponse.Ok("Đã hủy yêu cầu và giải phóng cua đã giữ.");
+        }, ct);
+    }
+
+    public Task<ApiResponse> ReassignDispatchAsync(Guid id, ReassignFrozenDispatchRequest request, CancellationToken ct)
+    {
+        if (request.StaffId == Guid.Empty || request.StaffId == request.ExpectedStaffId)
+            throw AppException.BadRequest("Cần chọn một nhân viên khác.");
+
+        return _uow.ExecuteSerializableAsync(async token =>
+        {
+            var lines = await LoadDispatchForChangeAsync(id, request.ExpectedStaffId, token);
+            var area = lines[0].FarmingAreaId;
+            await EnsureDispatchStaffAsync(_currentUser.UserId, request.StaffId, area, token);
+
+            // Giữ nguyên từng phiếu xuất và danh sách cua đã giữ cho yêu cầu.
+            foreach (var line in lines)
+            {
+                line.AssignedStaffId = request.StaffId;
+                line.ConcurrencyVersion++;
+                _uow.FrozenStorageTransactions.Update(line);
+            }
+            await AddDispatchNotificationAsync(request.ExpectedStaffId, area, id,
+                "frozen_dispatch_reassigned", "Yêu cầu xuất kho đã được giao cho nhân viên khác.", token);
+            await AddDispatchNotificationAsync(request.StaffId, area, id,
+                DispatchAssigned, "Bạn được giao lại yêu cầu xuất kho. Hãy kiểm tra hàng trước khi xác nhận giao.", token);
+            await SaveInventoryChangesAsync(token);
+            return ApiResponse.Ok("Đã giao yêu cầu cho nhân viên mới.");
+        }, ct);
+    }
+
+    private async Task<FrozenStorageTransaction[]> LoadDispatchForChangeAsync(
+        Guid id, Guid expectedStaffId, CancellationToken ct)
+    {
+        var lines = (await _uow.FrozenStorageTransactions.FindAsync(x => x.DispatchRequestId == id, ct))
+            .OrderBy(x => x.FrozenLotId).ToArray();
+        var first = lines.FirstOrDefault() ?? throw AppException.NotFound("Yêu cầu xuất kho");
+        await _areas.EnsureAsync(first.FarmingAreaId, manage: false, ct);
+        if (expectedStaffId == Guid.Empty || lines.Any(line => line.FarmingAreaId != first.FarmingAreaId ||
+            line.Status != FrozenStorageTransactionStatus.Approved || line.PerformedAt.HasValue ||
+            line.AssignedStaffId != expectedStaffId))
+            throw AppException.Conflict("Yêu cầu đã thay đổi hoặc không còn chờ giao. Hãy tải lại.");
+        return lines;
+    }
+
+    private async Task EnsureDispatchStaffAsync(Guid managerId, Guid staffId, Guid areaId, CancellationToken ct)
+    {
+        var staff = await _uow.Users.GetByIdAsync(staffId, ct);
+        if (staff is not { IsActive: true, Role: UserRole.FarmStaff } ||
+            !await _uow.FarmStaffAssignments.AnyAsync(x => x.ManagerUserId == managerId &&
+                x.StaffUserId == staffId && x.FarmingAreaId == areaId, ct))
+            throw AppException.BadRequest("Nhân viên không thuộc phạm vi giao việc của bạn.");
+    }
 
     private async Task<FrozenLot> LoadDispatchLotAsync(Guid lotId, Guid areaId, CancellationToken ct)
     {

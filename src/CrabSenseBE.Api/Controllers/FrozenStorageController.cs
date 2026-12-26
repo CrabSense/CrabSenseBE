@@ -28,6 +28,16 @@ public class FrozenStorageController : ControllerBase
     public async Task<IActionResult> ListDispatches([FromQuery] Guid farmingAreaId, CancellationToken ct)
         => Ok(await _service.ListDispatchesAsync(farmingAreaId, ct));
 
+    [HttpPost("~/api/frozen-dispatches/{id:guid}/cancel")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> CancelDispatch(Guid id, CancelFrozenDispatchRequest request, CancellationToken ct)
+        => Ok(await _service.CancelDispatchAsync(id, request, ct));
+
+    [HttpPost("~/api/frozen-dispatches/{id:guid}/reassign")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> ReassignDispatch(Guid id, ReassignFrozenDispatchRequest request, CancellationToken ct)
+        => Ok(await _service.ReassignDispatchAsync(id, request, ct));
+
     [HttpPost("~/api/frozen-dispatches/{id:guid}/confirm")]
     [Authorize(Roles = AppRoles.FarmStaff)]
     public async Task<IActionResult> ConfirmDispatch(Guid id, ConfirmFrozenDispatchRequest request, CancellationToken ct)
