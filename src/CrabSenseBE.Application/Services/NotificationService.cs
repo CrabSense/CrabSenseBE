@@ -336,7 +336,11 @@ public partial class NotificationService : INotificationService
         }
 
         var values = BuildTokens(code, message, severity, tokens);
-        var title = tokens?.GetValueOrDefault("targetType") == "crab_lot_area_inspection_revoked"
+        var title = code == NotificationTypeCodes.CrabLotStockingCompleted
+            ? (tokens?.GetValueOrDefault("lotCompleted") == "false"
+                ? $"{tokens.GetValueOrDefault("areaName") ?? "Khu được phân công"} đã hoàn thành thả cua"
+                : Render(defaults?.TitleTemplate ?? "Lô {lotCode} đã phân hộp xong", values))
+            : tokens?.GetValueOrDefault("targetType") == "crab_lot_area_inspection_revoked"
             ? "Thu hồi phân công kiểm tra lô cua"
             : code == NotificationTypeCodes.CrabLotInspectionReportRejected
             ? "Báo cáo kiểm tra lô cua bị từ chối"
