@@ -41,15 +41,21 @@ public sealed partial class CrabLotStockingService
         }, ct);
 
         var result = completed.Data;
-        if (!result.LotDone || _notifications is null) return;
+        if (_notifications is null) return;
         try
         {
+            var areaName = (await _uow.FarmingAreas.GetByIdAsync(result.AreaId, CancellationToken.None))?.Name;
+            var area = string.IsNullOrWhiteSpace(areaName) ? "Khu được phân công" : areaName;
+            var message = result.LotDone
+                ? $"{area} đã hoàn thành thả cua. Lô {result.LotCode} đã phân hộp xong."
+                : $"{area} đã hoàn thành thả cua cho lô {result.LotCode}.";
             await _notifications.NotifyAsync(NotificationTypeCodes.CrabLotStockingCompleted,
-                $"Lô {result.LotCode} đã phân hết cua vào hộp.",
+                message,
                 areaId: result.AreaId,
                 tokens: new Dictionary<string, string?>
                 {
                     ["lotId"] = lotId.ToString(), ["lotCode"] = result.LotCode,
+                    ["areaName"] = area, ["lotCompleted"] = result.LotDone ? "true" : "false",
                     ["targetType"] = "crab_lot_stocking", ["targetId"] = lotId.ToString()
                 },
                 ct: CancellationToken.None, recipientUserIds: [result.ManagerId]);

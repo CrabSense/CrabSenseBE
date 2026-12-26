@@ -11,7 +11,8 @@ public sealed partial class CrabLotStockingService
 
     private const string ShortfallApproved = "StockingShortfallApproved";
 
-    public sealed record ShortfallRequest(Guid Id, int MissingQuantity, string Reason);
+    public sealed record ShortfallRequest(Guid Id, int MissingQuantity, string Reason,
+        string? ReportedByName, DateTime ReportedAt);
     public sealed record ShortfallDecision(Guid ReportId, int TargetQuantity);
 
     public sealed record ShortfallHistoryEntry(Guid ReportId, string? Reason,
@@ -72,11 +73,21 @@ public sealed partial class CrabLotStockingService
         var approvedIds = decisions.Select(decision => decision.ReportId).ToHashSet();
         var target = decisions.MinBy(decision => decision.TargetQuantity)?.TargetQuantity ??
             context.Assignment.TargetQuantity;
-        var requests = rows.Select(row => (row.Id, Report: JsonSerializer.Deserialize<ShortfallReport>(row.Details!)))
+        var pending = rows.Select(row => (row.Id, row.UserId, row.CreatedAt,
+                Report: JsonSerializer.Deserialize<ShortfallReport>(row.Details!)))
             .Where(row => row.Report?.AssignmentId == context.Assignment.Id &&
                 !approvedIds.Contains(row.Id) &&
                 (row.Report!.ReportedTarget ?? context.Assignment.TargetQuantity) == target)
-            .Select(row => new ShortfallRequest(row.Id, row.Report!.MissingQuantity, row.Report.Reason)).ToArray();
+            .OrderByDescending(row => row.CreatedAt)
+            .ToArray();
+        if (pending.Length == 0)
+            return ApiResponse<IReadOnlyList<ShortfallRequest>>.Ok([]);
+
+        var reporterIds = pending.Select(row => row.UserId).Distinct().ToArray();
+        var reporters = (await _uow.Users.FindAsync(user => reporterIds.Contains(user.Id), ct))
+            .ToDictionary(user => user.Id);
+        var requests = pending.Select(row => new ShortfallRequest(row.Id, row.Report!.MissingQuantity,
+            row.Report.Reason, reporters.GetValueOrDefault(row.UserId)?.FullName, row.CreatedAt)).ToArray();
         return ApiResponse<IReadOnlyList<ShortfallRequest>>.Ok(requests);
     }
 
@@ -159,7 +170,7 @@ public sealed partial class CrabLotStockingService
         if (missingQuantity <= 0 || string.IsNullOrEmpty(explanation) || explanation.Length > 1000)
             throw AppException.BadRequest("Nhập số cua thiếu và lý do tối đa 1.000 ký tự.");
 
-        return await ExecuteStockingMutationAsync(async token =>
+        var committed = await ExecuteStockingMutationAsync(async token =>
         {
             var context = await _authorizationGuard.RequireActiveAssignedStaffAsync(lotId, token);
             var assignment = context.Assignment;
@@ -173,8 +184,36 @@ public sealed partial class CrabLotStockingService
             await ConfigAudit.WriteAsync(_uow, context.Staff.Id, ShortfallReported,
                 "CrabLot", lotId, JsonSerializer.Serialize(report), token);
             await _uow.SaveChangesAsync(token);
-            return ApiResponse<ShortfallReport>.Ok(report);
+            return ApiResponse<(ShortfallReport Report, Guid ManagerId, Guid AreaId, string LotCode)>
+                .Ok((report, context.ResponsibleManager.Id, assignment.FarmingAreaId, context.Lot.LotCode));
         }, ct);
+
+        var result = committed.Data;
+        if (_notifications is not null)
+        {
+            try
+            {
+                await _notifications.NotifyAsync(NotificationTypeCodes.CrabLotStockingShortfallReported,
+                    $"Nhân viên báo thiếu {result.Report.MissingQuantity} con cho lô {result.LotCode}. Lý do: {result.Report.Reason}",
+                    areaId: result.AreaId,
+                    tokens: new Dictionary<string, string?>
+                    {
+                        ["lotCode"] = result.LotCode,
+                        ["lotId"] = lotId.ToString(),
+                        ["assignmentId"] = result.Report.AssignmentId.ToString(),
+                        ["targetType"] = "crab_lot_stocking_shortfall",
+                        ["targetId"] = lotId.ToString()
+                    },
+                    ct: CancellationToken.None, recipientUserIds: [result.ManagerId]);
+            }
+            catch (Exception error)
+            {
+                _logger?.LogError(error, "Failed to notify manager of reported shortfall for assignment {AssignmentId}",
+                    result.Report.AssignmentId);
+            }
+        }
+
+        return ApiResponse<ShortfallReport>.Ok(result.Report);
     }
 }
 

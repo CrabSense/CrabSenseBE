@@ -934,6 +934,36 @@ public class NotificationServiceTests
         result.Success.Should().BeTrue();
         stored.Should().ContainSingle(t => t.Token == "fcm-token-abc" && t.IsActive);
     }
+    [Theory]
+    [InlineData("false", "Khu 1 đã hoàn thành thả cua")]
+    [InlineData("true", "Lô LOT-01 đã phân hộp xong")]
+    public async Task Notify_StockingCompletionUsesTheCorrectTitle(string lotCompleted, string expected)
+    {
+        var manager = new AppUser { Id = Guid.NewGuid(), Role = UserRole.FarmManager, IsActive = true };
+        var h = new Harness();
+        var service = WithRule(h, new NotificationRule
+        {
+            TypeCode = NotificationTypeCodes.CrabLotStockingCompleted,
+            IsEnabled = true,
+            RecipientRoles = "FarmManager",
+            ChannelCodes = "in_app",
+            TitleTemplate = "Lô {lotCode} đã phân hộp xong",
+            BodyTemplate = "{message}"
+        }, manager);
+
+        await service.NotifyAsync(NotificationTypeCodes.CrabLotStockingCompleted,
+            "Đã hoàn thành công việc.", tokens: new Dictionary<string, string?>
+            {
+                ["lotCode"] = "LOT-01",
+                ["areaName"] = "Khu 1",
+                ["lotCompleted"] = lotCompleted,
+                ["targetType"] = "crab_lot_stocking",
+                ["targetId"] = Guid.NewGuid().ToString()
+            }, recipientUserIds: [manager.Id]);
+
+        Assert.Equal(expected, Assert.Single(h.Created).Title);
+    }
+
     [Fact]
     public async Task Notify_WithRecipientUserIds_SendsOnlyToRequestedStaffInArea()
     {

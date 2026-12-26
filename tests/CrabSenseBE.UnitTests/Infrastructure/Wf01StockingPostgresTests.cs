@@ -784,7 +784,13 @@ private const string LocalClusterDirectory =
             }
 
             await Complete(scenario.StaffAId, a.Assignment.Id);
-            Assert.Empty(notifications.Invocations);
+            var areaNotice = Assert.Single(notifications.Invocations);
+            Assert.Equal(NotificationTypeCodes.CrabLotStockingCompleted, areaNotice.Arguments[0]);
+            Assert.Equal(scenario.AreaAId, areaNotice.Arguments[3]);
+            Assert.Equal("false", Assert.IsAssignableFrom<IReadOnlyDictionary<string, string?>>(
+                areaNotice.Arguments[5])["lotCompleted"]);
+            Assert.Equal(scenario.ManagerId, Assert.Single(
+                Assert.IsAssignableFrom<IReadOnlyCollection<Guid>>(areaNotice.Arguments[7])));
             await using var completedDb = CreateContext();
             Assert.Equal(CrabLotStatuses.Allocating, await completedDb.Set<CrabLot>().AsNoTracking()
                 .Where(x => x.Id == scenario.LotId).Select(x => x.Status).SingleAsync(ct));
@@ -794,8 +800,22 @@ private const string LocalClusterDirectory =
             var adjustedTarget = 3 - missing;
             await using (var reportDb = CreateContext())
             {
-                var staff = CreateStockingService(reportDb, scenario.StaffBId);
-                await staff.ReportStockingShortfallAsync(scenario.LotId, missing, "Thiếu một con trước khi thả.", ct);
+                var notificationsOnReport = new Mock<INotificationService>();
+                var staff = new CrabLotStockingService(new UnitOfWork(reportDb),
+                    CreateCurrentUser(scenario.StaffBId).Object, notificationsOnReport.Object);
+                const string reason = "Thiếu cua trước khi thả.";
+                await staff.ReportStockingShortfallAsync(scenario.LotId, missing, reason, ct);
+
+                var notice = Assert.Single(notificationsOnReport.Invocations);
+                Assert.Equal("crab_lot_stocking_shortfall_reported", notice.Arguments[0]);
+                Assert.Contains($"{missing} con", Assert.IsType<string>(notice.Arguments[1]));
+                Assert.Contains(reason, Assert.IsType<string>(notice.Arguments[1]));
+                Assert.Equal(scenario.AreaBId, notice.Arguments[3]);
+                var tokens = Assert.IsAssignableFrom<IDictionary<string, string?>>(notice.Arguments[5]);
+                Assert.Equal(b.Assignment.Id.ToString(), tokens["assignmentId"]);
+                Assert.Equal(scenario.LotId.ToString(), tokens["targetId"]);
+                Assert.Equal(scenario.ManagerId,
+                    Assert.Single(Assert.IsAssignableFrom<IEnumerable<Guid>>(notice.Arguments[7])));
             }
             await using (var approveDb = CreateContext())
             {
@@ -871,8 +891,13 @@ private const string LocalClusterDirectory =
                         .Take(adjustedTarget - initiallyRegistered).ToArray());
             }
             await Complete(scenario.StaffBId, b.Assignment.Id);
-            var notification = Assert.Single(notifications.Invocations);
-            Assert.Equal(NotificationTypeCodes.CrabLotStockingCompleted, notification.Arguments[0]);
+            var completionNotices = notifications.Invocations
+                .Where(call => Equals(call.Arguments[0], NotificationTypeCodes.CrabLotStockingCompleted)).ToArray();
+            Assert.Equal(2, completionNotices.Length);
+            var notification = completionNotices[1];
+            Assert.Equal(scenario.AreaBId, notification.Arguments[3]);
+            Assert.Equal("true", Assert.IsAssignableFrom<IReadOnlyDictionary<string, string?>>(
+                notification.Arguments[5])["lotCompleted"]);
             Assert.Equal(scenario.ManagerId, Assert.Single(
                 Assert.IsAssignableFrom<IReadOnlyCollection<Guid>>(notification.Arguments[7])));
             Assert.Equal(CrabLotStatuses.Completed, await completedDb.Set<CrabLot>().AsNoTracking()
