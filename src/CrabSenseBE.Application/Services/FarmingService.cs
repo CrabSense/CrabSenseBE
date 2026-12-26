@@ -2355,6 +2355,11 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                 && a.IncidentType == "crab_molting" && a.Status == AlertStatus.Resolved
                 && a.ResolutionReason == "Molt confirmed" && a.ResolvedAt != null, ct);
         var aiConfirmations = confirmedMolts.ToLookup(a => a.CreatedAt);
+        var confirmedTimes = confirmedMolts.Select(a => a.CreatedAt).Distinct().ToArray();
+        var moltEvidence = confirmedTimes.Length == 0 ? Array.Empty<AiDetection>() :
+            await _uow.AiDetections.FindAsync(d => d.CrabId == crabId &&
+                d.Status == "completed" && d.DetectionType == "molt" &&
+                confirmedTimes.Contains(d.DetectedAt), ct);
         var assignmentMoltTimes = molts.Where(m => m.Source is "harvest-assignment" or "mortality-observation")
             .Select(m => m.MoltTime).Distinct().ToArray();
         var moltChecks = assignmentMoltTimes.Length == 0 ? Array.Empty<HarvestAssignmentLine>() :
@@ -2374,6 +2379,14 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                     Guid.TryParse(a.SourceId, out var alertBoxId) && alertBoxId == m.BoxId)
                     .OrderByDescending(a => a.ResolvedAt).FirstOrDefault()
                 : null;
+            // Chỉ lấy ảnh AI đúng cua, hộp và lần phát hiện đã được xác nhận.
+            var detection = aiConfirmation is not null && Guid.TryParse(aiConfirmation.SourceId, out var evidenceBox)
+                ? moltEvidence.Where(d => d.BoxId == evidenceBox && d.DetectedAt == aiConfirmation.CreatedAt)
+                    .OrderBy(d => d.Id).FirstOrDefault()
+                : null;
+            IReadOnlyList<string> moltPhotos = aiConfirmation is not null || observedDuringHarvest
+                ? detection?.MediaId is Guid mediaId ? [MediaReferenceGuard.ContentUrl(mediaId)] : []
+                : JsonStringList.Parse(m.PhotoUrlsJson);
             var shellExitUnknown = successful && observedDuringHarvest && aiConfirmation is null;
             Guid? staffConfirmedBy = null;
             if (aiConfirmation is null && m.Source is ("harvest-assignment" or "mortality-observation"))
@@ -2414,7 +2427,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                     MapSource(m.Source, !string.IsNullOrWhiteSpace(m.CameraId)),
                     m.CameraId, null,
                     Meta(("moltNumber", moltNo), ("result", m.Result), ("resultLabel", resultLabel)),
-                    JsonStringList.Parse(m.PhotoUrlsJson), m.Notes, null));
+                    moltPhotos, m.Notes, null));
             }
             var parts = new List<string> { $"Lần {moltNo}", resultLabel };
             if (duration is TimeSpan d && d.TotalMinutes > 0) parts.Add(FmtDuration(d));
@@ -2449,7 +2462,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
                     ("widthAfter", m.ShellWidthAfterMm),
                     ("lengthBefore", m.ShellLengthBeforeMm),
                     ("lengthAfter", m.ShellLengthAfterMm)),
-                JsonStringList.Parse(m.PhotoUrlsJson),
+                moltPhotos,
                 m.Notes,
                 string.Equals(m.Result, "failed", StringComparison.OrdinalIgnoreCase) ? "critical"
                     : string.Equals(m.Result, "abnormal", StringComparison.OrdinalIgnoreCase) ? "warning"
