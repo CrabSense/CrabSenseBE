@@ -3823,7 +3823,8 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             b.MapY,
             b.TierNumber,
             b.ColumnNumber,
-            crabCount == 1 && crab != null && ctx.HasMoltAlert(b, crab, row?.FarmingAreaId));
+            crabCount == 1 && crab != null && ctx.HasMoltAlert(b, crab, row?.FarmingAreaId),
+            b.UpdatedAt ?? b.CreatedAt);
     }
 
     private static bool BoxMatchesSearch(Box box, BoxContext ctx, string query)

@@ -247,7 +247,8 @@ public record BoxDto(
     decimal? MapY = null,
     int? TierNumber = null,
     int? ColumnNumber = null,
-    bool HasMoltAlert = false);
+    bool HasMoltAlert = false,
+    DateTime? UpdatedAt = null);
 
 /// <summary>
 /// Create hộp. Required: FarmingRowId (dãy).
