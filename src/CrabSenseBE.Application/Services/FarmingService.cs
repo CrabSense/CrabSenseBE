@@ -2320,7 +2320,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             events.Add(new CrabLifecycleEventDto(
                 $"GRW-{w.Id:N}",
                 crab.Id, crabCode, "GROWTH_UPDATE", w.MeasuredAt,
-                "Cập nhật sinh trưởng",
+                prevW is null ? "Cân/đo ban đầu" : "Cập nhật sinh trưởng",
                 line,
                 LocAt(w.MeasuredAt),
                 Actor(
@@ -2739,7 +2739,7 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             dated.Count(e => e.EventType == "HEALTH_CHECK"),
             dated.Count(e => e.EventType == "BOX_TRANSFER"),
             dated.Count(e => e.EventType == "AI_DETECTION"),
-            dated.Count(e => e.EventType is "ALERT_CREATED" or "ALERT_RESOLVED"),
+            dated.Count(e => e.EventType == "ALERT_CREATED"),
             dated.Count(e => e.EventType is "HARVESTED" or "HARVEST_READY"),
             dated.Count(e => e.EventType == "SYSTEM"),
             dated.Count(e => e.EventType == "NOTE_UPDATED"),
@@ -2773,7 +2773,8 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
         "HEALTH" or "HEALTH_CHECK" or "SUCKHOE" => eventType == "HEALTH_CHECK",
         "TRANSFER" or "BOX_TRANSFER" or "CHUYENHOP" => eventType == "BOX_TRANSFER",
         "AI" or "AI_DETECTION" => eventType == "AI_DETECTION",
-        "ALERT" or "ALERT_CREATED" or "ALERT_RESOLVED" or "CANHBAO" => eventType is "ALERT_CREATED" or "ALERT_RESOLVED",
+        "ALERT" or "ALERT_CREATED" or "CANHBAO" => eventType == "ALERT_CREATED",
+        "ALERT_RESOLVED" => eventType == "ALERT_RESOLVED",
         "HARVEST" or "HARVESTED" or "HARVEST_READY" or "THUHOACH" => eventType is "HARVESTED" or "HARVEST_READY",
         "SYSTEM" or "HETHONG" => eventType == "SYSTEM",
         "NOTE" or "NOTE_UPDATED" or "GHICHU" => eventType == "NOTE_UPDATED",
