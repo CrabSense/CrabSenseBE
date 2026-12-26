@@ -90,6 +90,9 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 throw AppException.Forbidden("Nhân viên không thuộc Manager và khu được chọn.");
         }
 
+        // Dùng cùng điều kiện lô nhận cua với bước hoàn tất nhiệm vụ.
+        await HarvestPolicy.OpenLotAsync(_uow, request.FarmingAreaId, ct);
+
         var assignment = new HarvestAssignment
         {
             // Mã ngắn hơn giới hạn 40 ký tự trong mapping.
@@ -167,6 +170,17 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 var source = box.Id.ToString("D");
                 var alerts = await _uow.Alerts.FindAsync(x => x.SourceType == "Box" && x.SourceId == source
                     && x.IncidentType == "crab_molting" && (x.FarmingAreaId == null || x.FarmingAreaId == request.FarmingAreaId), ct);
+                var currentAlerts = alerts.Where(alert => alert.ReviewCrabId == crab.Id &&
+                    alert.CreatedAt >= crab.StockedAt && alert.CreatedAt <= nowUtc &&
+                    alert.CreatedAt.Add(AiMoltingCycle.Window) > nowUtc).ToList();
+                var fromAi = request.MoltCrabIds?.Contains(crab.Id) == true ||
+                    currentAlerts.Any(alert => alert.Status is AlertStatus.Active or
+                        AlertStatus.Acknowledged or AlertStatus.InProgress);
+                if (fromAi && !currentAlerts.Any(alert => alert.Status == AlertStatus.Resolved &&
+                    alert.ResolutionReason == "Molt confirmed" && alert.ResolvedBy.HasValue &&
+                    alert.ResolvedAt <= nowUtc))
+                    throw AppException.Conflict($"Cua {crab.Code} cần được Manager xác nhận tình trạng trước khi giao nhiệm vụ.");
+
                 deadline = HarvestSchedule.Deadline(alerts, crab, nowUtc);
                 if (deadline <= nowUtc && request.MoltCrabIds?.Contains(crab.Id) != true &&
                     crab.Condition is not (CrabCondition.Softshell or CrabCondition.Molting) &&

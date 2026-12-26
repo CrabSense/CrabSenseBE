@@ -23,6 +23,74 @@ public sealed class HarvestAssignmentServiceTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task CreateAssignment_RequiresAiReviewButAllowsRearingLimit(bool rearingLimit, bool markAi)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var fixture = new Fixture(HarvestAssignmentStatus.Assigned, 1, timeProvider: new FixedClock(now));
+        fixture.UseManager();
+        var crab = Assert.Single(fixture.Crabs);
+        fixture.Lines.Clear();
+        var tasks = new List<HarvestAssignment>();
+        fixture.UnitOfWork.Setup(x => x.HarvestAssignments).Returns(CreateRepository(tasks).Object);
+        if (rearingLimit) crab.StockedAt = now.UtcDateTime.AddDays(-46);
+        fixture.Alerts.Add(new Alert
+        {
+            IncidentType = "crab_molting", SourceType = "Box", SourceId = crab.BoxId!.Value.ToString("D"),
+            ReviewCrabId = crab.Id, CreatedAt = now.UtcDateTime.AddMinutes(-20), Status = AlertStatus.Active
+        });
+        var request = new CreateHarvestAssignmentRequest(fixture.Assignment.FarmingAreaId,
+            fixture.StaffAccount.Id, [crab.Id], MoltCrabIds: markAi ? [crab.Id] : null, RearingLimit: rearingLimit);
+
+        if (rearingLimit)
+        {
+            await fixture.Service.CreateAssignmentAsync(request);
+            Assert.Null(Assert.Single(Assert.Single(tasks).Lines).MoltDeadlineUtc);
+            return;
+        }
+
+        var error = await Assert.ThrowsAsync<AppException>(() => fixture.Service.CreateAssignmentAsync(request));
+        Assert.Equal(409, error.StatusCode);
+        Assert.Contains("Manager xác nhận", error.Message);
+        Assert.Empty(tasks);
+    }
+
+    [Theory]
+    [InlineData("missing", false)]
+    [InlineData("closed", false)]
+    [InlineData("expired", false)]
+    [InlineData("other-area", false)]
+    [InlineData("missing", true)]
+    public async Task CreateAssignment_RequiresOpenLotInSameArea(string condition, bool selfPerform)
+    {
+        var fixture = new Fixture(HarvestAssignmentStatus.Assigned, 1);
+        fixture.UseManager();
+        var lot = Assert.Single(fixture.FrozenLots);
+        switch (condition)
+        {
+            case "missing": fixture.FrozenLots.Clear(); break;
+            case "closed": lot.IsOpenForInbound = false; break;
+            case "expired": lot.ExpiryDate = DateTime.UtcNow.AddDays(-2); break;
+            case "other-area": lot.FarmingAreaId = Guid.NewGuid(); break;
+        }
+
+        var tasks = new List<HarvestAssignment>();
+        fixture.UnitOfWork.Setup(x => x.HarvestAssignments).Returns(CreateRepository(tasks).Object);
+        var request = new CreateHarvestAssignmentRequest(
+            fixture.Assignment.FarmingAreaId, fixture.StaffAccount.Id,
+            [fixture.Crabs[0].Id], SelfPerform: selfPerform);
+
+        var error = await Assert.ThrowsAsync<AppException>(
+            () => fixture.Service.CreateAssignmentAsync(request));
+
+        Assert.Equal(409, error.StatusCode);
+        Assert.Contains("lô cấp đông", error.Message);
+        Assert.Empty(tasks);
+    }
+
     [Fact]
     public async Task AssignmentNames_UseStoredNameWhenEarlierTaskIsAbsent()
     {
@@ -118,8 +186,8 @@ public sealed class HarvestAssignmentServiceTests
         var incoming = fixture.Crabs.Skip(2).ToArray();
         for (var i = 0; i < incoming.Length; i++)
             fixture.Alerts.Add(new Alert { IncidentType = "crab_molting", SourceType = "Box",
-                SourceId = incoming[i].BoxId!.Value.ToString("D"), Status = AlertStatus.Active,
-                CreatedAt = now.UtcDateTime.AddHours(-3).AddMinutes(i == 0 ? 45 : 15) });
+                SourceId = incoming[i].BoxId!.Value.ToString("D"), Status = AlertStatus.Resolved,
+                CreatedAt = now.UtcDateTime.AddHours(-3).AddMinutes(i == 0 ? 45 : 15), ReviewCrabId = incoming[i].Id, ResolutionReason = "Molt confirmed", ResolvedBy = Guid.NewGuid(), ResolvedAt = now.UtcDateTime });
         var ids = incoming.Select(x => x.Id).ToArray();
         var request = new CreateHarvestAssignmentRequest(fixture.Assignment.FarmingAreaId,
             fixture.StaffAccount.Id, ids, ConfirmUrgent: true, MoltCrabIds: ids);
@@ -185,7 +253,9 @@ public sealed class HarvestAssignmentServiceTests
         var first = now.UtcDateTime.AddMinutes(remaining - 180);
         foreach (var at in new[] { first, first.AddMinutes(1) })
             fixture.Alerts.Add(new Alert { IncidentType = "crab_molting", SourceType = "Box",
-                SourceId = crab.BoxId!.Value.ToString("D"), CreatedAt = at, Status = AlertStatus.Active });
+                SourceId = crab.BoxId!.Value.ToString("D"), CreatedAt = at, Status = at == first ? AlertStatus.Resolved : AlertStatus.Active,
+                ReviewCrabId = crab.Id, ResolutionReason = at == first ? "Molt confirmed" : null,
+                ResolvedBy = Guid.NewGuid(), ResolvedAt = now.UtcDateTime });
         var req = new CreateHarvestAssignmentRequest(fixture.Assignment.FarmingAreaId,
             fixture.StaffAccount.Id, [crab.Id], ConfirmUrgent: confirm, MoltCrabIds: [crab.Id]);
         if (!allowed)
@@ -621,6 +691,18 @@ public sealed class HarvestAssignmentServiceTests
         unitOfWork.Setup(x => x.Crabs)
             .Returns(CreateRepository(
                 new List<Crab> { crab }).Object);
+
+        unitOfWork.Setup(x => x.FrozenLots).Returns(CreateRepository(
+            new List<FrozenLot>
+            {
+                new()
+                {
+                    FarmingAreaId = areaId,
+                    IsOpenForInbound = true,
+                    FrozenDate = DateTime.UtcNow.Date,
+                    ExpiryDate = DateTime.UtcNow.Date.AddMonths(6)
+                }
+            }).Object);
 
         var service = new HarvestAssignmentService(
         unitOfWork.Object,
