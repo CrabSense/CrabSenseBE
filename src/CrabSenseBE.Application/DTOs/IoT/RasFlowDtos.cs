@@ -1,9 +1,48 @@
+using System.Text.Json.Serialization;
 using CrabSenseBE.Domain;
 
 namespace CrabSenseBE.Application.DTOs.IoT;
 
+public record RasControllerDto(Guid Id, string DeviceCode, string? Name, string DeviceType)
+{
+    public IReadOnlyList<RasOutputDto>? Outputs { get; init; }
+}
+
+public record RasOutputDto(Guid Id, string Code, int Channel, int ConfigVersion);
+public record RasMachineState(Guid EquipmentId, Guid ControllerDeviceId, Guid? PortId, int? ConfigVersion,
+    string State, DateTime? ReportedAt = null, int? ValidForMs = null)
+{
+    public int? Channel { get; init; }
+    public string Control { get; init; } = "unavailable";
+    public RasOutputCommand? LastCommand { get; init; }
+    [JsonIgnore] internal string DeviceCode { get; init; } = "";
+}
+
+public record RasOutputCommand(Guid Id, string Target, string Status, DateTime CreatedAt);
+
+// The client confirms its view of the wiring. Only persisted bindings select the relay.
+public record RasEquipmentCommandRequest(Guid WaterSystemId, Guid ControllerDeviceId, Guid PortId,
+    int ConfigVersion, string Command, Guid RequestId);
+public record RasEquipmentStatusDto(Guid AreaId, Guid WaterSystemId, IReadOnlyList<RasMachineState> Equipment);
+
+// Explicit null detaches. An omitted field must never detach a controller by accident.
+public record SetRasControllerRequest(
+    [property: JsonRequired] Guid? ControllerDeviceId,
+    [property: JsonRequired] IReadOnlyList<RasEquipmentBinding> Equipment);
+
+public record RasEquipmentBinding(Guid EquipmentId, [property: JsonRequired] Guid? ExpectedControllerDeviceId,
+    Guid? ObservationPortId = null, int? ObservationConfigVersion = null,
+    Guid? ExpectedObservationPortId = null, int? ExpectedObservationConfigVersion = null);
+
 public record RasEquipmentDto(Guid Id, Guid RasComponentId, string Code, string Name, string Type,
-    int? SpeedLevels);
+    int? SpeedLevels)
+{
+    public string? ControllerGroup { get; init; }
+    public Guid? ObservationPortId { get; init; }
+    public int? ObservationConfigVersion { get; init; }
+    public Guid? ControllerDeviceId { get; init; }
+    public RasControllerDto? Controller { get; init; }
+}
 
 public record RasComponentDto(
     Guid Id,

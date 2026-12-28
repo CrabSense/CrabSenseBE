@@ -9,7 +9,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace CrabSenseBE.Application.Services;
 
-public sealed class EdgeCommandService : IEdgeCommandService
+public sealed partial class EdgeCommandService : IEdgeCommandService
 {
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
@@ -156,6 +156,9 @@ public sealed class EdgeCommandService : IEdgeCommandService
         }
 
         var now = DateTime.UtcNow;
+        // A manual operation in the live scene must not start minutes after a reconnect.
+        var lifetime = requestSource.StartsWith(RasSource, StringComparison.Ordinal)
+            ? TimeSpan.FromSeconds(30) : _commandTtl;
         var entity = new EdgeCommand
         {
             DeviceCode = deviceCode,
@@ -165,7 +168,7 @@ public sealed class EdgeCommandService : IEdgeCommandService
             CorrelationId = correlationId,
             RequestedByUserId = actorId,
             RequestSource = requestSource,
-            ExpiresAt = now.Add(_commandTtl)
+            ExpiresAt = now.Add(lifetime)
         };
         await _uow.EdgeCommands.AddAsync(entity, ct);
 
@@ -259,6 +262,8 @@ public sealed class EdgeCommandService : IEdgeCommandService
                             && await _uow.RasComponents.AnyAsync(x => x.ControllerPortId == port.Id
                                 && x.RelayDeviceId == inventoryDevice!.Id && x.RelayChannel == command.Channel, ct)));
                 }
+                if (allowed && command.RequestSource.StartsWith(RasSource, StringComparison.Ordinal))
+                    allowed = await StillBoundAsync(inventoryDevice!, command, ct);
                 if (!allowed)
                 {
                     command.Status = "failed";

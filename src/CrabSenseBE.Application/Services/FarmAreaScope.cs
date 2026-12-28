@@ -448,7 +448,7 @@ public sealed class FarmAreaScope
     /// Client-supplied area identifiers must never be treated
     /// as proof of operational authorization.
     /// </summary>
-    private async Task<HashSet<Guid>> AssignedAreaIdsAsync(
+    internal async Task<HashSet<Guid>> AssignedAreaIdsAsync(
         AppUser user,
         CancellationToken ct)
     {

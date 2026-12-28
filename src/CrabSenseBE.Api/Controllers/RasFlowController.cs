@@ -70,6 +70,29 @@ public class AreaRasFlowController : ControllerBase
     public async Task<IActionResult> DeleteEquipment(Guid areaId, Guid nodeId, Guid equipmentId, CancellationToken ct)
         => Ok(await _service.DeleteEquipmentAsync(areaId, nodeId, equipmentId, ct));
 
+    [HttpGet("{areaId:guid}/ras-flow/controllers")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> EquipmentControllers(Guid areaId, CancellationToken ct)
+        => Ok(await _service.ListEquipmentControllersAsync(areaId, ct));
+
+    [HttpGet("{areaId:guid}/ras-flow/equipment-status")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> EquipmentStatus(Guid areaId, [FromQuery] Guid waterSystemId, CancellationToken ct)
+        => Ok(await _service.GetEquipmentStatusAsync(areaId, waterSystemId, ct));
+
+    [HttpPost("{areaId:guid}/ras-flow/equipment/{equipmentId:guid}/command")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> CommandEquipment(Guid areaId, Guid equipmentId,
+        [FromBody] RasEquipmentCommandRequest request, [FromServices] IEdgeCommandService commands, CancellationToken ct)
+        => Ok(await commands.EnqueueRasEquipmentAsync(areaId, equipmentId, request, ct));
+
+    [HttpPut("{areaId:guid}/ras-flow/controller")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> SetSharedController(Guid areaId, [FromBody] SetRasControllerRequest req,
+        CancellationToken ct)
+        => Ok(await _service.SetSharedControllerAsync(areaId, req, ct));
+
     [HttpPut("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/relay")]
     [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> UpdateRelay(

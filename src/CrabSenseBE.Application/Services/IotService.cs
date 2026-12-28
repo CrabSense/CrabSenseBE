@@ -1333,6 +1333,11 @@ public class IotService : IIotService
             throw AppException.Conflict("Gỡ controller khỏi Kiosk trước khi đổi khu nuôi.");
         var camera = CameraConfiguration.IsCamera(device)
             || CameraConfiguration.IsCamera(req.DeviceType, req.StreamUrl, req.SnapshotUrl);
+        if ((req.FarmingAreaId.HasValue && req.FarmingAreaId != device.FarmingAreaId ||
+             camera && !CameraConfiguration.IsCamera(device) ||
+             req.DeviceType is not null && !string.Equals(req.DeviceType.Trim(), device.DeviceType, StringComparison.OrdinalIgnoreCase))
+            && await _uow.RasEquipment.AnyAsync(e => e.ControllerDeviceId == id, ct))
+            throw AppException.Conflict("Hãy gỡ bộ điều khiển khỏi thiết bị RAS trước khi chuyển khu hoặc đổi loại.");
         if (camera)
         {
             CameraConfiguration.ValidateMetadata(req.IpAddress, req.MacAddress, req.Resolution);
@@ -1424,6 +1429,8 @@ public class IotService : IIotService
     {
         var device = await _uow.Devices.GetByIdAsync(id, ct) ?? throw AppException.NotFound("Device");
         if (device.CapabilityVersion > 0) throw AppException.Conflict("Controller has discovered port history; revoke or disable instead of deleting.");
+        if (await _uow.RasEquipment.AnyAsync(e => e.ControllerDeviceId == id, ct))
+            throw AppException.Conflict("Hãy gỡ bộ điều khiển khỏi thiết bị RAS trước khi xóa.");
         if (!CameraConfiguration.IsCamera(device) &&
             await _uow.CameraRails.AnyAsync(rail => rail.ControllerDeviceId == id || rail.CameraDeviceId == id, ct))
             throw AppException.Conflict("Thiết bị còn gắn với khung ray. Vào Khung ray camera, mở Sửa rồi gỡ bộ mạch hoặc chọn bộ mạch thay thế trước khi xóa hồ sơ.");
@@ -1561,6 +1568,13 @@ public class IotService : IIotService
         {
             _ = await _uow.FarmingAreas.GetByIdAsync(nextArea, ct) ?? throw AppException.NotFound("FarmingArea");
             await _areas.EnsureAsync(nextArea, manage: true, ct);
+        }
+        if (req.FarmingAreaId.HasValue && req.FarmingAreaId != ws.FarmingAreaId)
+        {
+            var nodes = _uow.RasComponents.Query().Where(c => c.WaterSystemId == id);
+            if (await _uow.RasEquipment.Query().AnyAsync(e => e.ControllerDeviceId != null &&
+                nodes.Any(c => c.Id == e.RasComponentId), ct))
+                throw AppException.Conflict("Hãy gỡ bộ điều khiển chung trước khi chuyển hệ RAS sang khu khác.");
         }
         if (req.Name is not null) ws.Name = req.Name.Trim();
         if (req.FarmingAreaId.HasValue) ws.FarmingAreaId = req.FarmingAreaId;

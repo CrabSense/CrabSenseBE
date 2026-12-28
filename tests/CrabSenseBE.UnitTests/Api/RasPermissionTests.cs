@@ -180,6 +180,18 @@ public sealed class RasPermissionTests : IAsyncLifetime
                 $"/api/areas/{AreaA}/ras-flow/nodes", "{\"nodeCode\":\"bio\",\"displayLabel\":\"Lọc\"}", 403),
             ("FM tạo mẫu", AppRoles.FarmManager, ManagerA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/template", null, 403),
+            ("FM xem danh sách bộ điều khiển RAS", AppRoles.FarmManager, ManagerA, HttpMethod.Get,
+                $"/api/areas/{AreaA}/ras-flow/controllers", null, 403),
+            ("FM xem trạng thái đầu ra mô phỏng", AppRoles.FarmManager, ManagerA, HttpMethod.Get,
+                $"/api/areas/{AreaA}/ras-flow/equipment-status?waterSystemId={NodeId}", null, 403),
+            ("FM gửi lệnh từ mô phỏng", AppRoles.FarmManager, ManagerA, HttpMethod.Post,
+                $"/api/areas/{AreaA}/ras-flow/equipment/{NodeId}/command", "{}", 403),
+            ("FS gửi lệnh từ mô phỏng", AppRoles.FarmStaff, StaffA, HttpMethod.Post,
+                $"/api/areas/{AreaA}/ras-flow/equipment/{NodeId}/command", "{}", 403),
+            ("SA gửi lệnh từ mô phỏng", AppRoles.SystemAdministrator, SystemId, HttpMethod.Post,
+                $"/api/areas/{AreaA}/ras-flow/equipment/{NodeId}/command", "{}", 403),
+            ("FS ghép bộ điều khiển RAS", AppRoles.FarmStaff, StaffA, HttpMethod.Put,
+                $"/api/areas/{AreaA}/ras-flow/controller", "{}", 403),
             ("FS thêm thiết bị", AppRoles.FarmStaff, StaffA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/equipment", "{\"code\":\"B1\",\"name\":\"Bơm\",\"type\":\"PUMP\"}", 403),
             ("FM xóa thiết bị", AppRoles.FarmManager, ManagerA, HttpMethod.Delete,
@@ -194,7 +206,7 @@ public sealed class RasPermissionTests : IAsyncLifetime
                 "{\"relayDeviceId\":\"" + DeviceA + "\",\"relayChannel\":\"1\"}", 200),
             ("FS gửi lệnh vận hành", AppRoles.FarmStaff, StaffA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/command", "{\"command\":\"on\"}", 200),
-            ("FA không được điều khiển", AppRoles.FarmAdministrator, AdminA, HttpMethod.Post,
+            ("FA không gửi lệnh qua API vận hành chung", AppRoles.FarmAdministrator, AdminA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/command", "{\"command\":\"off\"}", 403)
         };
 
