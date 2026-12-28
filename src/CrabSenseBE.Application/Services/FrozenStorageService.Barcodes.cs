@@ -494,7 +494,7 @@ ConfirmHarvestVoucherInboundAsync(
         var item = await _uow.FrozenCrabItems.FirstOrDefaultAsync(
             x => x.BarcodeValue == barcode,
             ct) ?? throw AppException.NotFound("Frozen crab item");
-        if (item.StockState is not ("Available" or "Dispatched"))
+        if (item.StockState is not ("Available" or "Dispatched" or "Disposed"))
             throw AppException.NotFound("Frozen crab item");
         var crab = await _uow.Crabs.GetByIdAsync(item.CrabId, ct)
         ?? throw AppException.NotFound("Crab");

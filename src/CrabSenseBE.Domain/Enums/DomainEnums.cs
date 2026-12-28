@@ -74,7 +74,8 @@ public enum FrozenLotStatus
 public enum FrozenStorageTransactionType
 {
     Inbound,
-    Outbound
+    Outbound,
+    ExpiryDisposal
 }
 
 public enum FrozenStorageTransactionStatus

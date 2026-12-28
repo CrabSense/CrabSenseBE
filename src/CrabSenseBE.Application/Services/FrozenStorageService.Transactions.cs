@@ -631,7 +631,7 @@ public partial class FrozenStorageService
                 if (!transactions.TryGetValue(row.FrozenStorageTransactionId, out var tx) ||
                     tx.Status != FrozenStorageTransactionStatus.Completed || tx.FarmingAreaId != row.FarmingAreaId)
                     return dto;
-                var matching = items.Where(item => tx.Type == FrozenStorageTransactionType.Outbound
+                var matching = items.Where(item => tx.Type is FrozenStorageTransactionType.Outbound or FrozenStorageTransactionType.ExpiryDisposal
                     ? item.OutboundTransactionId == tx.Id
                     : tx.HarvestVoucherId is Guid voucherId &&
                         (vouchersByLine.TryGetValue(item.HarvestLineId, out var linkedVoucher)

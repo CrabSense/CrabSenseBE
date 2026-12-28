@@ -75,7 +75,12 @@ public partial class FrozenStorageService
 
     private static string NewTransactionCode(FrozenStorageTransactionType type)
     {
-        var prefix = type == FrozenStorageTransactionType.Inbound ? "IN" : "OUT";
+        var prefix = type switch
+        {
+            FrozenStorageTransactionType.Inbound => "IN",
+            FrozenStorageTransactionType.ExpiryDisposal => "EXP",
+            _ => "OUT"
+        };
         return $"{prefix}-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}"[..30];
     }
 
