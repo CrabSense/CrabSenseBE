@@ -11,6 +11,8 @@ public interface IDashboardService
         DateTimeOffset? periodEndUtc = null,
         Guid? crabLotId = null,
         CancellationToken ct = default);
+    Task<ApiResponse<DashboardCardPageDto>> GetCardAsync(
+        string card, Guid? farmingAreaId, int page, CancellationToken ct = default);
     Task<ApiResponse<DashboardMetricsDto>> GetMetricsAsync(Guid? farmingAreaId = null, CancellationToken ct = default);
     Task<ApiResponse<List<AiRecommendationDto>>> GetRecommendationsAsync(Guid? farmingAreaId = null, CancellationToken ct = default);
 }

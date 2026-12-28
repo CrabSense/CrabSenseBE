@@ -232,6 +232,7 @@ public sealed class PermissionSuiteTests : IAsyncLifetime
     {
         var list = items as IList<T> ?? items.ToList();
         var repo = new Mock<IRepository<T>>();
+        repo.Setup(r => r.Query()).Returns(() => list.AsQueryable());
         repo.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => list.ToList());
         repo.Setup(r => r.FindAsync(
                 It.IsAny<System.Linq.Expressions.Expression<Func<T, bool>>>(),

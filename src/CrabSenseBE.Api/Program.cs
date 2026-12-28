@@ -189,6 +189,21 @@ builder.Services.AddHealthChecks()
         "postgresql",
         tags: ["ready"]);
 
+// Local UI previews can use a shared database without running a second set of scheduled jobs.
+if (builder.Environment.IsDevelopment()
+    && builder.Configuration.GetValue<bool>("LocalPreview:DisableBackgroundWorkers"))
+{
+    if (builder.Configuration.GetValue<bool>("Database:Bootstrap:Enabled"))
+        throw new InvalidOperationException("Local UI preview requires database bootstrap to be disabled.");
+
+    var workers = builder.Services.Where(service => service.ServiceType == typeof(IHostedService)
+        && service.ImplementationType?.Assembly.GetName().Name?.StartsWith("CrabSenseBE.", StringComparison.Ordinal) == true)
+        .ToArray();
+    foreach (var worker in workers)
+        builder.Services.Remove(worker);
+    Log.Information("Local UI preview: disabled {Count} CrabSense background workers", workers.Length);
+}
+
 var app = builder.Build();
 
 // Trust the scheme only from loopback or the explicitly configured reverse proxy.
