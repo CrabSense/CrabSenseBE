@@ -5,6 +5,7 @@ namespace CrabSenseBE.Application.Interfaces;
 
 public interface IFrozenStorageService
 {
+    Task<ApiResponse> DisposeExpiredLotAsync(Guid id, DisposeExpiredFrozenLotRequest request, CancellationToken ct);
     Task<ApiResponse<Guid>> AssignDispatchAsync(AssignFrozenDispatchRequest request, CancellationToken ct);
     Task<ApiResponse<IReadOnlyList<FrozenDispatchDto>>> ListDispatchesAsync(Guid areaId, CancellationToken ct);
     Task<ApiResponse> CancelDispatchAsync(Guid id, CancelFrozenDispatchRequest request, CancellationToken ct);
