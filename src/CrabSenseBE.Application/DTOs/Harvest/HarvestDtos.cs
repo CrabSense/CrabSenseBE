@@ -391,6 +391,7 @@ public record HarvestAssignmentDetailDto(
 {
     public string? DisplayName { get; init; }
     public string? FarmingAreaName { get; init; }
+    public IReadOnlyList<HarvestCrabLabelDto>? CrabLabels { get; init; }
 }
 
 public record HarvestAssignmentStaffDto(
