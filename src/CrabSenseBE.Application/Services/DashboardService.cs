@@ -36,42 +36,22 @@ public class DashboardService : IDashboardService
                 "Tham số lô cua hoặc khoảng thời gian KPI không hợp lệ.");
         }
 
-        var scope = await ResolveScopeAsync(farmingAreaId, ct);
-        var boxes = scope.Boxes;
-        var crabs = (await _uow.Crabs.GetAllAsync(ct))
-            .Where(c => c.BoxId is Guid bid && scope.BoxIds.Contains(bid))
-            .ToList();
-        var alerts = await FilterAlertsAsync(scope, ct);
-        var devices = scope.Devices;
-
-        var totalBoxes = boxes.Count;
-        var activeBoxes = boxes.Count(b =>
-            string.Equals(b.Status, BoxStatuses.Active, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(b.Status, BoxStatuses.Molting, StringComparison.OrdinalIgnoreCase)
-            || b.IsOccupied);
-        var totalCrabs = crabs.Count;
-        var openAlerts = alerts.Count;
-        var online = devices.Count(d => d.Status == DeviceStatus.Online);
-        var iotPct = devices.Count == 0 ? 0 : Math.Round(online * 100.0 / devices.Count, 1);
-        // ============================================================
-        // MỚI: TÍNH KPI SUMMARY
-        // ============================================================
+        var areaIds = await _areas.SelectionAsync(farmingAreaId, ct);
+        var role = (await _areas.CurrentUserAsync(ct))?.Role;
         var kpiSummary = (await _kpi.CalculateAsync(
-            scope.AreaIds,
-            periodStartUtc?.UtcDateTime,
-            periodEndUtc?.UtcDateTime,
-            crabLotId,
-            ct,
-            includeFrozenInventory: true)).Summary;
+            areaIds, periodStartUtc?.UtcDateTime, periodEndUtc?.UtcDateTime, crabLotId,
+            ct, includeFrozenInventory: true)).Summary;
 
-        return ApiResponse<DashboardOverviewDto>.Ok(new DashboardOverviewDto(
-            totalBoxes,
-            totalCrabs,
-            activeBoxes,
-            openAlerts,
-            iotPct,
-            DateTime.UtcNow,
-            kpiSummary));
+        var cards = new DashboardCards(_uow, areaIds, DateTime.UtcNow);
+        return ApiResponse<DashboardOverviewDto>.Ok(await cards.OverviewAsync(role, kpiSummary, ct));
+    }
+
+    public async Task<ApiResponse<DashboardCardPageDto>> GetCardAsync(
+        string card, Guid? farmingAreaId, int page, CancellationToken ct = default)
+    {
+        var areaIds = await _areas.SelectionAsync(farmingAreaId, ct);
+        var cards = new DashboardCards(_uow, areaIds, DateTime.UtcNow);
+        return ApiResponse<DashboardCardPageDto>.Ok(await cards.PageAsync(card, page, ct));
     }
 
     public async Task<ApiResponse<DashboardMetricsDto>> GetMetricsAsync(

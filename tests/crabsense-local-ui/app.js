@@ -1,6 +1,11 @@
 /* CrabSense local table UI — plain CRUD against localhost API */
 (() => {
   const $ = (id) => document.getElementById(id);
+  function requestJson(fields) {
+    const raw = window.prompt("Nhập JSON cho " + fields);
+    if (!raw?.trim()) throw new Error("Chưa nhập dữ liệu, yêu cầu chưa được gửi.");
+    return JSON.parse(raw);
+  }
   const msg = (t, isErr) => {
     const el = $("msg");
     el.textContent = typeof t === "string" ? t : JSON.stringify(t, null, 2);
@@ -456,14 +461,13 @@
         },
       ],
       create: {
-        legend: "JSON giả lập ESP32 POST /api/iot/sensor-data",
+        legend: "Gửi số đo ESP32 qua POST /api/iot/sensor-data",
         buttonLabel: "Gửi reading (Extra cũng được)",
         fields: [
           {
             key: "_raw",
             label: "JSON reading",
             type: "textarea",
-            def: '{\n  "deviceCode": "ESP32-01",\n  "sensorCode": "TEMP-001",\n  "value": 28.5,\n  "unit": "°C",\n  "measuredAt": "' + new Date().toISOString() + '"\n}',
           },
         ],
         rawPreferred: true,
@@ -900,10 +904,6 @@
             key: "_raw",
             label: "JSON body CreateHarvestVoucherRequest",
             type: "textarea",
-            def:
-              '{\n  "cropBatchId": null,\n  "harvestDate": "' +
-              new Date().toISOString() +
-              '",\n  "notes": "demo harvest",\n  "lines": [\n    { "crabId": null, "weightGram": 250, "grade": "M", "isSoftshell": true, "notes": null },\n    { "crabId": null, "weightGram": 280, "grade": "L", "isSoftshell": false, "notes": null }\n  ]\n}',
           },
           { key: "cropBatchId", label: "cropBatchId (nếu không dùng raw)" },
           { key: "harvestDate", label: "harvestDate", type: "datetime", def: () => new Date().toISOString() },
@@ -912,7 +912,6 @@
             key: "lines",
             label: "lines (JSON array — nếu không dùng raw)",
             type: "textarea",
-            def: '[{"crabId":null,"weightGram":250,"grade":"M","isSoftshell":true}]',
           },
         ],
       },
@@ -1003,7 +1002,7 @@
       create: {
         path: "/api/frozen-lots",
         fields: [
-          { key: "lotCode", label: "lotCode*", required: true, def: () => `FL-${Date.now()}` },
+          { key: "lotCode", label: "lotCode*", required: true },
           { key: "harvestVoucherId", label: "harvestVoucherId" },
           {
             key: "frozenDate",
@@ -1017,18 +1016,16 @@
             label: "expiryDate*",
             type: "datetime",
             required: true,
-            def: () => new Date(Date.now() + 90 * 864e5).toISOString(),
           },
-          { key: "weightKg", label: "weightKg*", type: "number", required: true, def: 10 },
+          { key: "weightKg", label: "weightKg*", type: "number", required: true },
           {
             key: "grade",
             label: "grade",
             type: "select",
             options: ["", "S", "M", "L", "XL"],
-            def: "M",
           },
-          { key: "quantity", label: "quantity*", type: "number", required: true, def: 20 },
-          { key: "storageLocation", label: "storageLocation", def: "Cold-A1" },
+          { key: "quantity", label: "quantity*", type: "number", required: true },
+          { key: "storageLocation", label: "storageLocation" },
         ],
       },
       update: {
@@ -1258,14 +1255,13 @@
         legend: "Thêm kênh (telegram / zalo_oa / push / email / custom)",
         path: "/api/notifications/channels",
         fields: [
-          { key: "channelCode", label: "channelCode* (telegram|zalo_oa|push|email|…)", required: true, def: "telegram" },
-          { key: "displayName", label: "displayName*", required: true, def: "Telegram" },
+          { key: "channelCode", label: "channelCode* (telegram|zalo_oa|push|email|…)", required: true },
+          { key: "displayName", label: "displayName*", required: true },
           { key: "isEnabled", label: "isEnabled", type: "bool", def: false },
           {
             key: "configJson",
             label: "configJson (Telegram: bot_token+chat_id | Zalo: access_token+user_id)",
             type: "textarea",
-            def: '{\n  "bot_token": "",\n  "chat_id": ""\n}',
           },
         ],
       },
@@ -1279,7 +1275,6 @@
             key: "configJson",
             label: "configJson",
             type: "textarea",
-            def: '{\n  "bot_token": "",\n  "chat_id": ""\n}',
           },
         ],
       },
@@ -1289,7 +1284,7 @@
           label: "Test",
           method: "POST",
           path: (id) => `/api/notifications/channels/${id}/test`,
-          body: () => ({ title: "CrabSense test", body: "Test từ Local UI" }),
+          body: () => requestJson("title, body"),
         },
       ],
       extras: [
@@ -1314,18 +1309,14 @@
           needsId: true,
           run: async (api, _f, id, raw) => {
             if (!id) throw new Error("Pick channel id");
-            const body = raw && raw.trim() ? JSON.parse(raw) : { title: "CrabSense test", body: "OK" };
+            const body = raw?.trim() ? JSON.parse(raw) : requestJson("title, body");
             return api("POST", `/api/notifications/channels/${id}/test`, body);
           },
         },
         {
           label: "POST register FCM token",
           run: async (api) =>
-            api("POST", "/api/notifications/register", {
-              token: "demo-fcm-token-" + Date.now(),
-              platform: "android",
-              deviceId: "local-ui-device",
-            }),
+            api("POST", "/api/notifications/register", requestJson("token, platform, deviceId")),
         },
         {
           label: "GET push tokens (current user)",
@@ -1336,19 +1327,8 @@
           run: async (api) => api("GET", "/api/notifications/settings"),
         },
         {
-          label: "PUT notification settings (Telegram stub)",
-          run: async (api) =>
-            api("PUT", "/api/notifications/settings", {
-              pushEnabled: true,
-              telegram: {
-                enabled: false,
-                configJson: JSON.stringify({ bot_token: "", chat_id: "" }),
-              },
-              zalo: {
-                enabled: false,
-                configJson: JSON.stringify({ access_token: "", user_id: "" }),
-              },
-            }),
+          label: "PUT notification settings",
+          run: async (api) => api("PUT", "/api/notifications/settings", requestJson("notification settings")),
         },
         {
           label: "GET v1 notification settings (Mobile alias)",
@@ -1357,11 +1337,7 @@
         {
           label: "POST v1 register FCM (Mobile alias)",
           run: async (api) =>
-            api("POST", "/api/v1/notifications/register", {
-              token: "demo-fcm-v1-" + Date.now(),
-              platform: "android",
-              deviceId: "local-ui-v1",
-            }),
+            api("POST", "/api/v1/notifications/register", requestJson("token, platform, deviceId")),
         },
       ],
     },

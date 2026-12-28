@@ -18,6 +18,12 @@ public class DashboardController : ControllerBase
 
     public DashboardController(IDashboardService dashboard) => _dashboard = dashboard;
 
+    [HttpGet("cards/{card}")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> Card(string card, [FromQuery] Guid? farmingAreaId = null,
+        [FromQuery] int page = 1, CancellationToken ct = default)
+        => Ok(await _dashboard.GetCardAsync(card, farmingAreaId, page, ct));
+
     /// <summary>[READ] Overview totals; optional area and lot scope KPI Summary, period bounds filter its events.</summary>
     [HttpGet("overview")]
     public async Task<IActionResult> Overview(

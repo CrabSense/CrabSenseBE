@@ -25,21 +25,25 @@ public partial class AlertService
 
     private async Task<IQueryable<Alert>> ScopedAsync(Guid? area, CancellationToken ct)
     {
-        if (area.HasValue) await _areas.EnsureAsync(area.Value, manage: false, ct);
-        var scope = await _areas.AreaIdsAsync(ct);
-        var query = _uow.Alerts.Query();
-        if (area.HasValue || scope != null)
+        var scope = await _areas.SelectionAsync(area, ct);
+        return VisibleAlerts(_uow, scope, (await _areas.CurrentUserAsync(ct))?.Role);
+    }
+
+    internal static IQueryable<Alert> VisibleAlerts(IUnitOfWork uow, HashSet<Guid>? scope, UserRole? role)
+    {
+        var query = uow.Alerts.Query();
+        if (scope != null)
         {
-            var ids = area.HasValue ? new[] { area.Value } : scope!.ToArray();
-            var legacySensors = from sensor in _uow.Sensors.Query()
-                                join system in _uow.WaterSystems.Query() on sensor.WaterSystemId equals (Guid?)system.Id
+            var ids = scope.ToArray();
+            var legacySensors = from sensor in uow.Sensors.Query()
+                                join system in uow.WaterSystems.Query() on sensor.WaterSystemId equals (Guid?)system.Id
                                 where system.FarmingAreaId.HasValue && ids.Contains(system.FarmingAreaId.Value)
                                 select sensor.Id;
             query = query.Where(a => a.FarmingAreaId.HasValue ? ids.Contains(a.FarmingAreaId.Value)
                 : a.SensorId.HasValue && legacySensors.Contains(a.SensorId.Value));
         }
-        if ((await _areas.CurrentUserAsync(ct))?.Role == UserRole.FarmStaff)
-            {
+        if (role == UserRole.FarmStaff)
+        {
             var equipmentTypes = NotificationTypeCodes.FarmAdminOnlyDeviceAlertTypes.ToArray();
             query = query.Where(a => a.IncidentType != "crab_molting"
                 && !equipmentTypes.Contains(a.IncidentType));
@@ -78,7 +82,7 @@ public partial class AlertService
         return ApiResponse<IEnumerable<AlertDto>>.Ok(await MapAlertsAsync(await query.ToListAsync(ct), ct));
     }
 
-    private static IQueryable<Alert> Open(IQueryable<Alert> query) =>
+    internal static IQueryable<Alert> Open(IQueryable<Alert> query) =>
         query.Where(a => a.Status == AlertStatus.Active || a.Status == AlertStatus.Acknowledged ||
             a.Status == AlertStatus.InProgress);
 

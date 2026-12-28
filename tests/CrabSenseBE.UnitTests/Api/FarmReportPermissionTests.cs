@@ -201,7 +201,7 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
             new CrabLotArea { CrabLotId = LotC, FarmingAreaId = AreaA }
         }));
         uow.Setup(u => u.Crabs).Returns(ListRepo(crabs, queryable: true));
-        uow.Setup(u => u.CrabBoxAllocations).Returns(ListRepo(Array.Empty<CrabBoxAllocation>()));
+        uow.Setup(u => u.CrabBoxAllocations).Returns(ListRepo(Array.Empty<CrabBoxAllocation>(), queryable: true));
         uow.Setup(u => u.CrabStatusHistories).Returns(ListRepo(crabStatusHistories, queryable: true));
         uow.Setup(u => u.CrabMortalityRecords).Returns(ListRepo(Array.Empty<CrabMortalityRecord>(), queryable: true));
         uow.Setup(u => u.CrabHarvestHistories).Returns(ListRepo(harvestHistories, queryable: true));
@@ -209,10 +209,10 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         uow.Setup(u => u.HarvestLines).Returns(ListRepo(Array.Empty<HarvestLine>()));
         uow.Setup(u => u.HarvestApprovedLines).Returns(ListRepo(Array.Empty<HarvestApprovedLine>()));
         uow.Setup(u => u.MoltingRecords).Returns(ListRepo(moltingRecords, queryable: true));
-        uow.Setup(u => u.WaterSystems).Returns(ListRepo(Array.Empty<WaterSystem>()));
-        uow.Setup(u => u.Sensors).Returns(ListRepo(Array.Empty<Sensor>()));
-        uow.Setup(u => u.Devices).Returns(ListRepo(Array.Empty<Device>()));
-        uow.Setup(u => u.Alerts).Returns(ListRepo(Array.Empty<Alert>()));
+        uow.Setup(u => u.WaterSystems).Returns(ListRepo(Array.Empty<WaterSystem>(), queryable: true));
+        uow.Setup(u => u.Sensors).Returns(ListRepo(Array.Empty<Sensor>(), queryable: true));
+        uow.Setup(u => u.Devices).Returns(ListRepo(Array.Empty<Device>(), queryable: true));
+        uow.Setup(u => u.Alerts).Returns(ListRepo(Array.Empty<Alert>(), queryable: true));
         uow.Setup(u => u.FrozenLots).Returns(ListRepo(new[]
         {
             new FrozenLot
@@ -417,6 +417,28 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
             failures.Add($"Dashboard phải chỉ đếm hộp khu A. {overviewBody}");
 
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
+    [Fact]
+    public async Task Dashboard_details_limit_rows_to_the_assigned_area_and_require_farm_admin()
+    {
+        const string path = "/api/dashboard/cards/boxes";
+        using var allowed = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, path, null);
+        using var outside = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaB}", null);
+        using var manager = await Send(AppRoles.FarmManager, ManagerA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaA}", null);
+        using var invalid = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?page=0", null);
+
+        Assert.Equal(200, (int)allowed.StatusCode);
+        Assert.Equal(403, (int)outside.StatusCode);
+        Assert.Equal(403, (int)manager.StatusCode);
+        Assert.Equal(400, (int)invalid.StatusCode);
+        using var json = System.Text.Json.JsonDocument.Parse(await allowed.Content.ReadAsStringAsync());
+        var only = Assert.Single(json.RootElement.GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal(AreaA, only.GetProperty("areaId").GetGuid());
+        Assert.Equal(BoxA, only.GetProperty("id").GetGuid());
     }
 
     [Fact]
