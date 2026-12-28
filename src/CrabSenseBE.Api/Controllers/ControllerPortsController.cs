@@ -131,7 +131,7 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
             p.CommissioningStatus == "Verified" && bindings.Count(c => c.ControllerPortId == p.Id &&
             c.RelayChannel == p.Channel.Value.ToString()) == 1).Select(p => p.Channel!.Value).ToArray();
         return Ok(ApiResponse<object>.Ok(new { configVersion = device.CapabilityVersion, ports = existing.Select(Map),
-            boundOutputChannels = bound, hardwareControlDisabled = HardwareControlGuard.IsDisabled(configuration) }));
+            boundOutputChannels = bound, hardwareControlDisabled = HardwareControlGuard.IsRelayDisabled(configuration, device.DeviceCode) }));
     }
 
     [HttpPost("water-inventory")]
@@ -265,7 +265,7 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
         var equipment = await uow.RasComponents.FindAsync(x => x.RelayDeviceId == id, ct);
         var sensors = await uow.Sensors.FindAsync(x => x.DeviceId == id, ct);
         return Ok(ApiResponse<object>.Ok(new { deviceId = id, device.DeviceCode, device.CapabilityVersion,
-            device.HardwareModel, hardwareControlDisabled = HardwareControlGuard.IsDisabled(configuration),
+            device.HardwareModel, hardwareControlDisabled = HardwareControlGuard.IsRelayDisabled(configuration, device.DeviceCode),
             ports = ports.OrderBy(p => p.PortCode).Select(Map),
             equipment = equipment.Select(x => new { x.Id, x.Name, x.RelayChannel, x.ControllerPortId }),
             sensors = sensors.Select(x => new { x.Id, x.SensorCode, x.SensorType, x.ControllerPortId, x.BusPortId, x.BusAddress, x.BusRegister }) }));

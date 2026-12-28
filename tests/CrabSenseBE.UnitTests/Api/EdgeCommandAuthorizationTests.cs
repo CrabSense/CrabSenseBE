@@ -181,6 +181,17 @@ public sealed class EdgeCommandAuthorizationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FarmAdministrator_CanControlOnlyAnExplicitlyEnabledRelayDevice()
+    {
+        _app.Configuration["EdgeSync:RelayControlDevices:0"] = "device-a";
+        using var allowed = await Enqueue(_admin, "device-a");
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        using var denied = await Enqueue(_admin, "device-b");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Single(_commands);
+    }
+
+    [Fact]
     public async Task LegacyFirmware_CannotPollOrderedCommands()
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/edge/commands/pending?deviceCode=device-a");

@@ -14,8 +14,8 @@ concurrency:
 jobs:
   deploy:
     name: Publish & Deploy to VPS
-    # Generic edge control and RAS automation stay locked. Supervised WaterBench
-    # commands require the explicit station, kiosk and two-board binding below.
+    # Generic edge control and RAS automation stay locked. A518 has its own
+    # signed SSR command path. Supervised WaterBench retains its station scope.
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -165,6 +165,7 @@ jobs:
                   origins.append(origin)
           d['AllowedOrigins']=origins
           d.setdefault('EdgeSync', {})['ControlDisabled']=True
+          d['EdgeSync']['RelayControlDevices']=['CrabSense-A518']
           # An absent deployment grant must remove any stale station scope.
           import os, re, uuid
           bench = d.setdefault('WaterBench', {})

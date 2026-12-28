@@ -11,6 +11,19 @@ public static class HardwareControlGuard
     public static bool IsDisabled(IConfiguration? configuration) =>
         configuration?.GetValue("EdgeSync:ControlDisabled", false) ?? false;
 
+    public static bool IsExplicitRelayDevice(IConfiguration? configuration, string deviceCode) =>
+        configuration?.GetSection("EdgeSync:RelayControlDevices")
+            .Get<string[]>()?.Contains(deviceCode, StringComparer.OrdinalIgnoreCase) ?? false;
+
+    public static bool IsRelayDisabled(IConfiguration? configuration, string deviceCode) =>
+        IsDisabled(configuration) && !IsExplicitRelayDevice(configuration, deviceCode);
+
+    public static void RequireRelayEnabled(IConfiguration? configuration, string deviceCode)
+    {
+        if (IsRelayDisabled(configuration, deviceCode))
+            throw new AppException("Relay control is disabled for this device.", 503);
+    }
+
     public static bool IsRailDisabled(IConfiguration? configuration, bool linkedHardwareRail) =>
         IsDisabled(configuration) && (!linkedHardwareRail
             || configuration?.GetValue("EdgeSync:RailControlEnabled", false) != true);

@@ -194,7 +194,7 @@ public sealed class DeviceMonitoringController(AppDbContext db,Microsoft.Extensi
                 .Select(x=>new{x.Id,x.PortCode,x.PortType,x.Channel,x.Gpio,x.IsPresent,x.ConfigVersion,x.ReportedOn,x.CommissioningStatus,x.LastReportedAt}).ToListAsync(ct);
             var commands=await db.EdgeCommands.AsNoTracking().Where(x=>x.DeviceCode==d.DeviceCode).OrderByDescending(x=>x.CreatedAt).ThenBy(x=>x.Id).Take(50)
                 .Select(x=>new{x.Id,x.Channel,x.Command,x.Status,x.CreatedAt,x.DeliveredAt,x.AcknowledgedAt,x.FailedAt,x.ExpiresAt,x.AttemptCount,x.InventoryRevision}).ToListAsync(ct);
-            extra=new{d.CapabilityVersion,d.HardwareModel,d.RssiDbm,d.BatteryLevel,d.ControllerCommandStorageReady,d.ControllerSensorReadSupported,d.ControllerRssiDbm,d.ControllerFreeHeapBytes,d.ControllerUptimeSeconds,d.ControllerHealthAt,controllerHealthFresh=d.ControllerHealthAt>=now.AddMinutes(-3),hardwareControlDisabled=CrabSenseBE.Application.Services.HardwareControlGuard.IsDisabled(config),ports,commands};
+            extra=new{d.CapabilityVersion,d.HardwareModel,d.RssiDbm,d.BatteryLevel,d.ControllerCommandStorageReady,d.ControllerSensorReadSupported,d.ControllerRssiDbm,d.ControllerFreeHeapBytes,d.ControllerUptimeSeconds,d.ControllerHealthAt,controllerHealthFresh=d.ControllerHealthAt>=now.AddMinutes(-3),hardwareControlDisabled=CrabSenseBE.Application.Services.HardwareControlGuard.IsRelayDisabled(config,d.DeviceCode),ports,commands};
         }else if(type=="sensor"){
             var s=await db.Sensors.AsNoTracking().SingleAsync(x=>x.Id==id,ct);
             var calibration=await db.SensorCalibrations.AsNoTracking().Where(x=>x.SensorId==id).OrderByDescending(x=>x.PerformedAt).Select(x=>new{x.PerformedAt,x.Result,x.Method}).FirstOrDefaultAsync(ct);

@@ -15,8 +15,14 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
     private readonly FarmAreaScope _areas;
     private readonly ICurrentUserService? _currentUser;
     private readonly IConfiguration? _configuration;
-
     private void RequireHardwareControl() => HardwareControlGuard.RequireEnabled(_configuration);
+    private void RequireAnyRelayEnabled()
+    {
+        if (HardwareControlGuard.IsDisabled(_configuration) &&
+            !(_configuration?.GetSection("EdgeSync:RelayControlDevices").GetChildren().Any() ?? false))
+            HardwareControlGuard.RequireEnabled(_configuration);
+    }
+
     private readonly int _maxAttempts;
     private readonly TimeSpan _commandTtl;
     private readonly TimeSpan _leaseDuration;
@@ -49,7 +55,7 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
         Guid actorId,
         CancellationToken ct = default)
     {
-        RequireHardwareControl();
+        RequireAnyRelayEnabled();
         if (actorId == Guid.Empty
             || _currentUser is null
             || !_currentUser.IsAuthenticated
@@ -57,8 +63,11 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
             throw AppException.Unauthorized("Không xác định được người gửi lệnh.");
 
         var actor = await _areas.CurrentUserAsync(ct);
-        if (actor?.Role is not (UserRole.FarmManager or UserRole.FarmStaff))
-            throw AppException.Forbidden("Chỉ Farm Manager hoặc Farm Staff được điều khiển relay.");
+        if (actor?.Role is not (UserRole.FarmManager or UserRole.FarmStaff or UserRole.FarmAdministrator or UserRole.SystemAdministrator))
+            throw AppException.Forbidden("Tài khoản này không được điều khiển relay.");
+        if (actor.Role is UserRole.FarmAdministrator or UserRole.SystemAdministrator &&
+            !HardwareControlGuard.IsExplicitRelayDevice(_configuration, request.DeviceCode?.Trim() ?? ""))
+            throw AppException.Forbidden("Quản trị viên chỉ điều khiển controller được bật riêng.");
         return await EnqueueCoreAsync(
             request, actorId, "manual", requiredAreaId: null, ct);
     }
@@ -69,7 +78,7 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
         string automationSource,
         CancellationToken ct = default)
     {
-        RequireHardwareControl();
+        RequireAnyRelayEnabled();
         if (farmingAreaId == Guid.Empty)
             throw AppException.Forbidden("Automation phải xác định FarmingArea.");
         if (string.IsNullOrWhiteSpace(automationSource))
@@ -99,6 +108,7 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
 
         var device = await _uow.Devices.FirstOrDefaultAsync(d => d.DeviceCode == deviceCode, ct)
             ?? throw AppException.NotFound($"Device '{deviceCode}'");
+        HardwareControlGuard.RequireRelayEnabled(_configuration, deviceCode);
         var deviceAreaId = await ResolveDeviceAreaAsync(device, ct);
         if (actorId is Guid userId)
         {
@@ -109,8 +119,8 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
         else if (requiredAreaId != deviceAreaId)
             throw AppException.Forbidden(
                 "Automation không được điều khiển thiết bị ngoài khu nguồn.");
-        if (device.Status != DeviceStatus.Online
-            || device.EdgeState is not ("Approved" or "Online"))
+        if (command == "on" && (device.Status != DeviceStatus.Online
+            || device.EdgeState is not ("Approved" or "Online")))
             throw AppException.Conflict("Thiết bị chưa online hoặc chưa được phê duyệt.");
 
         var channel = command == "alloff" || string.IsNullOrWhiteSpace(request.Channel) ? null : request.Channel.Trim();
@@ -122,15 +132,10 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
             if (device.CapabilityVersion > 0)
             {
                 var port = await ControllerPortPolicy.ResolveOutputAsync(_uow, device, channel, null, ct, checkBinding: false);
-                if (port is null || port.LastReportedAt < DateTime.UtcNow.AddMinutes(-2))
+                if (port is null || (command == "on" && port.LastReportedAt < DateTime.UtcNow.AddMinutes(-2)))
                     throw AppException.Conflict("Port inventory is stale.");
                 channel = port.Channel!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                // Safe-off can address an unbound current output. ON preserves
-                // main's physical commissioning and exact RAS binding requirement.
-                if (command == "on" && (port.CommissioningStatus != "Verified" ||
-                    !await _uow.RasComponents.AnyAsync(x => x.ControllerPortId == port.Id &&
-                        x.RelayDeviceId == device.Id && x.RelayChannel == channel, ct)))
-                    throw AppException.Conflict("Port chưa được nghiệm thu điều khiển.");
+                // Manual relay control uses the controller's current output inventory.
             }
             else if (!await _uow.RasComponents.AnyAsync(x => x.RelayDeviceId == device.Id && x.RelayChannel == channel, ct))
                 throw AppException.BadRequest("Channel không thuộc thiết bị này.");
@@ -197,10 +202,11 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
         string leaseHolder,
         CancellationToken ct = default)
     {
-        RequireHardwareControl();
+        RequireAnyRelayEnabled();
         var code = deviceCode?.Trim();
         if (string.IsNullOrWhiteSpace(code))
             throw AppException.BadRequest("deviceCode is required.");
+        HardwareControlGuard.RequireRelayEnabled(_configuration, code);
 
         if (string.IsNullOrWhiteSpace(leaseHolder))
             throw AppException.Unauthorized("Không xác định được edge credential.");
@@ -257,10 +263,7 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
                     var port = await _uow.ControllerPorts.FirstOrDefaultAsync(p => p.DeviceId == inventoryDevice!.Id
                         && p.IsPresent && p.ConfigVersion == inventoryDevice.CapabilityVersion
                         && p.PortType == "DIGITAL_OUTPUT" && p.Channel == number, ct);
-                    allowed = port is not null && port.LastReportedAt >= now.AddMinutes(-2)
-                        && (command.Command == "off" || (command.Command == "on" && port.CommissioningStatus == "Verified"
-                            && await _uow.RasComponents.AnyAsync(x => x.ControllerPortId == port.Id
-                                && x.RelayDeviceId == inventoryDevice!.Id && x.RelayChannel == command.Channel, ct)));
+                    allowed = port is not null && (command.Command != "on" || port.LastReportedAt >= now.AddMinutes(-2));
                 }
                 if (allowed && command.RequestSource.StartsWith(RasSource, StringComparison.Ordinal))
                     allowed = await StillBoundAsync(inventoryDevice!, command, ct);
@@ -310,9 +313,10 @@ public sealed partial class EdgeCommandService : IEdgeCommandService
         CancellationToken ct = default,
         bool requireDeliveryAttemptId = false)
     {
-        RequireHardwareControl();
+        RequireAnyRelayEnabled();
         var command = await _uow.EdgeCommands.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("EdgeCommand");
+        HardwareControlGuard.RequireRelayEnabled(_configuration, command.DeviceCode);
         var status = request.Status?.Trim().ToLowerInvariant();
         if (status is not ("acknowledged" or "failed"))
             throw AppException.BadRequest("Status must be acknowledged or failed.");
