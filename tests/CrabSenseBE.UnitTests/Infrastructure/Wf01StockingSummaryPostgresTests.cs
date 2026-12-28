@@ -968,7 +968,7 @@ public async Task CT08_05_CorrectionPersistenceFailure_RemainsAtomic()
         var before = await CaptureSummaryStateAsync(scenario, ct);
 
         var review = await ReadReviewAsync(scenario, ct);
-        Assert.Equal("PendingApproval", review.LotStatus);
+        Assert.Equal("Allocating", review.LotStatus);
         Assert.Equal("SummarySubmitted", review.AssignmentStatus);
         Assert.Equal("Submitted", review.Summary!.Status);
         Assert.Equal("Valid", review.Validity.Status);
@@ -1625,7 +1625,7 @@ public async Task CT08_05_CorrectionPersistenceFailure_RemainsAtomic()
         Assert.Equal(revision2.Id, resubmitted.SummaryId);
         Assert.Equal(2, resubmitted.Revision);
         Assert.Equal("Submitted", resubmitted.SummaryStatus);
-        Assert.Equal("PendingApproval", resubmitted.LotStatus);
+        Assert.Equal("Allocating", resubmitted.LotStatus);
         Assert.Equal("SummarySubmitted", resubmitted.AssignmentStatus);
 
         Assert.Equal(
@@ -2488,7 +2488,7 @@ public async Task CT08_05_CorrectionPersistenceFailure_RemainsAtomic()
 
         var submitted = await SeedSubmittedAsync(draft.Id, ct);
 
-        Assert.Equal("PendingApproval", submitted.LotStatus);
+        Assert.Equal("Allocating", submitted.LotStatus);
         Assert.Equal("SummarySubmitted", submitted.AssignmentStatus);
         Assert.Equal("Submitted", submitted.SummaryStatus);
 
@@ -2559,7 +2559,7 @@ public async Task CT08_05_CorrectionPersistenceFailure_RemainsAtomic()
         var afterFailedReviews =
             await ReadReviewAsync(scenario, ct);
 
-        Assert.Equal("PendingApproval",
+        Assert.Equal("Allocating",
             afterFailedReviews.LotStatus);
 
         Assert.Equal("SummarySubmitted",

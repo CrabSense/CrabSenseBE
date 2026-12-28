@@ -101,11 +101,11 @@ public sealed class CrabLotInspectionServiceTests
 
         var rows = new[]
         {
-            new FarmingRow { Id = Guid.NewGuid(), FarmingAreaId = _areaA },
-            new FarmingRow { Id = Guid.NewGuid(), FarmingAreaId = _areaB }
+            new FarmingRow { Id = Guid.NewGuid(), FarmingAreaId = _areaA, IsActive = true, Status = FarmStatus.Active },
+            new FarmingRow { Id = Guid.NewGuid(), FarmingAreaId = _areaB, IsActive = true, Status = FarmStatus.Active }
         };
         var boxes = rows.SelectMany(row => Enumerable.Range(0, 100)
-            .Select(_ => new Box { Id = Guid.NewGuid(), FarmingRowId = row.Id })).ToArray();
+            .Select(_ => new Box { Id = Guid.NewGuid(), FarmingRowId = row.Id, Status = "empty" })).ToArray();
         _uow.Setup(x => x.FarmingRows).Returns(AuthorizationRepository(() => rows).Object);
         _uow.Setup(x => x.Boxes).Returns(AuthorizationRepository(() => boxes).Object);
 
@@ -203,6 +203,11 @@ public sealed class CrabLotInspectionServiceTests
                 AuthorizationRepository(
                     () => Array.Empty<Crab>()).Object);
 
+        _uow.Setup(unit => unit.CrabLotStockingAssignments)
+            .Returns(AuthorizationRepository(() => Array.Empty<CrabLotStockingAssignment>()).Object);
+        _uow.Setup(unit => unit.CrabBoxAllocations)
+            .Returns(AuthorizationRepository(() => Array.Empty<CrabBoxAllocation>()).Object);
+
         _uow.Setup(
                 unit => unit.MediaAssets)
             .Returns(
@@ -244,7 +249,7 @@ public sealed class CrabLotInspectionServiceTests
 
     // CT-04-01
     [Fact]
-    public async Task DirectInspection_Good_AcceptsReportAndTransitionsLotToAllocating()
+    public async Task DirectInspection_Good_AcceptsReportAndTransitionsLotToPendingStocking()
     {
         var request =
             new CreateDirectCrabLotInspectionRequest
@@ -277,7 +282,7 @@ public sealed class CrabLotInspectionServiceTests
         data.Result.Should().Be("Good");
 
         data.CrabLotStatus.Should()
-            .Be(CrabLotStatuses.Allocating);
+            .Be(CrabLotStatuses.PendingStocking);
 
         data.DeclaredQuantity.Should().Be(100);
 
@@ -381,7 +386,7 @@ public sealed class CrabLotInspectionServiceTests
         _lot.Condition.Should().Be("Average");
 
         _lot.Status.Should()
-            .Be(CrabLotStatuses.Allocating);
+            .Be(CrabLotStatuses.PendingStocking);
 
         _lot.StockedAt.Should().BeNull();
 
@@ -403,7 +408,8 @@ public sealed class CrabLotInspectionServiceTests
             {
                 ActualQuantity = 80,
                 ActualDeadOnArrival = 80,
-                Result = "Bad"
+                Result = "Bad",
+                ConditionNotes = "Cua chết khi kiểm tra."
             };
 
         var response =
@@ -436,9 +442,9 @@ public sealed class CrabLotInspectionServiceTests
 
         data.ActualLiveQuantity.Should().Be(0);
 
-        // Optional notes and rejection reasons may be omitted.
+        // The rejection reason remains optional.
 
-        data.ConditionNotes.Should().BeNull();
+        data.ConditionNotes.Should().Be("Cua chết khi kiểm tra.");
 
         data.RejectionReason.Should().BeNull();
 
@@ -470,7 +476,7 @@ public sealed class CrabLotInspectionServiceTests
 
         report.RevisionNumber.Should().Be(1);
 
-        report.ConditionNotes.Should().BeEmpty();
+        report.ConditionNotes.Should().Be("Cua chết khi kiểm tra.");
 
         report.RejectionReason.Should().BeNull();
 
@@ -492,6 +498,35 @@ public sealed class CrabLotInspectionServiceTests
         _lot.ConcurrencyVersion.Should().Be(1u);
 
         VerifySuccessfulPersistence();
+    }
+
+    [Theory]
+    [InlineData("Bad", 0, null)]
+    [InlineData("Bad", 0, "   ")]
+    [InlineData("Good", 1, null)]
+    [InlineData("Good", 1, "   ")]
+    public async Task DirectInspection_RequiresNotesForBadOrInjured(
+        string result, int injured, string? notes)
+    {
+        Func<Task> submit = () => _service.CreateDirectInspectionAsync(
+            _lot.Id,
+            new CreateDirectCrabLotInspectionRequest
+            {
+                ActualQuantity = 5,
+                ActualDeadOnArrival = 0,
+                Result = result,
+                HealthyQuantity = 5 - injured,
+                WeakQuantity = 0,
+                InjuredQuantity = injured,
+                AcceptedQuantity = 5,
+                ConditionNotes = notes
+            });
+
+        var failure = await submit.Should().ThrowAsync<AppException>();
+        failure.Which.StatusCode.Should().Be(400);
+        failure.Which.Message.Should().Be("Vui lòng ghi rõ thương tích hoặc lý do không đạt.");
+        _createdReports.Should().BeEmpty();
+        _createdAssignments.Should().BeEmpty();
     }
 
     // CT-04-03
@@ -849,7 +884,7 @@ public async Task StaffInspection_AssignAndReassign_PreservesTaskIdentityAndRevo
     _createdReports.Should().BeEmpty();
 
     _lot.Status.Should().Be(
-        CrabLotStatuses.Pending);
+        CrabLotStatuses.Inspecting);
 
     _lot.ConcurrencyVersion.Should().Be(1u);
 
@@ -982,7 +1017,7 @@ public async Task StaffInspection_AssignAndReassign_PreservesTaskIdentityAndRevo
         .Should().Be(assignmentId);
 
     _lot.Status.Should().Be(
-        CrabLotStatuses.Pending);
+        CrabLotStatuses.Inspecting);
 
     VerifyStaffInspectionPreservedInboundData();
 
@@ -1169,7 +1204,7 @@ public async Task StaffInspection_UnauthorizedActorsAndStaleVersions_AreRejected
         CrabLotInspectionAssignmentStatus.Assigned);
 
     _lot.Status.Should().Be(
-        CrabLotStatuses.Pending);
+        CrabLotStatuses.Inspecting);
 
     _lot.ConcurrencyVersion.Should().Be(1u);
 
@@ -1181,6 +1216,30 @@ public async Task StaffInspection_UnauthorizedActorsAndStaleVersions_AreRejected
         unit => unit.SaveChangesAsync(
             It.IsAny<CancellationToken>()),
         Times.Once);
+}
+
+[Fact]
+public async Task ManagerTakesOverUnsubmittedLegacyInspection()
+{
+    SetupStaffInspectionAuthorization();
+    var previous = await AssignInspectionForTestAsync(_staffAId);
+    SetInspectionActor(_managerId);
+
+    var inspected = await _service.CreateDirectInspectionAsync(_lot.Id,
+        new CreateDirectCrabLotInspectionRequest
+        {
+            ActualQuantity = 97,
+            ActualDeadOnArrival = 5,
+            Result = "Good"
+        });
+
+    inspected.Data!.InspectionMode.Should().Be("SelfInspection");
+    inspected.Data.CrabLotStatus.Should().Be(CrabLotStatuses.PendingStocking);
+    _createdAssignments.Should().ContainSingle();
+    var report = _createdReports.Should().ContainSingle().Which;
+    report.InspectionAssignmentId.Should().Be(previous.Assignment!.Id);
+    report.InspectorUserId.Should().Be(_managerId);
+    report.RevisionNumber.Should().Be(1);
 }
 
 // WF05-T03
@@ -1217,7 +1276,7 @@ public async Task StaffInspection_RequestChanges_ClosesStaffTaskAndAllowsManager
     review.Assignment!.Status.Should().Be("Completed");
     review.Assignment.ConcurrencyVersion.Should().Be(2L);
     review.LatestReport.ConcurrencyVersion.Should().Be(1L);
-    _lot.Status.Should().Be(CrabLotStatuses.Pending);
+    _lot.Status.Should().Be(CrabLotStatuses.Inspecting);
     _createdReports.Should().ContainSingle();
 
     SetInspectionActor(_staffAId);
@@ -1276,7 +1335,7 @@ public async Task StaffInspection_RequestChanges_ClosesStaffTaskAndAllowsManager
     managerInspection.Success.Should().BeTrue();
     managerInspection.Data!.InspectionMode.Should().Be("SelfInspection");
     managerInspection.Data.AssignmentStatus.Should().Be("Completed");
-    managerInspection.Data.CrabLotStatus.Should().Be(CrabLotStatuses.Allocating);
+    managerInspection.Data.CrabLotStatus.Should().Be(CrabLotStatuses.PendingStocking);
     managerInspection.Data.ActualLiveQuantity.Should().Be(92);
 
     var managerReport = _createdReports.Single(
@@ -1307,7 +1366,7 @@ public async Task StaffInspection_RequestChanges_ClosesStaffTaskAndAllowsManager
     managerRead.Data.Reports[1].Id.Should().Be(staffReportId);
 
     _createdAssignments.Should().ContainSingle();
-    _lot.Status.Should().Be(CrabLotStatuses.Allocating);
+    _lot.Status.Should().Be(CrabLotStatuses.PendingStocking);
     _lot.ConcurrencyVersion.Should().Be(4u);
     VerifyStaffInspectionPreservedInboundData();
 
@@ -1318,7 +1377,7 @@ public async Task StaffInspection_RequestChanges_ClosesStaffTaskAndAllowsManager
 }
 // WF05-T04
 [Fact]
-public async Task StaffInspection_AcceptGood_CompletesAssignmentAndTransitionsLotToAllocating()
+public async Task StaffInspection_AcceptGood_CompletesAssignmentAndTransitionsLotToPendingStocking()
 {
     var graph =
         SetupStaffInspectionAuthorization();
@@ -1399,7 +1458,7 @@ public async Task StaffInspection_AcceptGood_CompletesAssignmentAndTransitionsLo
                 "The inspection result has been verified.");
 
     accepted.CrabLotStatus.Should().Be(
-        CrabLotStatuses.Allocating);
+        CrabLotStatuses.PendingStocking);
 
     accepted.Assignment!.Status
         .Should().Be("Completed");
@@ -1456,7 +1515,7 @@ public async Task StaffInspection_AcceptGood_CompletesAssignmentAndTransitionsLo
     report.ActualDeadOnArrival.Should().Be(3);
 
     _lot.Status.Should().Be(
-        CrabLotStatuses.Allocating);
+        CrabLotStatuses.PendingStocking);
 
     _lot.ConcurrencyVersion.Should().Be(3u);
 
@@ -1491,7 +1550,7 @@ public async Task StaffInspection_AcceptGood_CompletesAssignmentAndTransitionsLo
         .Should().Be("Accepted");
 
     completedRead.Data.CrabLotStatus
-        .Should().Be(CrabLotStatuses.Allocating);
+        .Should().Be(CrabLotStatuses.PendingStocking);
 
     VerifyStaffInspectionPreservedInboundData();
 
@@ -2031,7 +2090,7 @@ private void VerifyStaffInspectionPreservedInboundData()
             new(b.Version, 60, 10, "Bad", "Quality", 30, 20, 0), default);
         b.Status.Should().Be("Accepted");
         b.Disposition.Should().BeNull();
-        _lot.Status.Should().Be(CrabLotStatuses.Pending);
+        _lot.Status.Should().Be(CrabLotStatuses.Inspecting);
         var duplicate = () => _service.ConfirmManagerAreaInspectionAsync(_lot.Id, _areaB,
             new(b.Version, 60, 10, "Bad", "Quality", 30, 20, 0), default);
         (await duplicate.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(409);
@@ -2105,7 +2164,7 @@ private void VerifyStaffInspectionPreservedInboundData()
             It.IsAny<CancellationToken>(),
             It.Is<IReadOnlyCollection<Guid>?>(ids => ids != null && ids.Count == 1 && ids.Contains(_staffAId))),
             Times.Never);
-        _lot.Status.Should().Be(CrabLotStatuses.Pending);
+        _lot.Status.Should().Be(CrabLotStatuses.Inspecting);
         await _service.AssignAreaInspectionAsync(_lot.Id, _areaB, new(_managerId, second.Version), default);
         SetInspectionActor(_staffBId);
         var formerStaff = () => _service.SubmitAreaInspectionAsync(second.Id,
@@ -2115,7 +2174,7 @@ private void VerifyStaffInspectionPreservedInboundData()
         await _service.SubmitManagerAreaInspectionAsync(_lot.Id, _areaB,
             new(second.Version, 60, 0, "Good", null, 60, 0, 0), default);
         await _service.ReviewAreaInspectionAsync(_lot.Id, _areaB, new(second.Version, true, null), default);
-        _lot.Status.Should().Be(CrabLotStatuses.Allocating);
+        _lot.Status.Should().Be(CrabLotStatuses.PendingStocking);
         _createdReports.Should().ContainSingle().Which.ActualQuantity.Should().Be(100);
         _createdReports.Single().ActualDeadOnArrival.Should().Be(1);
     }
@@ -2147,14 +2206,14 @@ private void VerifyStaffInspectionPreservedInboundData()
         await _service.SubmitManagerAreaInspectionAsync(_lot.Id, _areaB,
             new(b.Version, 60, 10, "Bad", "Quality", 30, 20, 0), default);
         await _service.ReviewAreaInspectionAsync(_lot.Id, _areaB, new(b.Version, true, null), default);
-        _lot.Status.Should().Be(CrabLotStatuses.Pending);
+        _lot.Status.Should().Be(CrabLotStatuses.Inspecting);
         var invalid = () => _service.DecideAreaInspectionAsync(_lot.Id, _areaB,
             new(b.Version, "Partial", 51, "Quality"), default);
         (await invalid.Should().ThrowAsync<AppException>()).Which.StatusCode.Should().Be(400);
         await _service.DecideAreaInspectionAsync(_lot.Id, _areaB,
             new(b.Version, "Partial", 30, "Quality"), default);
         b.AcceptedLiveQuantity.Should().Be(30);
-        _lot.Status.Should().Be(CrabLotStatuses.Allocating);
+        _lot.Status.Should().Be(CrabLotStatuses.PendingStocking);
         _createdReports.Should().ContainSingle().Which.ActualLiveQuantity.Should().Be(70);
     }
 

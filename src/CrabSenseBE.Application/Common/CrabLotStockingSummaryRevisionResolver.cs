@@ -408,7 +408,7 @@ internal static class CrabLotStockingSummaryRevisionResolver
                 EnsureStartedWorkflow(lot, assignment);
 
                 if (lot.Status !=
-                        CrabLotStatuses.PendingApproval ||
+                        CrabLotStatuses.Allocating ||
                     lot.ClosedAt.HasValue ||
                     pendingSubmission is null ||
                     workingDraft is not null ||

@@ -29,7 +29,7 @@ internal sealed record AcceptedCrabLotInspectionContext(
         Assignment.AssignedByUserId;
 
     public int TargetQuantity =>
-        Report.ActualLiveQuantity;
+        Report.StockingQuantity;
 }
 
 /// <summary>
@@ -443,7 +443,7 @@ internal sealed class CrabLotAcceptedInspectionResolver
     {
         if (report.Status !=
                 CrabLotInspectionReportStatus.Accepted ||
-            report.Result != CrabLotInspectionResult.Good)
+            report.StockingQuantity <= 0 || report.StockingQuantity > report.ActualLiveQuantity)
         {
             throw AppException.Conflict(
                 "Stocking requires an accepted Good inspection report.");

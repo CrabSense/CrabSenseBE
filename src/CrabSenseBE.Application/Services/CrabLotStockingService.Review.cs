@@ -239,14 +239,6 @@ public sealed partial class CrabLotStockingService
         var assignment = context.Assignment;
         var summary = context.Summary;
 
-        if (!CrabLotWorkflowRules.CanTransition(
-                lot,
-                CrabLotStatuses.Allocating))
-        {
-            throw AppException.Conflict(
-                "The crab lot cannot return to Allocating.");
-        }
-
         var rejectionReason = request.ReviewNotes;
 
         if (string.IsNullOrWhiteSpace(rejectionReason))
@@ -431,9 +423,7 @@ public sealed partial class CrabLotStockingService
         }
 
         if (lot.ClosedAt.HasValue ||
-            !CrabLotWorkflowRules.CanTransition(
-                lot,
-                nextLotStatus))
+            (!rejected && !CrabLotWorkflowRules.CanTransition(lot, nextLotStatus)))
         {
             throw AppException.Conflict(
                 "The resulting crab lot transition " +
@@ -479,7 +469,7 @@ public sealed partial class CrabLotStockingService
             assignment,
             $"SummaryId={summary.Id}; " +
             $"Revision={summary.Revision}; " +
-            "PreviousLotStatus=PendingApproval; " +
+            "PreviousLotStatus=Allocating; " +
             "PreviousAssignmentStatus=SummarySubmitted; " +
             "PreviousSummaryStatus=Submitted; " +
             $"SummaryStatus={summary.Status}; " +

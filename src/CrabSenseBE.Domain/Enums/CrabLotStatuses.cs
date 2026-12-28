@@ -6,7 +6,9 @@ namespace CrabSenseBE.Domain.Enums;
 /// </summary>
 public static class CrabLotStatuses
 {
-    public const string Pending = "Pending";
+    public const string Pending = "PendingInspection";
+    public const string Inspecting = "Inspecting";
+    public const string PendingStocking = "PendingStocking";
     public const string Allocating = "Allocating";
     public const string PendingApproval = "PendingApproval";
     public const string Completed = "Completed";
@@ -19,9 +21,12 @@ public static class CrabLotStatuses
     public static bool IsValid(string? status) =>
         status is Pending
             or Allocating
-            or PendingApproval
+            or Inspecting
+            or PendingStocking
             or Completed
             or Cancelled;
+
+    public static bool IsInspectionOpen(string? status) => status is Pending or Inspecting;
 
     /// <summary>
     /// Determines whether the workflow has reached
@@ -45,6 +50,7 @@ public static class CrabLotStatuses
 
         return key switch
         {
+            "pendinginspection" or
             "pending" or
             "choxuly" or
             "chờxửlý" => Pending,
@@ -54,7 +60,9 @@ public static class CrabLotStatuses
             "dangphanhop" or
             "đangphânhộp" => Allocating,
 
-            "pendingapproval" => PendingApproval,
+            "inspecting" => Inspecting,
+            "pendingstocking" => PendingStocking,
+            "pendingapproval" => Allocating,
 
             "completed" or
             "done" or

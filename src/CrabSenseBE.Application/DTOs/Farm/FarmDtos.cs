@@ -349,7 +349,9 @@ public record CrabDto(
     DateTime? AiAnalyzedAt = null,
     string? AiRecommendation = null,
     string? AvatarUrl = null,
-    int MoltCount = 0);
+    int MoltCount = 0,
+    string? InitialBoxCode = null,
+    bool? HasCurrentBox = null);
 
 /// <summary>Hồ sơ vòng đời cua — gom snapshot + lịch sử, không ghi đè bảng Crabs.</summary>
 public record CrabProfileDto(

@@ -24,6 +24,11 @@ public sealed class CreateDirectCrabLotInspectionRequest
     [Range(0, int.MaxValue)]
     public int? ActualDeadOnArrival { get; init; }
 
+    public int? HealthyQuantity { get; init; }
+    public int? WeakQuantity { get; init; }
+    public int? InjuredQuantity { get; init; }
+    public int? AcceptedQuantity { get; init; }
+
     /// <summary>
     /// Actual inspection result: Good or Bad.
     /// </summary>
@@ -126,6 +131,7 @@ public sealed class SubmitCrabLotInspectionReportRequest
     [Required]
     [Range(0, int.MaxValue)]
     public int? ActualDeadOnArrival { get; init; }
+
 
     /// <summary>
     /// Actual inspection result: Good or Bad.
@@ -241,7 +247,11 @@ public sealed record CrabLotInspectionReportDto(
     string? ReviewNotes,
     long ConcurrencyVersion,
     DateTime CreatedAt,
-    DateTime? UpdatedAt);
+    DateTime? UpdatedAt,
+    int? HealthyQuantity = null,
+    int? WeakQuantity = null,
+    int? InjuredQuantity = null,
+    int? AcceptedQuantity = null);
 
 /// <summary>
 /// Represents a completed and accepted direct inspection.
@@ -269,7 +279,8 @@ public sealed record CrabLotInspectionDto(
     DateTime SubmittedAt,
     Guid? ReviewedByUserId,
     DateTime? ReviewedAt,
-    string CrabLotStatus);
+    string CrabLotStatus,
+    int? AcceptedQuantity = null);
 
 /// <summary>
 /// Represents the inspection workflow state of a crab lot.

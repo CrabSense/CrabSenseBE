@@ -985,7 +985,7 @@ public class AppDbContext : DbContext
             .HasMaxLength(16);
         modelBuilder.Entity<CrabLot>()
             .Property(l => l.Status)
-            .HasMaxLength(16);
+            .HasMaxLength(32);
         modelBuilder.Entity<CrabLot>().Property(l => l.TransportationMethod).HasMaxLength(32);
         modelBuilder.Entity<CrabLot>().Property(l => l.OtherTransportationMethod).HasMaxLength(128);
         modelBuilder.Entity<CrabLot>()

@@ -653,7 +653,8 @@ SELECT current_database() || '|' ||
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Shortfall_PartialReduction_CanRegisterRemaining",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.Shortfall_MultipleApprovals_PreservesHistory",
             "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.StartStocking_PersistsCanonicalTimestampsAndPreventsPrematureClosure",
-            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.AssignStocking_ConcurrentRequestsAndPersistenceFailureRemainAtomic"
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.AssignStocking_ConcurrentRequestsAndPersistenceFailureRemainAtomic",
+            "CrabSenseBE.UnitTests.Infrastructure.Wf01StockingPostgresTests.WholeLotInspection_PartialAcceptance_AllocateThenComplete"
         )
         $wf06ExpectedCount = $wf06ExpectedTests.Count
 

@@ -69,6 +69,8 @@ private async Task<ApiResponse<IEnumerable<CrabLotDto>>>
     var result =
         new List<CrabLotDto>(lots.Count);
 
+    var inspectionCounts = await LoadInspectionCountsAsync(lots.Select(lot => lot.Id).ToArray(), links, ct);
+
     foreach (var lot in lots
         .OrderByDescending(l => l.ImportDate))
     {
@@ -88,7 +90,7 @@ private async Task<ApiResponse<IEnumerable<CrabLotDto>>>
                 links,
                 ct);
 
-        result.Add(response);
+        result.Add(ApplyInspectionCounts(response, inspectionCounts));
     }
 
     return ApiResponse<IEnumerable<CrabLotDto>>
@@ -148,9 +150,64 @@ private async Task<ApiResponse<CrabLotDto>>
             links,
             ct);
 
+    if (!response.IsPartialScope)
+        response = ApplyInspectionCounts(response, await LoadInspectionCountsAsync([lot.Id], links, ct));
+
     return ApiResponse<CrabLotDto>.Ok(response);
 }
 
+
+    private async Task<Dictionary<Guid, (long Received, long Dead)>> LoadInspectionCountsAsync(
+        Guid[] lotIds, IReadOnlyDictionary<Guid, List<Guid>> links, CancellationToken ct)
+    {
+        var result = new Dictionary<Guid, (long Received, long Dead)>();
+        if (lotIds.Length == 0) return result;
+
+        if (_uow.CrabLotAreaInspections is { } areaRepository)
+        {
+            var rows = await areaRepository.FindAsync(row => lotIds.Contains(row.CrabLotId), ct);
+            foreach (var group in rows.GroupBy(row => row.CrabLotId))
+            {
+                if (!links.TryGetValue(group.Key, out var areas) ||
+                    !areas.ToHashSet().SetEquals(group.Select(row => row.FarmingAreaId)) ||
+                    group.Count() != areas.Distinct().Count() ||
+                    group.Any(row => row.Status != "Accepted" ||
+                        row.ActualQuantity == null || row.DeadQuantity == null))
+                    continue;
+
+                result[group.Key] = (group.Sum(row => (long)row.ActualQuantity!.Value),
+                    group.Sum(row => (long)row.DeadQuantity!.Value));
+            }
+        }
+
+        if (_uow.CrabLotInspectionAssignments is { } assignments &&
+            _uow.CrabLotInspectionReports is { } reports)
+        {
+            var completed = (await assignments.FindAsync(row => lotIds.Contains(row.CrabLotId) &&
+                row.Status == CrabLotInspectionAssignmentStatus.Completed, ct)).ToArray();
+            if (completed.Length == 0) return result;
+            var ids = completed.Select(row => row.Id).ToArray();
+            var latest = (await reports.FindAsync(row => ids.Contains(row.InspectionAssignmentId), ct))
+                .GroupBy(row => row.InspectionAssignmentId)
+                .ToDictionary(group => group.Key, group => group.MaxBy(row => row.RevisionNumber)!);
+            foreach (var assignment in completed)
+            {
+                if (!latest.TryGetValue(assignment.Id, out var report) ||
+                    report.Status != CrabLotInspectionReportStatus.Accepted)
+                    continue;
+
+                result[assignment.CrabLotId] = (report.ActualQuantity, report.ActualDeadOnArrival);
+            }
+        }
+
+        return result;
+    }
+
+    private static CrabLotDto ApplyInspectionCounts(
+        CrabLotDto lot, IReadOnlyDictionary<Guid, (long Received, long Dead)> counts)
+        => !lot.IsPartialScope && counts.TryGetValue(lot.Id, out var value)
+            ? lot with { ActualReceivedQuantity = value.Received, InspectionDeadQuantity = value.Dead }
+            : lot;
 
     public async Task<ApiResponse<List<CrabLotAreaCapacityDto>>> GetImportCapacityAsync(
         IReadOnlyList<Guid> areaIds, Guid? lotId = null, CancellationToken ct = default)
@@ -280,7 +337,10 @@ private async Task<ApiResponse<CrabLotDto>>
         key = parsed.ToString("D");
         var canonical = req with
         {
-            LotCode = null, ImportDate = null,
+            LotCode = null,
+            ImportDate = req.ImportDate is { } selected && selected != default
+                ? NormalizeImportDate(selected)
+                : null,
             Name = req.Name?.Trim(), SupplierName = req.SupplierName?.Trim(),
             Notes = req.Notes?.Trim(),
             TemporaryAttachmentIds = req.TemporaryAttachmentIds?.OrderBy(x => x).ToArray(),
@@ -377,7 +437,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         }
 
         // Normalize inbound information before persistence.
-        var importDate = DateTime.UtcNow;
+        var importDate = NormalizeImportDate(req.ImportDate);
 
         const decimal maximumTotalWeight =
             999_999_999.999m;
@@ -458,7 +518,10 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
         var areaIds = await RequireCreateAreasAsync(
             req,
             ct);
-        CrabLotAreaPlanValidator.Validate(req.AreaPlan, areaIds, req.Quantity);
+        // An explicitly empty plan defers all area allocation until inspection.
+        var deferPlan = req.AreaPlan is { Count: 0 };
+        if (!deferPlan)
+            CrabLotAreaPlanValidator.Validate(req.AreaPlan, areaIds, req.Quantity);
 
         if (areaIds.Count > 0
             && _uow.CrabLotAreas is null)
@@ -530,9 +593,11 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
 
         ValidateDerivedAmounts(lot);
 
-        var capacity = areaIds.Count == 0 ? new List<CrabLotAreaCapacityDto>() :
+        var capacity = areaIds.Count == 0 || deferPlan ? new List<CrabLotAreaCapacityDto>() :
             await CrabLotImportCapacity.ReadAsync(_uow, areaIds, null, ct);
-        var automaticPlan = areaIds.Count == 0 ? new List<CrabLotAreaPlanDto>() :
+        var automaticPlan = deferPlan
+            ? areaIds.Select(area => new CrabLotAreaPlanDto(area, 0)).ToList()
+            : areaIds.Count == 0 ? new List<CrabLotAreaPlanDto>() :
             req.AreaPlan is { Count: > 0 }
                 ? CrabLotImportCapacity.ValidatePlan(capacity, req.Quantity, req.AreaPlan)
                 : CrabLotImportCapacity.AllocateMultiArea(capacity, req.Quantity);
@@ -582,17 +647,9 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
     links) with
 {
     AreaPlan = automaticPlan,
-    RegistrationTargetQuantity =
-        Math.Max(
-            0,
-            lot.Quantity - lot.DeadOnArrival),
-
+    RegistrationTargetQuantity = deferPlan ? null : Math.Max(0, lot.Quantity - lot.DeadOnArrival),
     RegisteredQuantity = 0,
-
-    RemainingQuantity =
-        Math.Max(
-            0,
-            lot.Quantity - lot.DeadOnArrival)
+    RemainingQuantity = deferPlan ? null : Math.Max(0, lot.Quantity - lot.DeadOnArrival)
 };
 
         return ApiResponse<CrabLotDto>.Ok(
@@ -642,7 +699,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
 
         EnsureWorkflowFieldsUnchanged(lot, req);
 
-        if (lot.Status != CrabLotStatuses.Pending || lot.StockedAt.HasValue ||
+        if (!CrabLotStatuses.IsInspectionOpen(lot.Status) || lot.StockedAt.HasValue ||
             await HasInspectionAssignmentAsync(lot.Id, ct) ||
             await _uow.Crabs.CountAsync(c => c.CrabLotId == lot.Id, ct) > 0)
             throw AppException.Conflict("Chỉ sửa lô đang chờ, chưa phân công kiểm tra và chưa thả cua.");
@@ -784,7 +841,7 @@ public async Task<ApiResponse> SoftDeleteLotAsync(Guid id, string reason, Cancel
             if (actor.Role != UserRole.FarmManager)
                 throw AppException.Forbidden("Chỉ quản lý được xóa mềm lô.");
             await EnsureLotManageAsync(await LoadLinksAsync(token), id, token);
-            if (lot.Status != CrabLotStatuses.Pending || lot.ClosedAt.HasValue || lot.StockedAt.HasValue ||
+            if (!CrabLotStatuses.IsInspectionOpen(lot.Status) || lot.ClosedAt.HasValue || lot.StockedAt.HasValue ||
                 await HasInspectionAssignmentAsync(id, token) ||
                 await _uow.Crabs.AnyAsync(c => c.CrabLotId == id, token))
                 throw AppException.Conflict("Chỉ xóa mềm lô đang chờ, chưa phân công kiểm tra và chưa thả cua.");
@@ -812,7 +869,7 @@ public async Task<ApiResponse> DeleteLotAsync(Guid id, CancellationToken ct = de
     var lot = await _uow.CrabLots.GetByIdAsync(id, ct)
         ?? throw AppException.NotFound("CrabLot");
     await EnsureLotManageAsync(await LoadLinksAsync(ct), id, ct);
-    if (lot.Status != CrabLotStatuses.Pending || lot.ClosedAt.HasValue || lot.StockedAt.HasValue ||
+    if (!CrabLotStatuses.IsInspectionOpen(lot.Status) || lot.ClosedAt.HasValue || lot.StockedAt.HasValue ||
         await HasInspectionAssignmentAsync(id, ct))
         throw AppException.Conflict("Lô không còn đủ điều kiện xóa mềm.");
     throw AppException.BadRequest("Vui lòng sử dụng xóa mềm và cung cấp lý do.");
@@ -1152,6 +1209,17 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
     // No stocking assignment exists yet.
     if (stockingAssignments.Count == 0)
     {
+        if (lot.Status == CrabLotStatuses.PendingStocking)
+        {
+            var inspection = await new CrabLotAcceptedInspectionResolver(_uow).ResolveAsync(lot, ct);
+            return response with
+            {
+                RegistrationTargetQuantity = inspection.TargetQuantity,
+                RegisteredQuantity = registeredQuantity,
+                RemainingQuantity = inspection.TargetQuantity - registeredQuantity
+            };
+        }
+
         // Inspected lots must never fall back to their
         // declared quantity as a canonical stocking target.
         if (hasInspectionAssignment)
@@ -1214,7 +1282,7 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
     }
 
     var areaTargets = await new CrabLotStockingEligibilityGuard(_uow)
-        .ResolveAreaTargetsAsync(lot.Id, acceptedInspection.TargetQuantity, ct);
+        .ResolveAreaTargetsAsync(lot.Id, acceptedInspection, ct);
     var canonicalContext = new EligibleCrabLotStockingContext(
         lot, acceptedInspection, areaTargets);
 
@@ -1727,7 +1795,7 @@ if (!hasInspectionAssignment &&
     {
         var accepted = await new CrabLotAcceptedInspectionResolver(_uow).ResolveAsync(lot, ct);
         var areaTargets = await new CrabLotStockingEligibilityGuard(_uow)
-            .ResolveAreaTargetsAsync(lot.Id, accepted.TargetQuantity, ct);
+            .ResolveAreaTargetsAsync(lot.Id, accepted, ct);
         var areaIds = (await _uow.CrabLotAreas.FindAsync(x => x.CrabLotId == lot.Id, ct))
             .Select(link => link.FarmingAreaId).ToArray();
         var eligibility = new EligibleCrabLotStockingContext(lot, accepted, areaTargets);
@@ -2085,8 +2153,7 @@ return assignment.TargetQuantity;
         DateTime importDate,
         CancellationToken ct)
     {
-        var day = NormalizeImportDate(
-            importDate).Date;
+        var day = NormalizeImportDate(importDate).AddHours(7).Date;
 
         var prefix = $"LOT-{day:yyyyMMdd}-";
 

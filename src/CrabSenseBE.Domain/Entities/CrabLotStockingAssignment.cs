@@ -195,7 +195,7 @@ public class CrabLotStockingAssignment : BaseEntity
             nameof(assignedAt));
 
         EnsurePreStartLotState(lot, allowStartedLot: targetQuantity.HasValue &&
-            targetQuantity.Value < acceptedReport.ActualLiveQuantity);
+            targetQuantity.Value < acceptedReport.StockingQuantity);
 
         EnsureAcceptedInspection(
             lot,
@@ -211,8 +211,8 @@ public class CrabLotStockingAssignment : BaseEntity
                 "the inspection report is accepted.");
         }
 
-        var quantity = targetQuantity ?? acceptedReport.ActualLiveQuantity;
-        if (quantity <= 0 || quantity > acceptedReport.ActualLiveQuantity)
+        var quantity = targetQuantity ?? acceptedReport.StockingQuantity;
+        if (quantity <= 0 || quantity > acceptedReport.StockingQuantity)
             throw new ArgumentOutOfRangeException(nameof(targetQuantity));
 
         var normalizedNotes = NormalizeNotes(notes);
@@ -528,7 +528,7 @@ public void RecordRegistration(
 
         if (report.Status !=
                 CrabLotInspectionReportStatus.Accepted ||
-            report.Result != CrabLotInspectionResult.Good)
+            report.StockingQuantity <= 0 || report.StockingQuantity > report.ActualLiveQuantity)
         {
             throw new InvalidOperationException(
                 "Stocking requires an accepted " +
@@ -568,7 +568,7 @@ public void RecordRegistration(
             report.ActualDeadOnArrival < 0 ||
             report.ActualDeadOnArrival >=
                 report.ActualQuantity ||
-            report.RejectionReason is not null)
+            (report.AcceptedQuantity is null && report.RejectionReason is not null))
         {
             throw new InvalidOperationException(
                 "The accepted Good inspection contains " +
@@ -587,10 +587,7 @@ public void RecordRegistration(
             lot.ClosedAt.HasValue ||
             (lot.StockedAt.HasValue && (!allowStartedLot ||
                 !IsValidUtcTimestamp(lot.StockedAt.Value))) ||
-            !string.Equals(
-                lot.Status,
-                CrabLotStatuses.Allocating,
-                StringComparison.Ordinal))
+            lot.Status is not (CrabLotStatuses.PendingStocking or CrabLotStatuses.Allocating))
         {
             throw new InvalidOperationException(
                 "The crab lot is not eligible for " +
@@ -969,7 +966,7 @@ private void EnsureActiveRegistrationState(CrabLot lot)
         if (lot.ClosedAt.HasValue ||
             !string.Equals(
                 lot.Status,
-                CrabLotStatuses.PendingApproval,
+                CrabLotStatuses.Allocating,
                 StringComparison.Ordinal))
         {
             throw new InvalidOperationException(

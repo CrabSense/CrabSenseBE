@@ -106,7 +106,7 @@ internal sealed class CrabLotStockingEligibilityGuard
 
         ct.ThrowIfCancellationRequested();
 
-        var targets = await ResolveAreaTargetsAsync(lot.Id, acceptedInspection.TargetQuantity, ct);
+        var targets = await ResolveAreaTargetsAsync(lot.Id, acceptedInspection, ct);
         if (targets is not null && lot.StockedAt.HasValue)
         {
             if (lot.Id == Guid.Empty || lot.ClosedAt.HasValue ||
@@ -222,13 +222,14 @@ public async Task<EligibleCrabLotStockingContext>
 
     return new EligibleCrabLotStockingContext(
         lot, acceptedInspection,
-        await ResolveAreaTargetsAsync(lot.Id, acceptedInspection.TargetQuantity, ct));
+        await ResolveAreaTargetsAsync(lot.Id, acceptedInspection, ct));
 }
 
 
     internal async Task<IReadOnlyDictionary<Guid, int>?> ResolveAreaTargetsAsync(
-        Guid lotId, int acceptedQuantity, CancellationToken ct)
+        Guid lotId, AcceptedCrabLotInspectionContext accepted, CancellationToken ct)
     {
+        var acceptedQuantity = accepted.TargetQuantity;
         var links = (await _uow.CrabLotAreas.FindAsync(a => a.CrabLotId == lotId, ct)).ToList();
         var inspections = (await _uow.CrabLotAreaInspections.FindAsync(x => x.CrabLotId == lotId, ct)).ToList();
         if (inspections.Any(x => x.Disposition is not null))
@@ -243,8 +244,12 @@ public async Task<EligibleCrabLotStockingContext>
                 .ToDictionary(x => x.FarmingAreaId, x => x.AcceptedLiveQuantity!.Value);
         }
         var planned = links.Where(a => a.PlannedQuantity is > 0).ToList();
-        // Historical and single-area lots retain the accepted inspection target.
-        if (planned.Count <= 1) return null;
+        if (planned.Count == 0 && (accepted.Report.AcceptedQuantity.HasValue ||
+            (links.Count > 0 && links.All(link => link.PlannedQuantity == 0))))
+            throw AppException.Conflict("Hãy lưu phân bổ cua theo khu trước khi phân công thả cua.");
+
+        // Historical single-area lots retain their original stocking target.
+        if (!accepted.Report.AcceptedQuantity.HasValue && planned.Count <= 1) return null;
         if (planned.Select(a => a.FarmingAreaId).Distinct().Count() != planned.Count ||
             planned.Sum(a => (long)a.PlannedQuantity!.Value) != acceptedQuantity)
             throw AppException.Conflict("Số cua sau kiểm tra khác kế hoạch nhiều khu. Cần đối chiếu phân bổ trước khi giao nhiệm vụ.");
@@ -279,16 +284,13 @@ public async Task<EligibleCrabLotStockingContext>
                 "Stocking has already started for this crab lot.");
         }
 
-        if (!string.Equals(
-                lot.Status,
-                CrabLotStatuses.Allocating,
-                StringComparison.Ordinal))
+        if (lot.Status is not (CrabLotStatuses.PendingStocking or CrabLotStatuses.Allocating))
         {
             throw AppException.Conflict(
                 "Stocking requires a crab lot in the Allocating state.");
         }
 
-        if (!CrabLotWorkflowRules.CanStartStocking(lot))
+        if (lot.Status == CrabLotStatuses.Allocating && !CrabLotWorkflowRules.CanStartStocking(lot))
         {
             throw AppException.Conflict(
                 "The crab lot is not eligible for stocking.");
