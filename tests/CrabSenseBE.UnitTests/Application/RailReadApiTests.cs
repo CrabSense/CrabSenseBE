@@ -316,7 +316,7 @@ public partial class RailReadApiTests
         var rows = await Desk(db, a.FarmAdminId).RowsAsync(a.AreaId);
         rows.Should().ContainSingle().Which.Code.Should().Be("DAY-A");
 
-        await Forbidden(() => Desk(db, a.AdminId).RowsAsync(a.AreaId));
+        (await Desk(db, a.AdminId).RowsAsync(a.AreaId)).Should().ContainSingle();
         await Forbidden(() => Desk(db, b.FarmAdminId).RowsAsync(a.AreaId));
         await Forbidden(() => Desk(db, a.ManagerId).RowsAsync(a.AreaId));
         await Forbidden(() => Desk(db, a.StaffId).RowsAsync(a.AreaId));
@@ -378,8 +378,10 @@ public partial class RailReadApiTests
             await Forbidden(() => Desk(db, outsider).SetLimitsAsync(a.RailId, 500, 500));
             await Forbidden(() => Desk(db, outsider).SetCaptureAsync(a.RailId, 20, 500, true, 1));
             await Forbidden(() => Desk(db, outsider).AddScheduleAsync(a.RailId, 480, "1111111"));
-            await Forbidden(() => Desk(db, outsider).SetRowAsync(a.RailId, null));
+            if (outsider != a.AdminId)
+                await Forbidden(() => Desk(db, outsider).SetRowAsync(a.RailId, null));
         }
+        await Desk(db, a.AdminId).SetRowAsync(a.RailId, null);
         // Yêu cầu chụp và tạm dừng hộp là việc của quản lý trại.
         await Forbidden(() => Desk(db, a.AdminId).RequestCaptureAsync(a.RailId, a.Boxes[0]));
         await ((Func<Task>)(() => Desk(db, a.FarmAdminId).RequestCaptureAsync(a.RailId, a.Boxes[0])))
