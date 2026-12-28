@@ -895,6 +895,23 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 voucher.TotalWeightKg))
             .ToList();
 
+        var crabLabels = new List<HarvestCrabLabelDto>();
+        if (assignment.Status == HarvestAssignmentStatus.Completed && vouchers.Count > 0)
+        {
+            var voucherIds = vouchers.Select(voucher => voucher.Id).ToHashSet();
+            var harvestLineIds = harvestLines
+                .Where(line => voucherIds.Contains(line.HarvestVoucherId))
+                .Select(line => line.Id)
+                .ToArray();
+            if (harvestLineIds.Length > 0)
+            {
+                var items = await _uow.FrozenCrabItems.FindAsync(
+                    item => harvestLineIds.Contains(item.HarvestLineId), ct);
+                crabLabels.AddRange(items.Select(item => new HarvestCrabLabelDto(
+                    item.Id, item.CrabId, item.CrabCode, item.BarcodeValue)));
+            }
+        }
+
         var farmingArea = await _uow.FarmingAreas.GetByIdAsync(assignment.FarmingAreaId, ct);
         var response = new HarvestAssignmentDetailDto(
             assignment.Id,
@@ -921,7 +938,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 ?.Role.ToString())
         {
             DisplayName = ReadAssignmentName(assignment),
-            FarmingAreaName = farmingArea?.Name
+            FarmingAreaName = farmingArea?.Name,
+            CrabLabels = crabLabels
         };
 
         return ApiResponse<HarvestAssignmentDetailDto>.Ok(response);
