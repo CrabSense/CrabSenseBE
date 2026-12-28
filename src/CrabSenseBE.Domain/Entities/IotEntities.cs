@@ -115,6 +115,13 @@ public class RasEquipment : BaseEntity
     public string Name { get; set; } = string.Empty;
     public string Type { get; set; } = string.Empty;
     public int? SpeedLevels { get; set; }
+
+    /// <summary>Liên kết trong danh mục. Cổng rơ-le và lệnh vật lý vẫn thuộc RasComponent.</summary>
+    public Guid? ControllerDeviceId { get; set; }
+
+    // Read-only observation binding. A new manifest revision requires a fresh selection.
+    public Guid? ObservationPortId { get; set; }
+    public int? ObservationConfigVersion { get; set; }
 }
 
 /// <summary>Luồng nước giữa hai RASComponent.</summary>

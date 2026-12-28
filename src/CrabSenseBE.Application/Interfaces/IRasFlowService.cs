@@ -13,6 +13,12 @@ public interface IRasFlowService
         RasEquipmentSpec req, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> DeleteEquipmentAsync(Guid areaId, Guid nodeId, Guid equipmentId,
         CancellationToken ct = default);
+    Task<ApiResponse<IReadOnlyList<RasControllerDto>>> ListEquipmentControllersAsync(
+        Guid areaId, CancellationToken ct = default);
+    Task<ApiResponse<RasEquipmentStatusDto>> GetEquipmentStatusAsync(Guid areaId, Guid waterSystemId,
+        CancellationToken ct = default);
+    Task<ApiResponse<RasFlowDiagramDto>> SetSharedControllerAsync(Guid areaId,
+        SetRasControllerRequest req, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> UpdateNodeRelayAsync(
         Guid areaId, Guid nodeId, UpdateRasFlowNodeRelayRequest req, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> ReorderAsync(Guid areaId, ReorderRasFlowRequest req, CancellationToken ct = default);

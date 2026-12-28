@@ -1,5 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using CrabSenseBE.Api.Controllers;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.IoT;
 using CrabSenseBE.Application.Interfaces;
@@ -16,13 +22,16 @@ using static CrabSenseBE.UnitTests.AuthorizationFixtureExtensions;
 
 namespace CrabSenseBE.UnitTests.Api;
 
-public sealed class RasInventoryTests : IAsyncLifetime
+public sealed partial class RasInventoryTests : IAsyncLifetime
 {
     private readonly AppDbContext _db = new(new DbContextOptionsBuilder<AppDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
     private readonly Guid _adminId = Guid.NewGuid();
     private readonly Guid _areaId = Guid.NewGuid();
+    private readonly Guid _secondArea = Guid.NewGuid();
     private PermissionApiFactory _api = null!;
+    private readonly IConfiguration _configuration = new ConfigurationBuilder().AddInMemoryCollection(
+        new Dictionary<string, string?> { ["EdgeSync:ControlDisabled"] = "true" }).Build();
     private string Path => $"/api/areas/{_areaId}/ras-flow";
 
     public Task InitializeAsync()
@@ -31,13 +40,18 @@ public sealed class RasInventoryTests : IAsyncLifetime
         var area = CreateOwnedArea(_areaId, admin);
         var repo = new UnitOfWork(_db);
         var uow = new Mock<IUnitOfWork>();
-        uow.SetupAuthorizationGraph([admin], [area], [], []);
+        uow.SetupAuthorizationGraph([admin], [area, CreateOwnedArea(_secondArea, admin)], [], []);
         uow.SetupGet(u => u.WaterSystems).Returns(repo.WaterSystems);
         uow.SetupGet(u => u.RasComponents).Returns(repo.RasComponents);
         uow.SetupGet(u => u.WaterFlows).Returns(repo.WaterFlows);
         uow.SetupGet(u => u.RasEquipment).Returns(repo.RasEquipment);
+        uow.SetupGet(u => u.Devices).Returns(repo.Devices);
+        uow.SetupGet(u => u.CameraRails).Returns(repo.CameraRails);
+        uow.SetupGet(u => u.ControllerPorts).Returns(repo.ControllerPorts);
         uow.SetupGet(u => u.Sensors).Returns(repo.Sensors);
         uow.SetupGet(u => u.OperationLogs).Returns(repo.OperationLogs);
+        uow.SetupGet(u => u.EdgeCommands).Returns(repo.EdgeCommands);
+        uow.SetupSerializableExecution<ApiResponse<EdgeCommandDto>>();
         uow.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Returns((CancellationToken ct) => repo.SaveChangesAsync(ct));
         // EF's in-memory provider has no relational transactions.
@@ -47,8 +61,12 @@ public sealed class RasInventoryTests : IAsyncLifetime
         _api = PermissionApiFactory.Create(services =>
         {
             services.AddSingleton(uow.Object);
-            services.AddSingleton(Mock.Of<IEdgeCommandService>());
+            services.AddSingleton(_configuration);
+            services.AddScoped<IEdgeCommandService, EdgeCommandService>();
             services.AddScoped<IRasFlowService, RasFlowService>();
+            services.AddSingleton(Mock.Of<IStorageService>());
+            services.AddSingleton(Mock.Of<IAlertService>());
+            services.AddScoped<IIotService, IotService>();
         });
         return Task.CompletedTask;
     }
@@ -133,5 +151,258 @@ public sealed class RasInventoryTests : IAsyncLifetime
         Assert.Single(removed.Nodes.First().Equipment);
         Assert.Single(removed.Nodes.Last().Equipment);
         Assert.Empty(removed.Flows);
+    }
+
+    private static SetRasControllerRequest Binding(RasFlowDiagramDto diagram, Guid? controller)
+        => new(controller, diagram.Nodes.SelectMany(n => n.Equipment)
+            .Where(e => e.ControllerGroup is not null)
+            .Select(e => new RasEquipmentBinding(e.Id, e.ControllerDeviceId,
+                ExpectedObservationPortId: e.ObservationPortId,
+                ExpectedObservationConfigVersion: e.ObservationConfigVersion)).ToList());
+
+    [Fact]
+    public async Task Controller_observations_are_scoped_current_and_shared_only_inside_one_drum()
+    {
+        const string testKey = "test-ras-observer";
+        var board = new Device { DeviceCode = "RAS", FarmingAreaId = _areaId, EdgeState = "Online",
+            Status = DeviceStatus.Online, CredentialHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(testKey))) };
+        var other = new Device { DeviceCode = "OTHER", FarmingAreaId = _secondArea, CapabilityVersion = 7 };
+        _db.Devices.AddRange(board, other);
+        _db.ControllerPorts.Add(new ControllerPort { DeviceId = other.Id, Channel = 6, PortType = "DIGITAL_OUTPUT",
+            PortCode = "OUT-6", IsPresent = true, ConfigVersion = 7 });
+        await _db.SaveChangesAsync();
+
+        // Use the same Edge V2 discovery and report handlers as the Kiosk. No relay bindings.
+        var edge = new ControllerPortsController(new UnitOfWork(_db), new ConfigurationBuilder().Build(), Mock.Of<ICurrentUserService>())
+        { ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() } };
+        edge.Request.Headers["X-Device-Key"] = testKey;
+        edge.Request.Headers["X-Edge-Protocol"] = "2";
+        var channels = Enumerable.Range(1, 5).ToArray();
+        ControllerManifest Manifest(int revision) => new(board.DeviceCode, "ESP32-V1", "RC2", revision,
+            channels.Select(ch => new PortManifestItem($"OUT_{ch}", "DIGITAL_OUTPUT", ch, ch + 10, ActiveLevel: "HIGH")).ToArray());
+        Assert.IsType<OkObjectResult>(await edge.Discover(Manifest(7), default));
+        var outputs = _db.ControllerPorts.OrderBy(p => p.Channel).ToArray();
+        var diagram = (await Send(HttpMethod.Post, "/template"))!;
+        var statusPath = Path + "/equipment-status?waterSystemId=" + diagram.WaterSystemId;
+        async Task<Dictionary<Guid, RasMachineState>> Status()
+        {
+            _db.ChangeTracker.Clear();
+            using var response = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Get, statusPath);
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            var dto = (await response.Content.ReadFromJsonAsync<ApiResponse<RasEquipmentStatusDto>>())!.Data!;
+            Assert.Equal(_areaId, dto.AreaId);
+            Assert.Equal(diagram.WaterSystemId, dto.WaterSystemId);
+            return dto.Equipment.ToDictionary(e => e.EquipmentId);
+        }
+
+        using var picker = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Get, Path + "/controllers");
+        var boards = (await picker.Content.ReadFromJsonAsync<ApiResponse<RasControllerDto[]>>())!.Data!;
+        Assert.Equal(5, Assert.Single(boards).Outputs!.Count);
+        Assert.Empty(await Status());
+        var linked = (await Send(HttpMethod.Put, "/controller", Binding(diagram, board.Id)))!;
+        Assert.All((await Status()).Values, row => Assert.Equal("unmapped", row.State));
+        var machines = linked.Nodes.SelectMany(n => n.Equipment).Where(e => e.ControllerGroup is not null).ToList();
+        var groups = new[] { "SOURCE_PUMP", "SETTLING_PUMP", "AERATION", "SKIMMER", "DRUM" };
+        var link = new SetRasControllerRequest(board.Id, machines.Select(e =>
+            new RasEquipmentBinding(e.Id, board.Id, outputs[Array.IndexOf(groups, e.ControllerGroup!)].Id, 7)).ToArray());
+        Guid Machine(string group) => machines.First(e => e.ControllerGroup == group).Id;
+        SetRasControllerRequest Alter(string group, Guid port, int version = 7) => link with
+        {
+            Equipment = link.Equipment.Select(e => e.EquipmentId == Machine(group)
+                ? e with { ObservationPortId = port, ObservationConfigVersion = version } : e).ToList()
+        };
+        await Send(HttpMethod.Put, "/controller", Alter("AERATION", outputs[0].Id), HttpStatusCode.BadRequest);
+        await Send(HttpMethod.Put, "/controller", Alter("DRUM", outputs[2].Id), HttpStatusCode.BadRequest);
+        await Send(HttpMethod.Put, "/controller", Alter("SKIMMER", outputs[5].Id), HttpStatusCode.Conflict);
+        await Send(HttpMethod.Put, "/controller", Alter("SKIMMER", outputs[3].Id, 6), HttpStatusCode.Conflict);
+        var saved = (await Send(HttpMethod.Put, "/controller", link))!;
+        await Send(HttpMethod.Put, "/controller", link, HttpStatusCode.Conflict);
+        Assert.All((await Status()).Values, row => Assert.Equal("unknown", row.State));
+        var report = channels.Select(ch => new ControllerPortsController.RelayObservation(ch, ch % 2 == 1)).ToArray();
+        Assert.IsType<OkObjectResult>(await edge.Observe(board.DeviceCode, new(7, report), default));
+        var live = await Status();
+        Assert.Equal(6, live.Count);
+        Assert.All(live.Values, r => Assert.True(r.ValidForMs > 0));
+        Assert.Equal("on", live[Machine("SOURCE_PUMP")].State);
+        Assert.Equal("off", live[Machine("SETTLING_PUMP")].State);
+        Assert.Equal("on", live[Machine("AERATION")].State);
+        Assert.Equal("off", live[Machine("SKIMMER")].State);
+        var drum = machines.Where(e => e.ControllerGroup == "DRUM").ToArray();
+        Assert.Equal(2, drum.Length);
+        Assert.All(drum, e => Assert.Equal("on", live[e.Id].State));
+
+        var ports = _db.ControllerPorts.OrderBy(p => p.Channel).ToList();
+        ports[0].LastReportedAt = DateTime.UtcNow.AddMinutes(-10);
+        ports[1].ReportedOn = null;
+        ports[2].LastReportedAt = DateTime.UtcNow.AddMinutes(10);
+        ports[3].ConfigVersion++;
+        ports[4].ReportedOn = false;
+        await _db.SaveChangesAsync();
+        live = await Status();
+        Assert.Equal("stale", live[Machine("SOURCE_PUMP")].State);
+        Assert.Equal("unknown", live[Machine("SETTLING_PUMP")].State);
+        Assert.Equal("unknown", live[Machine("AERATION")].State);
+        Assert.Equal("config_changed", live[Machine("SKIMMER")].State);
+        Assert.All(drum, e => Assert.Equal("off", live[e.Id].State));
+        _db.Devices.Single(d => d.Id == board.Id).Status = DeviceStatus.Offline;
+        await _db.SaveChangesAsync();
+        Assert.Equal("offline", (await Status())[Machine("DRUM")].State);
+        Assert.IsType<OkObjectResult>(await edge.Discover(Manifest(8), default));
+        Assert.IsType<OkObjectResult>(await edge.Observe(board.DeviceCode, new(8, report), default));
+        Assert.All((await Status()).Values, row => Assert.Equal("config_changed", row.State));
+        using var wrongArea = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Get,
+            $"/api/areas/{_secondArea}/ras-flow/equipment-status?waterSystemId={diagram.WaterSystemId}");
+        Assert.Equal(HttpStatusCode.NotFound, wrongArea.StatusCode);
+        await Send(HttpMethod.Put, "/controller", Binding(saved, null));
+        Assert.Empty(await Status());
+        Assert.All(_db.RasEquipment, e => { Assert.Null(e.ObservationPortId); Assert.Null(e.ObservationConfigVersion); });
+        Assert.All(_db.RasComponents, c => Assert.Null(c.ControllerPortId));
+        Assert.Empty(_db.EdgeCommands);
+    }
+
+    [Fact]
+    public async Task Board_and_water_system_cannot_be_separated_by_an_area_transfer_while_linked()
+    {
+        var board = new Device { FarmingAreaId = _areaId, DeviceCode = "RAS-A" };
+        _db.Devices.Add(board);
+        await _db.SaveChangesAsync();
+        var diagram = (await Send(HttpMethod.Post, "/template"))!;
+        var linked = (await Send(HttpMethod.Put, "/controller", Binding(diagram, board.Id)))!;
+
+        var iot = new IotService(new UnitOfWork(_db), Mock.Of<IStorageService>(), Mock.Of<IAlertService>(),
+            Mock.Of<IRasFlowService>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<IotService>.Instance);
+        var change = new UpdateDeviceRequest(null, null, null, null, null, null, FarmingAreaId: _secondArea);
+        Assert.Equal(409, (await Assert.ThrowsAsync<AppException>(() => iot.UpdateDeviceAsync(board.Id, change))).StatusCode);
+        Assert.Equal(409, (await Assert.ThrowsAsync<AppException>(() => iot.DeleteDeviceAsync(board.Id))).StatusCode);
+        var route = $"/api/water-systems/{diagram.WaterSystemId}";
+        using var blocked = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Put, route,
+            JsonContent.Create(new { farmingAreaId = _secondArea }));
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
+        await Send(HttpMethod.Put, "/controller", Binding(linked, null));
+        using var allowed = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Put, route,
+            JsonContent.Create(new { farmingAreaId = _secondArea }));
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        Assert.Equal(_secondArea, _db.WaterSystems.Single().FarmingAreaId);
+        Assert.Equal(_areaId, _db.Devices.Single().FarmingAreaId);
+    }
+
+    [Fact]
+    public async Task One_controller_covers_five_groups_and_both_drum_machines_without_actuating_or_binding_valves()
+    {
+        var first = new Device { FarmingAreaId = _areaId, DeviceCode = "RAS-01", EdgeState = "Offline" };
+        var second = new Device { FarmingAreaId = _areaId, DeviceCode = "RAS-02", CapabilityVersion = 2 };
+        _db.Devices.AddRange(first, second);
+        _db.ControllerPorts.Add(new ControllerPort
+        {
+            DeviceId = second.Id, PortCode = "DO1", PortType = "DIGITAL_OUTPUT",
+            ConfigVersion = 2, Channel = 1, IsPresent = true
+        });
+        await _db.SaveChangesAsync();
+
+        var initial = (await Send(HttpMethod.Post, "/template"))!;
+        var link = Binding(initial, first.Id);
+        Assert.Equal(6, link.Equipment.Count);
+        var saved = (await Send(HttpMethod.Put, "/controller", link))!;
+        var machines = saved.Nodes.SelectMany(n => n.Equipment).Where(e => e.Controller != null).ToArray();
+        Assert.Equal(5, machines.Select(e => e.ControllerGroup).Distinct().Count());
+        Assert.Equal(2, machines.Count(e => e.ControllerGroup == "DRUM"));
+        Assert.Equal(new[] { "AIR_PUMP", "DRUM_MOTOR", "PUMP", "PUMP", "SKIMMER_PUMP", "WASH_PUMP" },
+            machines.Select(e => e.Type).OrderBy(t => t));
+        Assert.All(machines, e => Assert.Equal(first.DeviceCode, e.Controller!.DeviceCode));
+        Assert.Equal(7, _db.RasEquipment.Count(e => e.ControllerDeviceId == null));
+        Assert.All(saved.Nodes, node => { Assert.False(node.HasRelay); Assert.Null(node.RelayDeviceId); });
+
+        await Send(HttpMethod.Put, "/controller", Binding(initial, second.Id), HttpStatusCode.Conflict);
+        var loaded = (await Send(HttpMethod.Get))!;
+        var pump = loaded.Nodes.SelectMany(n => n.Equipment).Single(e => e.ControllerGroup == "SOURCE_PUMP");
+        await Send(HttpMethod.Put, $"/nodes/{pump.RasComponentId}/equipment/{pump.Id}",
+            new { pump.Code, pump.Type, name = "Bơm chính", speedLevels = 5 });
+        Assert.Equal(6, _db.RasEquipment.Count(e => e.ControllerDeviceId == first.Id));
+        var moved = (await Send(HttpMethod.Put, "/controller", Binding(loaded, second.Id)))!;
+        Assert.Equal(6, _db.RasEquipment.Count(e => e.ControllerDeviceId == second.Id));
+        Assert.Null(_db.ControllerPorts.Single().ReportedOn);
+        await Send(HttpMethod.Put, "/controller", new { equipment = Binding(moved, null).Equipment }, HttpStatusCode.BadRequest);
+        Assert.Equal(6, _db.RasEquipment.Count(e => e.ControllerDeviceId == second.Id));
+
+        _db.Devices.Single(d => d.Id == second.Id).EdgeState = "Revoked";
+        await _db.SaveChangesAsync();
+        var revoked = (await Send(HttpMethod.Get))!;
+        Assert.All(revoked.Nodes.SelectMany(n => n.Equipment), e => Assert.Null(e.Controller));
+        await Send(HttpMethod.Put, "/controller", Binding(revoked, null));
+        Assert.All(_db.RasEquipment, e => Assert.Null(e.ControllerDeviceId));
+        Assert.Equal(3, _db.OperationLogs.Count(l => l.Action == "SetSharedRasController" && l.UserId == _adminId));
+        Assert.Empty(_db.EdgeCommands);
+    }
+
+    [Fact]
+    public async Task Reclassifying_a_machine_as_a_valve_does_not_unbind_the_rest_of_the_system()
+    {
+        var board = new Device { FarmingAreaId = _areaId, DeviceCode = "RAS-03" };
+        _db.Devices.Add(board);
+        await _db.SaveChangesAsync();
+        var diagram = (await Send(HttpMethod.Post, "/template"))!;
+        var linked = (await Send(HttpMethod.Put, "/controller", Binding(diagram, board.Id)))!;
+        var pump = linked.Nodes.SelectMany(n => n.Equipment).Single(e => e.ControllerGroup == "SOURCE_PUMP");
+        var route = $"/nodes/{pump.RasComponentId}/equipment/{pump.Id}";
+        await Send(HttpMethod.Put, route, new { pump.Code, type = "VALVE", name = "Van" });
+        Assert.Null(_db.RasEquipment.Single(e => e.Id == pump.Id).ControllerDeviceId);
+        Assert.Equal(5, _db.RasEquipment.Count(e => e.ControllerDeviceId == board.Id));
+        await Send(HttpMethod.Put, "/controller", Binding(linked, null), HttpStatusCode.Conflict);
+        var edited = (await Send(HttpMethod.Put, route, new { pump.Code, pump.Type, pump.Name }))!;
+        Assert.Equal(5, _db.RasEquipment.Count(e => e.ControllerDeviceId == board.Id));
+        await Send(HttpMethod.Put, "/controller", Binding(edited, board.Id));
+        Assert.Equal(6, _db.RasEquipment.Count(e => e.ControllerDeviceId == board.Id));
+        Assert.Empty(_db.EdgeCommands);
+    }
+
+    [Fact]
+    public async Task Shared_controller_is_scoped_to_approved_area_boards_and_exact_machine_list()
+    {
+        Device Board(string code) => new() { DeviceCode = code, FarmingAreaId = _areaId };
+        var valid = Board("RAS-01");
+        valid.ApiKey = "private-key";
+        valid.PendingSecret = "private-secret";
+        var foreign = Board("OTHER");
+        foreign.FarmingAreaId = Guid.NewGuid();
+        var camera = Board("CAM");
+        camera.StreamUrl = "rtsp://camera.invalid";
+        var revoked = Board("REVOKED");
+        revoked.EdgeState = "Revoked";
+        var pending = Board("PENDING");
+        pending.EdgeState = "Pending";
+        var sensor = Board("SENSOR");
+        sensor.CapabilityVersion = 3;
+        _db.ControllerPorts.Add(new ControllerPort
+        {
+            DeviceId = sensor.Id, PortCode = "DO1", PortType = "DIGITAL_OUTPUT",
+            ConfigVersion = 2, Channel = 1, IsPresent = true
+        });
+        var rail = Board("RailCam-R1");
+        var excluded = new[] { foreign, camera, revoked, pending, sensor, rail };
+        _db.Devices.Add(valid);
+        _db.Devices.AddRange(excluded);
+        await _db.SaveChangesAsync();
+
+        using var list = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Get, Path + "/controllers");
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        Assert.DoesNotContain("private-", await list.Content.ReadAsStringAsync());
+        var data = (await list.Content.ReadFromJsonAsync<ApiResponse<RasControllerDto[]>>())!.Data!;
+        Assert.Equal(valid.Id, Assert.Single(data).Id);
+        var diagram = (await Send(HttpMethod.Post, "/template"))!;
+        foreach (var device in excluded)
+            await Send(HttpMethod.Put, "/controller", Binding(diagram, device.Id), HttpStatusCode.Conflict);
+
+        var link = Binding(diagram, valid.Id);
+        await Send(HttpMethod.Put, "/controller", link with { Equipment = link.Equipment.Skip(1).ToList() }, HttpStatusCode.Conflict);
+        var valve = diagram.Nodes.SelectMany(n => n.Equipment).First(e => e.Type == "VALVE");
+        await Send(HttpMethod.Put, "/controller", link with
+        {
+            Equipment = [..link.Equipment.Skip(1), new RasEquipmentBinding(valve.Id, null)]
+        }, HttpStatusCode.Conflict);
+        using var outside = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Put,
+            $"/api/areas/{Guid.NewGuid()}/ras-flow/controller", JsonContent.Create(link));
+        Assert.Equal(HttpStatusCode.Forbidden, outside.StatusCode);
+        Assert.All(_db.RasEquipment, e => Assert.Null(e.ControllerDeviceId));
+        Assert.Empty(_db.EdgeCommands);
     }
 }

@@ -2036,6 +2036,12 @@ modelBuilder.Entity<CrabBoxAllocation>()
             b.Property(e => e.Code).HasMaxLength(64);
             b.Property(e => e.Name).HasMaxLength(128);
             b.Property(e => e.Type).HasMaxLength(32);
+            b.Property(e => e.ControllerDeviceId).IsConcurrencyToken();
+            b.HasIndex(e => e.ControllerDeviceId);
+            b.Property(e => e.ObservationPortId).IsConcurrencyToken();
+            b.Property(e => e.ObservationConfigVersion).IsConcurrencyToken();
+            b.HasOne<Device>().WithMany().HasForeignKey(e => e.ControllerDeviceId)
+                .OnDelete(DeleteBehavior.Restrict);
             b.HasIndex(e => new { e.RasComponentId, e.Code }).IsUnique();
             b.HasOne<RasComponent>().WithMany().HasForeignKey(e => e.RasComponentId)
                 .OnDelete(DeleteBehavior.Cascade);

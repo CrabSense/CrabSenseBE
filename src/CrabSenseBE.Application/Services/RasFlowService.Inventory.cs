@@ -80,11 +80,19 @@ public partial class RasFlowService
         RasEquipmentSpec req, CancellationToken ct = default)
         => ChangeStructureAsync(areaId, async (ws, token) =>
         {
-            await RequireComponentAsync(ws, nodeId, token);
+            var component = await RequireComponentAsync(ws, nodeId, token);
             var item = equipmentId is Guid id
                 ? await RequireEquipmentAsync(nodeId, id, token)
                 : new RasEquipment { RasComponentId = nodeId };
             SetEquipment(item, req);
+            // A renamed machine stays linked. Reclassifying it as a valve, for
+            // example, must not leave it controlled by the shared RAS board.
+            if (item.ControllerDeviceId.HasValue && ControllerGroup(component.Type, item.Type) is null)
+            {
+                item.ControllerDeviceId = null;
+                item.ObservationPortId = null;
+                item.ObservationConfigVersion = null;
+            }
             if (await _uow.RasEquipment.AnyAsync(e =>
                 e.RasComponentId == nodeId && e.Id != item.Id && e.Code == item.Code, token))
                 throw AppException.Conflict("Mã thiết bị đã được dùng trong thành phần này.");
@@ -101,11 +109,9 @@ public partial class RasFlowService
             _uow.RasEquipment.Remove(item);
         }, ct);
 
-    private async Task RequireComponentAsync(WaterSystem ws, Guid nodeId, CancellationToken ct)
-    {
-        if (!await _uow.RasComponents.AnyAsync(c => c.Id == nodeId && c.WaterSystemId == ws.Id, ct))
-            throw AppException.NotFound("Thành phần RAS");
-    }
+    private async Task<RasComponent> RequireComponentAsync(WaterSystem ws, Guid nodeId, CancellationToken ct) =>
+        await _uow.RasComponents.FirstOrDefaultAsync(c => c.Id == nodeId && c.WaterSystemId == ws.Id, ct)
+            ?? throw AppException.NotFound("Thành phần RAS");
 
     private async Task<RasEquipment> RequireEquipmentAsync(Guid nodeId, Guid id, CancellationToken ct) =>
         await _uow.RasEquipment.FirstOrDefaultAsync(e => e.Id == id && e.RasComponentId == nodeId, ct)
@@ -132,13 +138,26 @@ public partial class RasFlowService
     }
 
     private async Task<ILookup<Guid, RasEquipmentDto>> EquipmentByComponentAsync(
-        IEnumerable<RasComponent> components, CancellationToken ct)
+        Guid? areaId, IEnumerable<RasComponent> components, CancellationToken ct)
     {
-        var ids = components.Select(c => c.Id).ToArray();
+        var componentTypes = components.ToDictionary(c => c.Id, c => c.Type);
+        var ids = componentTypes.Keys.ToArray();
         var items = ids.Length == 0 ? Array.Empty<RasEquipment>() :
             await _uow.RasEquipment.FindAsync(e => ids.Contains(e.RasComponentId), ct);
+        var controllerIds = items.Where(e => e.ControllerDeviceId.HasValue)
+            .Select(e => e.ControllerDeviceId!.Value).Distinct().ToArray();
+        var controllers = areaId.HasValue && controllerIds.Length > 0
+            ? (await EquipmentControllersAsync(areaId.Value, controllerIds, ct)).ToDictionary(d => d.Id)
+            : new Dictionary<Guid, RasControllerDto>();
         return items.OrderBy(e => e.CreatedAt).ThenBy(e => e.Code)
-            .Select(e => new RasEquipmentDto(e.Id, e.RasComponentId, e.Code, e.Name, e.Type, e.SpeedLevels))
+            .Select(e => new RasEquipmentDto(e.Id, e.RasComponentId, e.Code, e.Name, e.Type, e.SpeedLevels)
+            {
+                ControllerGroup = ControllerGroup(componentTypes[e.RasComponentId], e.Type),
+                ControllerDeviceId = e.ControllerDeviceId,
+                ObservationPortId = e.ObservationPortId,
+                ObservationConfigVersion = e.ObservationConfigVersion,
+                Controller = e.ControllerDeviceId is Guid id ? controllers.GetValueOrDefault(id) : null
+            })
             .ToLookup(e => e.RasComponentId);
     }
 }

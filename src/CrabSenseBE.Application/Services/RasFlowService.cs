@@ -392,7 +392,7 @@ public partial class RasFlowService : IRasFlowService
         if (system.FarmingAreaId is Guid componentAreaId)
             await _areas.EnsureReadAsync(componentAreaId, ct);
         var components = await _uow.RasComponents.FindAsync(c => c.WaterSystemId == waterSystemId, ct);
-        var equipment = await EquipmentByComponentAsync(components, ct);
+        var equipment = await EquipmentByComponentAsync(system.FarmingAreaId, components, ct);
         var list = components
             .OrderBy(c => c.Position)
             .Select(c => MapComponent(c) with { Equipment = equipment[c.Id].ToArray() })
@@ -466,7 +466,7 @@ public partial class RasFlowService : IRasFlowService
     {
         var comps = (await _uow.RasComponents.FindAsync(c => c.WaterSystemId == ws.Id, ct))
             .OrderBy(c => c.Position).ThenBy(c => c.CreatedAt).ToList();
-        var equipment = await EquipmentByComponentAsync(comps, ct);
+        var equipment = await EquipmentByComponentAsync(area.Id, comps, ct);
         var flows = (await _uow.WaterFlows.FindAsync(f => f.WaterSystemId == ws.Id, ct))
             .OrderBy(f => f.SortOrder).ToList();
         var sensors = (await _uow.Sensors.FindAsync(

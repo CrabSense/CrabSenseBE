@@ -5,6 +5,9 @@ namespace CrabSenseBE.Application.Interfaces;
 
 public interface IEdgeCommandService
 {
+    Task<ApiResponse<EdgeCommandDto>> EnqueueRasEquipmentAsync(Guid areaId, Guid equipmentId,
+        RasEquipmentCommandRequest request, CancellationToken ct = default);
+
     Task<ApiResponse<EdgeCommandDto>> EnqueueManualAsync(
         EnqueueEdgeCommandRequest request,
         Guid actorId,
