@@ -27,7 +27,7 @@ public sealed class AreaInspectionReminderService(IUnitOfWork uow, INotification
             var task = await uow.CrabLotAreaInspections.GetByIdAsync(id, token);
             if (task is null || !IsDue(task, now)) return false;
             var lot = await uow.CrabLots.GetByIdAsync(task.CrabLotId, token);
-            if (lot is null || lot.Status != CrabLotStatuses.Pending ||
+            if (lot is null || !CrabLotStatuses.IsInspectionOpen(lot.Status) ||
                 lot.ClosedAt.HasValue || lot.StockedAt.HasValue) return false;
             var area = await uow.FarmingAreas.GetByIdAsync(task.FarmingAreaId, token);
             var staff = await uow.Users.GetByIdAsync(task.StaffUserId, token);

@@ -89,57 +89,31 @@ public sealed class ClosedCrabLotRegistrationTests
             Times.Never);
     }
 
-    [Fact]
-public async Task CreateCrab_ProtectedWorkflowStates_AreRejectedWithoutMutation()
-{
-    var lot = new CrabLot
+    [Theory]
+    [InlineData(CrabLotStatuses.Inspecting)]
+    [InlineData(CrabLotStatuses.PendingStocking)]
+    [InlineData(CrabLotStatuses.Completed)]
+    [InlineData("InvalidStatus")]
+    public async Task CreateCrab_ProtectedWorkflowStates_AreRejectedWithoutMutation(string status)
     {
-        Id = Guid.NewGuid(),
-        Quantity = 10,
-        Status = CrabLotStatuses.PendingApproval
-    };
+        var fixture = Fixture(new CrabLot
+        {
+            Id = Guid.NewGuid(),
+            Quantity = 10,
+            Status = status
+        });
 
-    var fixture = Fixture(lot);
+        var register = () => fixture.Service.CreateCrabAsync(new CreateCrabRequest(fixture.Lot.Id));
+        var error = await register.Should().ThrowAsync<AppException>();
 
-    var pendingApproval = () => fixture.Service.CreateCrabAsync(
-        new CreateCrabRequest(lot.Id));
-
-    var pendingError = await pendingApproval
-        .Should().ThrowAsync<AppException>();
-
-    pendingError.Which.StatusCode.Should().Be(409);
-
-    lot.Status = CrabLotStatuses.Completed;
-
-    var completed = () => fixture.Service.CreateCrabAsync(
-        new CreateCrabRequest(lot.Id));
-
-    var completedError = await completed
-        .Should().ThrowAsync<AppException>();
-
-    completedError.Which.StatusCode.Should().Be(409);
-
-    lot.Status = "InvalidStatus";
-
-    var invalid = () => fixture.Service.CreateCrabAsync(
-        new CreateCrabRequest(lot.Id));
-
-    var invalidError = await invalid
-        .Should().ThrowAsync<AppException>();
-
-    invalidError.Which.StatusCode.Should().Be(409);
-
-    fixture.Crabs.Verify(
-        repo => repo.AddAsync(
-            It.IsAny<Crab>(),
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-
-    fixture.UnitOfWork.Verify(
-        unit => unit.SaveChangesAsync(
-            It.IsAny<CancellationToken>()),
-        Times.Never);
-}
+        error.Which.StatusCode.Should().Be(409);
+        fixture.Crabs.Verify(
+            repo => repo.AddAsync(It.IsAny<Crab>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        fixture.UnitOfWork.Verify(
+            unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
 
     [Fact]
     public void UpdateCrabRequest_DoesNotExposeCrabLotId()

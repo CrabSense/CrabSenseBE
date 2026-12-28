@@ -318,7 +318,7 @@ public class CrabLotStockingSummary : BaseEntity
                 StringComparison.Ordinal) ||
             !string.Equals(
                 lot.Status,
-                CrabLotStatuses.PendingApproval,
+                CrabLotStatuses.Allocating,
                 StringComparison.Ordinal) ||
             assignment.Status !=
                 CrabLotStockingAssignmentStatus.SummarySubmitted)

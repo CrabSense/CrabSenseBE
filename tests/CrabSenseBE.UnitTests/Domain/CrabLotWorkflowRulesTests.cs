@@ -11,30 +11,18 @@ public sealed class CrabLotWorkflowRulesTests
     [Fact]
     public void ValidWorkflowTransitions_AreAllowed()
     {
-        CrabLotWorkflowRules.CanTransition(
-            CrabLotStatuses.Pending,
-            CrabLotStatuses.Allocating)
-            .Should().BeTrue();
-
-        CrabLotWorkflowRules.CanTransition(
-            CrabLotStatuses.Pending,
-            CrabLotStatuses.Cancelled)
-            .Should().BeTrue();
-
-        CrabLotWorkflowRules.CanTransition(
-            CrabLotStatuses.Allocating,
-            CrabLotStatuses.PendingApproval)
-            .Should().BeTrue();
-
-        CrabLotWorkflowRules.CanTransition(
-            CrabLotStatuses.PendingApproval,
-            CrabLotStatuses.Allocating)
-            .Should().BeTrue();
-
-        CrabLotWorkflowRules.CanTransition(
-            CrabLotStatuses.PendingApproval,
-            CrabLotStatuses.Completed)
-            .Should().BeTrue();
+        foreach (var (current, next) in new[]
+        {
+            (CrabLotStatuses.Pending, CrabLotStatuses.Inspecting),
+            (CrabLotStatuses.Pending, CrabLotStatuses.PendingStocking),
+            (CrabLotStatuses.Inspecting, CrabLotStatuses.PendingStocking),
+            (CrabLotStatuses.Inspecting, CrabLotStatuses.Cancelled),
+            (CrabLotStatuses.PendingStocking, CrabLotStatuses.Allocating),
+            (CrabLotStatuses.Allocating, CrabLotStatuses.Completed)
+        })
+        {
+            CrabLotWorkflowRules.CanTransition(current, next).Should().BeTrue();
+        }
     }
 
     [Fact]
@@ -46,7 +34,7 @@ public sealed class CrabLotWorkflowRulesTests
             .Should().BeFalse();
 
         CrabLotWorkflowRules.CanTransition(
-            CrabLotStatuses.Allocating,
+            CrabLotStatuses.PendingStocking,
             CrabLotStatuses.Completed)
             .Should().BeFalse();
 
@@ -96,7 +84,7 @@ public sealed class CrabLotWorkflowRulesTests
 
         CrabLotWorkflowRules.CanTransition(
             lot,
-            CrabLotStatuses.PendingApproval)
+            CrabLotStatuses.Completed)
             .Should().BeFalse();
 
         CrabLotWorkflowRules.IsCompleted(lot)
@@ -110,7 +98,7 @@ public sealed class CrabLotWorkflowRulesTests
         CrabLotRegistrationGuard.IsRegistrationCandidate(candidate)
             .Should().BeTrue();
 
-        candidate.Status = CrabLotStatuses.PendingApproval;
+        candidate.Status = CrabLotStatuses.PendingStocking;
 
         CrabLotRegistrationGuard.IsRegistrationCandidate(candidate)
             .Should().BeFalse();

@@ -4,7 +4,7 @@ using CrabSenseBE.Domain.Interfaces;
 
 namespace CrabSenseBE.Application.Common;
 
-public record CrabLotAreaCapacityDto(Guid FarmingAreaId, int AvailableQuantity);
+public record CrabLotAreaCapacityDto(Guid FarmingAreaId, int AvailableQuantity, int TotalBoxCount = 0);
 
 internal static class CrabLotImportCapacity
 {
@@ -59,7 +59,10 @@ internal static class CrabLotImportCapacity
                     reserved += lots[link.CrabLotId].Quantity;
                 }
             }
-            result.Add(new(area, (int)Math.Max(0L, boxes.Count - reserved)));
+            var rowIds = (await uow.FarmingRows.FindAsync(row => row.FarmingAreaId == area, ct))
+                .Select(row => row.Id).ToArray();
+            var total = (await uow.Boxes.FindAsync(box => rowIds.Contains(box.FarmingRowId), ct)).Count();
+            result.Add(new(area, (int)Math.Max(0L, boxes.Count - reserved), total));
         }
         return result;
     }

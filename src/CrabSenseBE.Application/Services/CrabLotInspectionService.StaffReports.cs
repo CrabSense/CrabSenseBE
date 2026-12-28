@@ -863,7 +863,7 @@ private static string ResolveReviewLotStatus(
 
             EnsurePendingInspectionLot(lot);
 
-            return CrabLotStatuses.Pending;
+            return lot.Status;
 
         case CrabLotInspectionReviewAction.Accept:
 

@@ -512,13 +512,23 @@ private static void EnsureInspectionReadConsistency(
         }
     }
 
+    if (latestReport.AcceptedQuantity is int acceptedQuantity)
+    {
+        var consistent = acceptedQuantity == 0
+            ? lot.Status == CrabLotStatuses.Cancelled
+            : lot.Status is CrabLotStatuses.PendingStocking or CrabLotStatuses.Allocating or CrabLotStatuses.Completed;
+        if (!consistent)
+            throw AppException.Conflict("Trạng thái lô không khớp với số cua tiếp nhận.");
+        return;
+    }
+
     switch (latestReport.Result)
     {
         case CrabLotInspectionResult.Good:
 
             if (lot.Status is not (
                 CrabLotStatuses.Allocating or
-                CrabLotStatuses.PendingApproval or
+                CrabLotStatuses.PendingStocking or
                 CrabLotStatuses.Completed))
             {
                 throw AppException.Conflict(

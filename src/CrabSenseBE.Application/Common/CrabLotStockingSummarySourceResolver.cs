@@ -199,7 +199,7 @@ internal sealed class CrabLotStockingSummarySourceResolver
             if (planned && (crab.PlannedStockingBoxId is null || crab.PlannedStockingBoxId == Guid.Empty ||
                 (allocation is null && crab.BoxId is not null) ||
                 (lot.Status == CrabLotStatuses.Completed && allocation is null) ||
-                (lot.Status is CrabLotStatuses.Allocating or CrabLotStatuses.PendingApproval && allocation is not null) ||
+                (lot.Status == CrabLotStatuses.Allocating && allocation is not null) ||
                 (allocation is not null && allocation.BoxId != crab.PlannedStockingBoxId)))
                 throw AppException.Conflict("The planned stocking box is inconsistent.");
 

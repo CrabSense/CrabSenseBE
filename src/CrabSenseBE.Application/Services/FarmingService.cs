@@ -1268,7 +1268,8 @@ private async Task EnsureAreaCanBeDeletedAsync(
         }
         int? size = pageSize <= 0 ? null : pageSize;
         return ApiResponse<PagedResult<CrabDto>>.Ok(
-            Page(all.OrderByDescending(c => c.CreatedAt), page, size, c => MapCrab(c, ctx)));
+            Page(all.OrderByDescending(c => c.CreatedAt), page, size,
+                c => MapCrab(c, ctx, includeStockingLocation: crabLotId.HasValue)));
     }
 
     public async Task<ApiResponse<NextCrabCodeDto>> GetNextCrabCodeAsync(CancellationToken ct = default)
@@ -4013,11 +4014,16 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
     private static Guid GetCrabBoxId(Crab c) => ResolveCurrentBoxId(c);
 
     private static CrabDto MapCrab(
-        Crab c, BoxContext ctx, CrabLot? lot = null, CrabAiAnalysis? latestAi = null)
+        Crab c, BoxContext ctx, CrabLot? lot = null, CrabAiAnalysis? latestAi = null,
+        bool includeStockingLocation = false)
     {
         var boxId = ResolveCurrentBoxId(c);
         if (boxId == Guid.Empty && ctx.BoxByCrab.TryGetValue(c.Id, out var liveBox))
             boxId = liveBox;
+        var hasCurrentBox = boxId != Guid.Empty;
+        var initialBoxId = includeStockingLocation
+            ? c.BoxAllocations.OrderBy(a => a.StartTime).ThenBy(a => a.Id).FirstOrDefault()?.BoxId
+            : null;
         if (boxId == Guid.Empty && !IsCrabAlive(c))
             boxId = LastKnownBoxId(c, ctx);
 
@@ -4081,7 +4087,9 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
             AvatarUrl: JsonStringList.Parse(c.ImageUrlsJson).FirstOrDefault(),
             // đếm cua đã lột thành công
             MoltCount: c.MoltingRecords.Count(m =>
-                !m.IsVoided && string.Equals(m.Result, "success", StringComparison.OrdinalIgnoreCase)));
+                !m.IsVoided && string.Equals(m.Result, "success", StringComparison.OrdinalIgnoreCase)),
+            InitialBoxCode: ctx.Boxes.FirstOrDefault(b => b.Id == initialBoxId)?.Code,
+            HasCurrentBox: includeStockingLocation ? hasCurrentBox : null);
     }
 
     private async Task<IReadOnlyList<CrabTimelineEventDto>> BuildCrabTimelineAsync(

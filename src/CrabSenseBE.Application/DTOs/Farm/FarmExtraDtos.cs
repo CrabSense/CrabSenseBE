@@ -43,7 +43,11 @@ public record CrabLotDto(
     IReadOnlyList<CrabLotAreaPlanDto>? AreaPlan = null,
     string? TransportationMethod = null,
     string? OtherTransportationMethod = null,
-    uint? ConcurrencyVersion = null);
+    uint? ConcurrencyVersion = null)
+{
+    public long? ActualReceivedQuantity { get; init; }
+    public long? InspectionDeadQuantity { get; init; }
+}
 
 public record AdjustCrabLotAreaPlanRequest(uint? ExpectedLotVersion, IReadOnlyList<CrabLotAreaPlanDto> AreaPlan);
 

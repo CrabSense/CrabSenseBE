@@ -433,6 +433,25 @@ public class CrabLotInspectionAssignment : BaseEntity
     /// Transfers a rejected Staff inspection to its responsible Manager for
     /// a final direct inspection while retaining the assignment and report history.
     /// </summary>
+    public void TakeOverUnsubmittedStaffInspection(Guid managerId, DateTime takenOverAt)
+    {
+        EnsureResponsibleManager(managerId);
+        EnsureAssignedStaffInspection();
+        ValidateUtcTimestamp(takenOverAt, nameof(takenOverAt));
+        if (takenOverAt < (UpdatedAt ?? AssignedAt))
+            throw new InvalidOperationException("Inspection takeover time precedes the assignment.");
+
+        InspectionMode = CrabLotInspectionMode.SelfInspection;
+        Status = CrabLotInspectionAssignmentStatus.Completed;
+        InspectorUserId = managerId;
+        FarmingAreaId = null;
+        FarmingArea = null;
+        InspectorUser = null;
+        AssignedAt = takenOverAt;
+        UpdatedAt = takenOverAt;
+        ConcurrencyVersion = checked(ConcurrencyVersion + 1L);
+    }
+
     public void TakeOverRejectedStaffInspection(
         Guid responsibleManagerUserId,
         CrabLotInspectionReport rejectedReport,

@@ -147,6 +147,14 @@ public class CrabLotInspectionReport : BaseEntity
     public int ActualLiveQuantity =>
         ActualQuantity - ActualDeadOnArrival;
 
+    public int? HealthyQuantity { get; private set; }
+    public int? WeakQuantity { get; private set; }
+    public int? InjuredQuantity { get; private set; }
+    public int? AcceptedQuantity { get; private set; }
+
+    public int StockingQuantity => AcceptedQuantity ??
+        (Result == CrabLotInspectionResult.Good ? ActualLiveQuantity : 0);
+
     // Navigation properties.
 
     public CrabLotInspectionAssignment? InspectionAssignment
@@ -181,7 +189,11 @@ public class CrabLotInspectionReport : BaseEntity
         string? conditionNotes = null,
         string? rejectionReason = null,
         IReadOnlyCollection<string>? authorizedEvidenceUrls = null,
-        CrabLotInspectionReport? previousRejectedStaffReport = null)
+        CrabLotInspectionReport? previousRejectedStaffReport = null,
+        int? healthyQuantity = null,
+        int? weakQuantity = null,
+        int? injuredQuantity = null,
+        int? acceptedQuantity = null)
     {
         ArgumentNullException.ThrowIfNull(lot);
         ArgumentNullException.ThrowIfNull(assignment);
@@ -268,6 +280,11 @@ public class CrabLotInspectionReport : BaseEntity
 
             InspectedAt = inspectedAt,
             SubmittedAt = inspectedAt,
+
+            HealthyQuantity = healthyQuantity,
+            WeakQuantity = weakQuantity,
+            InjuredQuantity = injuredQuantity,
+            AcceptedQuantity = acceptedQuantity,
 
             // Direct Manager inspection is accepted immediately.
             // No separate review operation is required.
@@ -860,7 +877,7 @@ public class CrabLotInspectionReport : BaseEntity
         var nextStatus = result switch
         {
             CrabLotInspectionResult.Good =>
-                CrabLotStatuses.Allocating,
+                CrabLotStatuses.PendingStocking,
 
             CrabLotInspectionResult.Bad =>
                 CrabLotStatuses.Cancelled,
@@ -872,10 +889,7 @@ public class CrabLotInspectionReport : BaseEntity
         };
 
         // Direct inspection is only allowed for pending lots.
-        if (!string.Equals(
-                lot.Status,
-                CrabLotStatuses.Pending,
-                StringComparison.Ordinal))
+        if (!CrabLotStatuses.IsInspectionOpen(lot.Status))
         {
             throw new InvalidOperationException(
                 "Only a pending crab lot can be inspected.");

@@ -73,6 +73,13 @@ public sealed partial class CrabLotInspectionService
                 validationError ?? "Invalid inspection request.");
         }
 
+        if (string.IsNullOrWhiteSpace(validatedRequest.ConditionNotes) &&
+            (validatedRequest.Result == CrabLotInspectionResult.Bad ||
+             validatedRequest.InjuredQuantity is > 0))
+        {
+            throw AppException.BadRequest("Vui lòng ghi rõ thương tích hoặc lý do không đạt.");
+        }
+
         try
         {
             // Authorization, workflow validation, and persistence
@@ -116,8 +123,27 @@ public sealed partial class CrabLotInspectionService
         var lot = authorization.Lot;
         await EnsureInspectionBoxLimitAsync(request.ActualQuantity, authorization.FarmingAreaIds, ct);
 
+        var acceptedQuantity = request.AcceptedQuantity ??
+            (request.Result == CrabLotInspectionResult.Good
+                ? request.ActualQuantity - request.ActualDeadOnArrival
+                : 0);
+        if (acceptedQuantity > 0)
+        {
+            var capacity = await CrabLotImportCapacity.ReadAsync(
+                _uow, authorization.FarmingAreaIds, lot.Id, ct);
+            var available = capacity.Sum(area => (long)area.AvailableQuantity);
+            if (acceptedQuantity > available)
+                throw AppException.Conflict(
+                    $"Các khu đã chọn chỉ còn {available} hộp khả dụng để tiếp nhận cua.");
+        }
+
         // Determine the canonical workflow transition.
-        var nextStatus = ResolveNextStatus(request.Result);
+        var nextStatus = request.AcceptedQuantity switch
+        {
+            > 0 => CrabLotStatuses.PendingStocking,
+            0 => CrabLotStatuses.Cancelled,
+            _ => ResolveNextStatus(request.Result)
+        };
 
         EnsureLotEligibility(
             lot,
@@ -146,11 +172,13 @@ public sealed partial class CrabLotInspectionService
             assignment = assignments[0];
             var history = await LoadInspectionReportsAsync(assignment.Id, ct);
             previousRejectedReport = history.FirstOrDefault();
+            var unsubmitted = assignment.Status == CrabLotInspectionAssignmentStatus.Assigned &&
+                previousRejectedReport is null;
+            var rejected = assignment.Status == CrabLotInspectionAssignmentStatus.Completed &&
+                previousRejectedReport?.Status == CrabLotInspectionReportStatus.ChangesRequested &&
+                previousRejectedReport.ReviewedByUserId == manager.Id;
             if (assignment.InspectionMode != CrabLotInspectionMode.StaffInspection ||
-                assignment.Status != CrabLotInspectionAssignmentStatus.Completed ||
-                assignment.AssignedByUserId != manager.Id ||
-                previousRejectedReport?.Status != CrabLotInspectionReportStatus.ChangesRequested ||
-                previousRejectedReport.ReviewedByUserId != manager.Id)
+                assignment.AssignedByUserId != manager.Id || (!unsubmitted && !rejected))
             {
                 throw AppException.Conflict(
                     "Direct inspection is available only after the responsible Manager rejects the Staff report.");
@@ -184,6 +212,10 @@ public sealed partial class CrabLotInspectionService
                 manager.Id,
                 now);
         }
+        else if (previousRejectedReport is null)
+        {
+            assignment.TakeOverUnsubmittedStaffInspection(manager.Id, now);
+        }
         else
         {
             assignment.TakeOverRejectedStaffInspection(
@@ -204,12 +236,14 @@ public sealed partial class CrabLotInspectionService
                     request.ConditionNotes,
                     request.RejectionReason,
                     authorizedEvidenceUrls,
-                    previousRejectedReport);
+                    previousRejectedReport,
+                request.HealthyQuantity, request.WeakQuantity,
+                request.InjuredQuantity, request.AcceptedQuantity);
 
         // All validations must finish before mutation begins.
         ct.ThrowIfCancellationRequested();
 
-        if (previousRejectedReport is null)
+        if (assignments.Count == 0)
         {
             await _uow.CrabLotInspectionAssignments.AddAsync(assignment, ct);
         }
@@ -226,6 +260,13 @@ public sealed partial class CrabLotInspectionService
         //
         // StockedAt and ClosedAt remain independent workflow
         // and lifecycle timestamps.
+        if (request.AcceptedQuantity.HasValue)
+        {
+            var areas = await _uow.CrabLotAreas.FindAsync(area => area.CrabLotId == lot.Id, ct);
+            foreach (var area in areas)
+                area.PlannedQuantity = 0;
+        }
+
         lot.Status = nextStatus;
         lot.UpdatedAt = now;
 
@@ -287,7 +328,7 @@ public sealed partial class CrabLotInspectionService
         return result switch
         {
             CrabLotInspectionResult.Good =>
-                CrabLotStatuses.Allocating,
+                CrabLotStatuses.PendingStocking,
 
             CrabLotInspectionResult.Bad =>
                 CrabLotStatuses.Cancelled,
@@ -316,10 +357,7 @@ public sealed partial class CrabLotInspectionService
                 "A crab lot that has started stocking cannot be inspected.");
         }
 
-        if (!string.Equals(
-                lot.Status,
-                CrabLotStatuses.Pending,
-                StringComparison.Ordinal))
+        if (!CrabLotStatuses.IsInspectionOpen(lot.Status))
         {
             throw AppException.Conflict(
                 "Only a pending crab lot can be inspected.");
@@ -495,6 +533,7 @@ public sealed partial class CrabLotInspectionService
             SubmittedAt: report.SubmittedAt,
             ReviewedByUserId: report.ReviewedByUserId,
             ReviewedAt: report.ReviewedAt,
-            CrabLotStatus: lot.Status);
+            CrabLotStatus: lot.Status,
+            AcceptedQuantity: report.AcceptedQuantity);
     }
 }

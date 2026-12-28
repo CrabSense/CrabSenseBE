@@ -30,15 +30,15 @@ public sealed partial class CrabLotInspectionService
     {
         var context = await _authorizationGuard.RequireWholeLotManagerAsync(lotId, ct);
         var areas = (await _uow.CrabLotAreas.FindAsync(x => x.CrabLotId == lotId, ct)).ToList();
-        if (areas.Count < 2 || areas.Any(x => x.PlannedQuantity is not > 0) ||
+        if (areas.Count == 0 || areas.Any(x => x.PlannedQuantity is not > 0) ||
             areas.Sum(x => (long)(x.PlannedQuantity ?? 0)) != context.Lot.Quantity)
-            throw AppException.Conflict("Lô nhiều khu cần có kế hoạch phân bổ hợp lệ.");
+            throw AppException.Conflict("Lô cần có kế hoạch phân bổ theo khu hợp lệ.");
         return (context, areas);
     }
 
     private static void AreaPending(CrabLot lot)
     {
-        if (lot.Status != CrabLotStatuses.Pending || lot.ClosedAt.HasValue || lot.StockedAt.HasValue)
+        if (!CrabLotStatuses.IsInspectionOpen(lot.Status) || lot.ClosedAt.HasValue || lot.StockedAt.HasValue)
             throw AppException.Conflict("Lô không còn chờ kiểm tra.");
     }
 
@@ -139,6 +139,7 @@ public sealed partial class CrabLotInspectionService
                 task.UpdatedAt = DateTime.UtcNow;
                 _uow.CrabLotAreaInspections.Update(task);
             }
+            context.Lot.Status = CrabLotStatuses.Inspecting;
             context.Lot.ConcurrencyVersion = checked(context.Lot.ConcurrencyVersion + 1);
             context.Lot.UpdatedAt = DateTime.UtcNow;
             _uow.CrabLots.Update(context.Lot);

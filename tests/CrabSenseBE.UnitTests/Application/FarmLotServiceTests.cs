@@ -140,8 +140,8 @@ public FarmLotServiceTests()
         var result = await Create().CreateLotAsync(new CreateCrabLotRequest(
             Name: "Lô cua tháng 9",
             ImportDate: new DateTime(
-                2026, 12, 1, 8, 30, 0,
-                DateTimeKind.Unspecified),
+                2026, 12, 1, 18, 30, 0,
+                DateTimeKind.Utc),
             Quantity: 100,
             LotCode: "LOT-20260905-001",
             SupplierName: "Nhà cung cấp A",
@@ -156,7 +156,7 @@ public FarmLotServiceTests()
             OtherCostVnd: 0));
 
         result.Success.Should().BeTrue();
-        result.Data!.LotCode.Should().Be($"LOT-{DateTime.UtcNow:yyyyMMdd}-001");
+        result.Data!.LotCode.Should().Be("LOT-20261202-001");
         result.Data.Name.Should().Be("Lô cua tháng 9");
         result.Data.Quantity.Should().Be(100);
         result.Data.PlacedCount.Should().Be(0);
@@ -185,7 +185,7 @@ public FarmLotServiceTests()
 
         result.Data.DeadOnArrival.Should().Be(5);
 
-        result.Data.ImportDate.Should().BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
+        result.Data.ImportDate.Should().Be(new DateTime(2026, 12, 1, 18, 30, 0, DateTimeKind.Utc));
 
         result.Data.ImportDate.Kind.Should()
             .Be(DateTimeKind.Utc);

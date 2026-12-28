@@ -220,6 +220,20 @@ private const string LocalClusterDirectory =
         var b = links.Single(x => x.FarmingAreaId == scenario.AreaBId).PlannedQuantity;
         Assert.Equal(12, a + b);
         Assert.True((a == 5 && b == 7) || (a == 6 && b == 6));
+
+        await using var inspectionDb = CreateContext();
+        var manager = CreateCurrentUser(scenario.ManagerId).Object;
+        var inspection = new CrabLotInspectionService(new UnitOfWork(inspectionDb), manager);
+        var task = await inspection.AssignAreaInspectionAsync(created.Id, scenario.AreaAId,
+            new(scenario.StaffAId, null), ct);
+        Assert.Equal(a, task.PlannedQuantity);
+
+        var currentVersion = await verify.Set<CrabLot>().AsNoTracking()
+            .Where(lot => lot.Id == created.Id).Select(lot => lot.ConcurrencyVersion).SingleAsync(ct);
+        var verifyService = new FarmLotService(new UnitOfWork(verify), Mock.Of<IPublicImageStorage>(), manager);
+        var error = await Assert.ThrowsAsync<AppException>(() => verifyService.AdjustAreaPlanAsync(
+            created.Id, request with { ExpectedLotVersion = currentVersion }, ct));
+        Assert.Equal(409, error.StatusCode);
     }
 
     [Wf06PostgresFact]
@@ -427,6 +441,7 @@ private const string LocalClusterDirectory =
                 services.AddSingleton(Mock.Of<IPublicImageStorage>());
                 services.AddSingleton<IInboundMediaStorage>(storage);
                 services.AddScoped<IFarmLotService, FarmLotService>();
+                services.AddScoped<CrabLotInspectionService>();
                 services.AddScoped<ICrabLotInspectionService, CrabLotInspectionService>();
                 services.AddScoped<ICrabLotStockingService, CrabLotStockingService>();
             });
@@ -455,7 +470,9 @@ private const string LocalClusterDirectory =
                 SupplierName: "Test supplier", TotalWeightKg: 20m,
                 FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId, areaC], TemporaryAttachmentIds: [upload]);
             var key = Guid.NewGuid().ToString("D");
-            var lotId = (await Post<CrabLotDto>(scenario.ManagerId, "FarmManager", "/api/crab-lots", request, key)).Id;
+            var createdLot = await Post<CrabLotDto>(scenario.ManagerId, "FarmManager", "/api/crab-lots", request, key);
+            Assert.Equal(CrabLotStatuses.Pending, createdLot.Status);
+            var lotId = createdLot.Id;
             Assert.Equal(lotId, (await Post<CrabLotDto>(scenario.ManagerId, "FarmManager", "/api/crab-lots", request, key)).Id);
             await using (var db = CreateContext())
             {
@@ -466,9 +483,42 @@ private const string LocalClusterDirectory =
                 var cap = await CrabLotImportCapacity.ReadAsync(new UnitOfWork(db), [scenario.AreaAId, scenario.AreaBId, areaC], null, ct);
                 Assert.All(cap, x => Assert.Equal(0, x.AvailableQuantity));
             }
-            await Post<CrabLotInspectionDto>(scenario.ManagerId, "FarmManager",
-                $"/api/crab-lots/{lotId}/inspections/direct",
-                new CreateDirectCrabLotInspectionRequest { ActualQuantity = 100, ActualDeadOnArrival = 0, Result = "Good" });
+            var firstAreaPath = $"/api/crab-lots/{lotId}/area-inspections/{scenario.AreaAId}";
+            using (var delegated = await api.SendAsync("FarmManager", scenario.ManagerId, HttpMethod.Put,
+                $"{firstAreaPath}/assignment", JsonContent.Create(new AreaInspectionAssignmentRequest(scenario.StaffAId, null))))
+                Assert.Equal(System.Net.HttpStatusCode.Forbidden, delegated.StatusCode);
+
+            using (var legacy = await api.SendAsync("FarmManager", scenario.ManagerId, HttpMethod.Post,
+                $"/api/crab-lots/{lotId}/inspections/assign", JsonContent.Create(new { staffUserId = scenario.StaffAId })))
+                Assert.False(legacy.IsSuccessStatusCode);
+
+            foreach (var (areaId, quantity) in new[] { (scenario.AreaAId, 40), (scenario.AreaBId, 35), (areaC, 25) })
+            {
+                var path = $"/api/crab-lots/{lotId}/area-inspections/{areaId}";
+                using var claimed = await api.SendAsync("FarmManager", scenario.ManagerId, HttpMethod.Put,
+                    $"{path}/assignment", JsonContent.Create(new AreaInspectionAssignmentRequest(scenario.ManagerId, null)));
+                var claimJson = await claimed.Content.ReadAsStringAsync(ct);
+                Assert.True(claimed.IsSuccessStatusCode, claimJson);
+                using var claim = JsonDocument.Parse(claimJson);
+                var task = claim.RootElement.GetProperty("data");
+                var submission = new AreaInspectionSubmission(task.GetProperty("version").GetInt64(),
+                    quantity, 0, "Good", null, quantity, 0, 0);
+                using var staffSubmit = await api.SendAsync("FarmStaff", scenario.StaffAId, HttpMethod.Post,
+                    $"/api/area-inspections/tasks/{task.GetProperty("id").GetGuid()}/submit", JsonContent.Create(submission));
+                Assert.False(staffSubmit.IsSuccessStatusCode);
+                using var staffConfirm = await api.SendAsync("FarmStaff", scenario.StaffAId, HttpMethod.Post,
+                    $"{path}/confirm", JsonContent.Create(submission));
+                Assert.Equal(System.Net.HttpStatusCode.Forbidden, staffConfirm.StatusCode);
+                var inspected = await Post<CrabLotAreaInspection>(scenario.ManagerId, "FarmManager",
+                    $"{path}/confirm", submission);
+                Assert.Equal("Accepted", inspected.Status);
+                Assert.Equal(quantity, inspected.AcceptedLiveQuantity);
+            }
+            await using (var db = CreateContext())
+            {
+                var inspectedLot = await db.Set<CrabLot>().AsNoTracking().SingleAsync(lot => lot.Id == lotId, ct);
+                Assert.Equal(CrabLotStatuses.PendingStocking, inspectedLot.Status);
+            }
             async Task<uint> Version()
             {
                 await using var db = CreateContext();
@@ -493,7 +543,9 @@ private const string LocalClusterDirectory =
             Assert.Equal(System.Net.HttpStatusCode.Forbidden,
                 await TryAssign(scenario.OtherManagerId, "FarmManager", scenario.AreaAId));
             Assert.False((int)await TryAssign(scenario.ManagerId, "FarmManager", Guid.NewGuid()) is >= 200 and < 300);
-            var assignments = new[] { await Assign(scenario.StaffAId, scenario.AreaAId),
+            var firstAssignment = await Assign(scenario.StaffAId, scenario.AreaAId);
+            Assert.Equal(CrabLotStatuses.Allocating, firstAssignment.LotStatus);
+            var assignments = new[] { firstAssignment,
                 await Assign(scenario.StaffBId, scenario.AreaBId), await Assign(staffC, areaC) };
             Assert.Equal(System.Net.HttpStatusCode.Conflict,
                 await TryAssign(scenario.ManagerId, "FarmManager", scenario.AreaAId));
@@ -620,6 +672,139 @@ private const string LocalClusterDirectory =
     }
 
     [Wf06PostgresFact]
+    public async Task WholeLotInspection_PartialAcceptance_AllocateThenComplete()
+    {
+        var ct = CancellationToken.None;
+        var scenario = await SeedScenarioAsync(ct);
+        await using (var setup = CreateContext())
+        {
+            var previous = await setup.Set<CrabLot>().SingleAsync(lot => lot.Id == scenario.LotId, ct);
+            previous.Status = CrabLotStatuses.Cancelled;
+            await setup.SaveChangesAsync(ct);
+        }
+
+        var manager = CreateCurrentUser(scenario.ManagerId).Object;
+        await using var managerDb = CreateContext();
+        var lotService = new FarmLotService(new UnitOfWork(managerDb), Mock.Of<IPublicImageStorage>(), manager);
+        var managerInspection = new CrabLotInspectionService(new UnitOfWork(managerDb), manager);
+        var stocking = CreateStockingService(managerDb, scenario.ManagerId);
+        var lot = (await lotService.CreateLotAsync(new CreateCrabLotRequest(
+            Name: "Whole lot quality", Quantity: 6, SupplierName: "Test supplier", TotalWeightKg: 1.2m,
+            FarmingAreaIds: [scenario.AreaAId, scenario.AreaBId], AreaPlan: []), ct)).Data!;
+        Assert.Equal(CrabLotStatuses.Pending, lot.Status);
+        Assert.All(lot.AreaPlan!, area => Assert.Equal(0, area.Quantity));
+
+        var totalBoxes = scenario.AreaABoxIds.Length + scenario.AreaBBoxIds.Length;
+        var overCapacity = await Assert.ThrowsAsync<AppException>(() =>
+            managerInspection.CreateDirectInspectionAsync(lot.Id,
+                new CreateDirectCrabLotInspectionRequest
+                {
+                    ActualQuantity = totalBoxes + 1, ActualDeadOnArrival = 1,
+                    HealthyQuantity = totalBoxes, WeakQuantity = 0, InjuredQuantity = 0,
+                    Result = "Good", AcceptedQuantity = 3
+                }, ct));
+        Assert.Equal(400, overCapacity.StatusCode);
+        Assert.Contains($"vượt quá {totalBoxes} hộp", overCapacity.Message);
+
+        var report = (await managerInspection.CreateDirectInspectionAsync(lot.Id,
+            new CreateDirectCrabLotInspectionRequest
+            {
+                ActualQuantity = totalBoxes, ActualDeadOnArrival = 1,
+                HealthyQuantity = totalBoxes - 3, WeakQuantity = 1, InjuredQuantity = 1,
+                Result = "Bad", AcceptedQuantity = 3,
+                ConditionNotes = "Một con bị thương, một con chết."
+            }, ct)).Data!;
+        Assert.Equal("Bad", report.Result);
+        Assert.Equal(totalBoxes, report.ActualQuantity);
+        Assert.Equal(totalBoxes - 1, report.ActualLiveQuantity);
+        Assert.Equal(3, report.AcceptedQuantity);
+        Assert.Equal(CrabLotStatuses.PendingStocking, report.CrabLotStatus);
+
+        var listed = (await lotService.GetLotsAsync(ct)).Data!.Single(row => row.Id == lot.Id);
+        Assert.Equal(6, listed.Quantity);
+        Assert.Equal((long?)totalBoxes, listed.ActualReceivedQuantity);
+        Assert.Equal(1L, listed.InspectionDeadQuantity);
+
+        async Task<uint> Version()
+        {
+            await using var db = CreateContext();
+            return await db.Set<CrabLot>().AsNoTracking().Where(x => x.Id == lot.Id)
+                .Select(x => x.ConcurrencyVersion).SingleAsync(ct);
+        }
+
+        async Task<CrabLotStockingOperationDto> Assign(Guid area, Guid staff)
+        {
+            var request = new AssignCrabLotStockingRequest
+            {
+                FarmingAreaId = area, StaffUserId = staff, ExpectedLotVersion = await Version()
+            };
+            return (await stocking.AssignStockingAsync(lot.Id, request, ct)).Data!;
+        }
+
+        await Assert.ThrowsAsync<AppException>(() => Assign(scenario.AreaAId, scenario.StaffAId));
+        var version = await Version();
+        await Assert.ThrowsAsync<AppException>(() => lotService.AdjustAreaPlanAsync(
+            lot.Id, new(version, [new(scenario.AreaAId, 4)]), ct));
+        async Task SetFirstAreaBoxStatus(string status)
+        {
+            await using var db = CreateContext();
+            await db.Set<Box>().Where(box => scenario.AreaABoxIds.Contains(box.Id))
+                .ExecuteUpdateAsync(setters => setters.SetProperty(box => box.Status, status), ct);
+        }
+
+        await SetFirstAreaBoxStatus("maintenance");
+        var reducedCapacity = await Assert.ThrowsAsync<AppException>(() =>
+            lotService.AdjustAreaPlanAsync(lot.Id, new(version, [new(scenario.AreaAId, 3)]), ct));
+        Assert.Equal(409, reducedCapacity.StatusCode);
+        Assert.Equal(version, await Version());
+        await SetFirstAreaBoxStatus("empty");
+
+        var plan = (await lotService.AdjustAreaPlanAsync(
+            lot.Id, new(version, [new(scenario.AreaAId, 3)]), ct)).Data!;
+        Assert.Equal(0, plan.AreaPlan!.Single(area => area.FarmingAreaId == scenario.AreaBId).Quantity);
+        await Assert.ThrowsAsync<AppException>(() => Assign(scenario.AreaBId, scenario.StaffBId));
+
+        var assigned = await Assign(scenario.AreaAId, scenario.StaffAId);
+        Assert.Equal(CrabLotStatuses.Allocating, assigned.LotStatus);
+        Assert.Equal(3, assigned.Assignment.TargetQuantity);
+
+        await using var staffDb = CreateContext();
+        var staff = CreateStockingService(staffDb, scenario.StaffAId);
+        var started = (await staff.StartStockingAsync(lot.Id, new StartCrabLotStockingRequest
+        {
+            ExpectedLotVersion = await Version(), ExpectedAssignmentVersion = assigned.Assignment.ConcurrencyVersion
+        }, ct)).Data!;
+        var boxes = scenario.AreaABoxIds.Take(3).ToArray();
+        var images = boxes.Select(_ => new MediaAsset { Id = Guid.NewGuid(), Category = "image",
+            RelatedEntityType = "crab-pending", UploadedBy = scenario.StaffAId }).ToArray();
+        staffDb.Set<MediaAsset>().AddRange(images);
+        await staffDb.SaveChangesAsync(ct);
+        var registered = (await staff.RegisterCrabsAsync(lot.Id, new RegisterCrabLotCrabsRequest
+        {
+            ExpectedLotVersion = await Version(),
+            ExpectedAssignmentVersion = started.Assignment.ConcurrencyVersion,
+            AllocationMode = "Manual",
+            Items = boxes.Select((box, index) => new CrabLotRegistrationItem
+            {
+                BoxId = box, WeightGram = 120m, CarapaceWidthMm = 85m, CarapaceLengthMm = 65m,
+                Gender = "Male", InitialCondition = "Khỏe", ImageUrls = [$"/api/media/{images[index].Id:D}/content"]
+            }).ToList()
+        }, ct)).Data!;
+        Assert.Equal(3, registered.RegisteredQuantity);
+        await staff.CompleteStockingAreaAsync(lot.Id, await Version(), registered.AssignmentConcurrencyVersion, ct);
+
+        await using var verify = CreateContext();
+        Assert.Equal(CrabLotStatuses.Completed, await verify.Set<CrabLot>().Where(x => x.Id == lot.Id)
+            .Select(x => x.Status).SingleAsync(ct));
+        var saved = await verify.Set<CrabLotInspectionReport>().AsNoTracking().SingleAsync(x => x.Id == report.Id, ct);
+        Assert.Equal(totalBoxes, saved.ActualQuantity);
+        Assert.Equal(1, saved.ActualDeadOnArrival);
+        Assert.Equal(1, saved.WeakQuantity);
+        Assert.Equal(3, saved.AcceptedQuantity);
+        Assert.False(await verify.Set<CrabLotAreaInspection>().AnyAsync(x => x.CrabLotId == lot.Id, ct));
+    }
+
+    [Wf06PostgresFact]
     public async Task Phase2D_ConcurrentCreate_RespectsSharedCapacity()
     {
         var ct = CancellationToken.None;
@@ -674,23 +859,16 @@ private const string LocalClusterDirectory =
     {
         var ct = CancellationToken.None;
         var scenario = await SeedScenarioAsync(ct);
-        // Seed the approved per-area plan directly at the inspection boundary.
-        // An approved lot cannot be replanned through the manager API.
-        await using (var db = CreateContext())
-        {
-            var links = await db.Set<CrabLotArea>().Where(a => a.CrabLotId == scenario.LotId).ToListAsync(ct);
-            foreach (var link in links) link.PlannedQuantity = 3;
-            await db.SaveChangesAsync(ct);
-        }
         await using (var db = CreateContext())
         {
             var approvedLot = await db.Set<CrabLot>().SingleAsync(l => l.Id == scenario.LotId, ct);
-            var uow = new UnitOfWork(db);
-            var planService = new FarmLotService(uow, Mock.Of<IPublicImageStorage>(),
+            var planService = new FarmLotService(new UnitOfWork(db), Mock.Of<IPublicImageStorage>(),
                 CreateCurrentUser(scenario.ManagerId).Object);
-            await Assert.ThrowsAsync<AppException>(() => planService.AdjustAreaPlanAsync(scenario.LotId,
+            var result = await planService.AdjustAreaPlanAsync(scenario.LotId,
                 new AdjustCrabLotAreaPlanRequest(approvedLot.ConcurrencyVersion,
-                    [new(scenario.AreaAId, 3), new(scenario.AreaBId, 3)]), ct));
+                    [new(scenario.AreaAId, 3), new(scenario.AreaBId, 3)]), ct);
+            Assert.Equal(3, result.Data!.AreaPlan!.Single(x => x.FarmingAreaId == scenario.AreaAId).Quantity);
+            Assert.Equal(3, result.Data!.AreaPlan!.Single(x => x.FarmingAreaId == scenario.AreaBId).Quantity);
         }
         await using (var db = CreateContext())
         {
@@ -715,6 +893,15 @@ private const string LocalClusterDirectory =
             return response.Data!;
         }
         var a = await Assign(scenario.StaffAId, scenario.AreaAId);
+        await using (var db = CreateContext())
+        {
+            var planService = new FarmLotService(new UnitOfWork(db), Mock.Of<IPublicImageStorage>(),
+                CreateCurrentUser(scenario.ManagerId).Object);
+            var version = await Version();
+            await Assert.ThrowsAsync<AppException>(() => planService.AdjustAreaPlanAsync(scenario.LotId,
+                new AdjustCrabLotAreaPlanRequest(version,
+                    [new(scenario.AreaAId, 2), new(scenario.AreaBId, 4)]), ct));
+        }
         var b = await Assign(scenario.StaffBId, scenario.AreaBId);
         Assert.Equal(3, a.Assignment.TargetQuantity);
         Assert.Equal(3, b.Assignment.TargetQuantity);
@@ -2397,7 +2584,7 @@ public async Task
             lot.ConcurrencyVersion);
 
         Assert.Equal(
-            CrabLotStatuses.Allocating,
+            CrabLotStatuses.PendingStocking,
             lot.Status);
 
         Assert.Null(lot.StockedAt);
@@ -3352,7 +3539,7 @@ Assert.Contains(
         // Seed the accepted inspection boundary
         // immediately preceding STEP 06.
         lot.Status =
-            CrabLotStatuses.Allocating;
+            CrabLotStatuses.PendingStocking;
 
         lot.ConcurrencyVersion = 1u;
 
