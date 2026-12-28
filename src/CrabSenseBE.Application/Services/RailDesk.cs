@@ -67,7 +67,8 @@ public sealed record RailPlatformView(
     DateTime? LastSeenAt,
     bool Online,
     decimal MaxX = 0,
-    decimal MaxZ = 0);
+    decimal MaxZ = 0,
+    Guid? FarmingRowId = null);
 
 public sealed record RailJob(
     Guid RailId,
@@ -455,7 +456,7 @@ public sealed partial class RailDesk
                 return new RailPlatformView(
                     x.Id, x.Code, x.FarmingAreaId, areas.GetValueOrDefault(x.FarmingAreaId, string.Empty),
                     x.ControllerDeviceId, device?.DeviceCode ?? string.Empty, x.KioskId, x.CameraDeviceId,
-                    x.IsEnabled, device?.LastSeenAt, device?.LastSeenAt > cutoff, x.MaxXmm, x.MaxZmm);
+                    x.IsEnabled, device?.LastSeenAt, device?.LastSeenAt > cutoff, x.MaxXmm, x.MaxZmm, x.FarmingRowId);
             })
             .OrderBy(x => x.FarmingAreaName).ThenBy(x => x.Code)
             .ToList();
@@ -464,7 +465,10 @@ public sealed partial class RailDesk
     // 2026-11-30 23:39 (+07): dãy mà khung chạy dọc là việc thiết lập của trại.
     public async Task SetRowAsync(Guid railId, Guid? rowId, CancellationToken ct = default)
     {
-        var (actor, rail) = await RequireSetupAsync(railId, ct);
+        var actor = await RequireAsync(ct);
+        var rail = actor.Role == UserRole.SystemAdministrator
+            ? await LoadRailAsync(railId, ct)
+            : (await RequireSetupAsync(railId, ct)).Rail;
         if (rowId is Guid row)
         {
             var farmingRow = await _uow.FarmingRows.GetByIdAsync(row, ct)
@@ -814,8 +818,9 @@ public sealed partial class RailDesk
     // 2026-11-30 23:39 (+07): dãy trong khu cho ô chọn dãy ở màn thiết lập của trại.
     public async Task<IReadOnlyList<RailRowView>> RowsAsync(Guid areaId, CancellationToken ct = default)
     {
-        await RequireAsync(ct);
-        await _areas.EnsureAsync(areaId, manage: true, ct);
+        var actor = await RequireAsync(ct);
+        if (actor.Role != UserRole.SystemAdministrator)
+            await _areas.EnsureAsync(areaId, manage: true, ct);
         return (await _uow.FarmingRows.FindAsync(x => x.FarmingAreaId == areaId, ct))
             .OrderBy(x => x.Code)
             .Select(x => new RailRowView(x.Id, x.Code, x.Name))

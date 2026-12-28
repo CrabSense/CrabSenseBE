@@ -72,7 +72,7 @@ public sealed class RailsController : ControllerBase
     }
 
     [HttpPut("{id:guid}/row")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public async Task<IActionResult> Row(Guid id, [FromBody] RailRowBody body, CancellationToken ct)
     {
         await _desk.SetRowAsync(id, body.FarmingRowId, ct);
@@ -145,7 +145,7 @@ public sealed class RailsController : ControllerBase
 
     // 2026-11-30 00:20 (+07): danh sách dãy của khu cho biểu mẫu khung ray.
     [HttpGet("rows")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public async Task<IActionResult> Rows([FromQuery] Guid farmingAreaId, CancellationToken ct)
         => Ok(ApiResponse<IReadOnlyList<RailRowView>>.Ok(await _desk.RowsAsync(farmingAreaId, ct)));
 
