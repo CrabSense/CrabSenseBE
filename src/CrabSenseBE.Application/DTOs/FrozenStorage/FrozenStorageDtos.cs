@@ -8,13 +8,14 @@ public record AssignFrozenDispatchRequest(Guid FarmingAreaId, Guid StaffId,
 public record ConfirmFrozenDispatchLine(Guid TransactionId, bool GroupChecked,
     IReadOnlyList<string> Barcodes);
 public record ConfirmFrozenDispatchRequest(IReadOnlyList<ConfirmFrozenDispatchLine> Lines);
-public record FrozenDispatchItemDto(string CrabCode, string Barcode, string? StorageLocation = null);
+public record FrozenDispatchItemDto(string CrabCode, string Barcode, string? StorageLocation = null,
+    decimal? WeightGram = null);
 public record FrozenDispatchLineDto(Guid TransactionId, Guid LotId, string LotCode,
     int Quantity, decimal WeightKg, bool WholeTypeGroup, IReadOnlyList<FrozenDispatchItemDto> Items);
 public record FrozenDispatchDto(Guid Id, Guid AreaId, Guid StaffId, bool IsSoftshell,
     string Status, IReadOnlyList<FrozenDispatchLineDto> Lines,
     DateTime? CreatedAt = null, string? StaffName = null,
-    string? CancellationReason = null);
+    string? CancellationReason = null, DateTime? DeliveredAt = null);
 
 public record CancelFrozenDispatchRequest(Guid ExpectedStaffId, string? Reason, bool ConfirmedNotDispatched);
 public record ReassignFrozenDispatchRequest(Guid ExpectedStaffId, Guid StaffId);
