@@ -247,8 +247,10 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
             WaterSystemId = saved.WaterSystemId, RasComponentId = source.Id,
             SensorCode = "FLOAT-1", SensorType = "Float", IsActive = true };
         _db.Sensors.Add(floatSensor);
+        // A stable float remains known even when its latest sample is older than
+        // the live UI polling window; the timestamp still identifies its age.
         _db.WaterMeasurements.Add(new WaterMeasurement { SensorId = floatSensor.Id,
-            WaterSystemId = saved.WaterSystemId, Value = 1, MeasuredAt = DateTime.UtcNow });
+            WaterSystemId = saved.WaterSystemId, Value = 1, MeasuredAt = DateTime.UtcNow.AddMinutes(-2) });
         await _db.SaveChangesAsync();
         _db.ChangeTracker.Clear();
         using var livePicker = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId,
