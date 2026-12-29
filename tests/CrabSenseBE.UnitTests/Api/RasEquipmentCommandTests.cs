@@ -103,9 +103,7 @@ public sealed partial class RasInventoryTests
         diagram = (await Send(HttpMethod.Put, "/wiring", new SetRasWiringRequest(board.Id, null,
             diagram.Nodes.SelectMany(n => n.Equipment).Select(e =>
                 new RasEquipmentWiring(e.Id, e.Id == pump.Id ? output.Id : null, null)).ToArray(),
-            diagram.Nodes.Where(n => n.Type is "SOURCE_TANK" or "SETTLING_TANK" or "BIOFILTER" or
-                "CORAL_TANK" or "FILTER" or "DRAIN_TANK" or "SKIMMER")
-                .Select(n => new RasTankFloatWiring(n.Id, null, null, null, null)).ToArray())))!;
+            diagram.Nodes.Select(n => new RasTankFloatWiring(n.Id, null, null, null, null)).ToArray())))!;
         Assert.All(_db.RasComponents, n => Assert.False(n.HasRelay));
         _db.ControllerPorts.Single(p => p.Id == output.Id).CommissioningStatus = "Verified";
         await _db.SaveChangesAsync();
