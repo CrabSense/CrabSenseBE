@@ -113,9 +113,10 @@ public partial class FrozenStorageService
                             items[x.Id].All(item => !string.IsNullOrWhiteSpace(item.InboundStorageLocation)), items[x.Id]
                             .Select(item => new FrozenDispatchItemDto(
                                 item.CrabCode, item.BarcodeValue, item.InboundStorageLocation, item.WeightGram))
-                            .ToArray())).ToArray(), first.CreatedAt,
+                            .ToArray(), x.TransactionCode)).ToArray(), first.CreatedAt,
                     staffNames.GetValueOrDefault(first.AssignedStaffId!.Value), first.CancellationReason,
-                    first.Status == FrozenStorageTransactionStatus.Completed ? group.Max(x => x.PerformedAt) : null);
+                    first.Status == FrozenStorageTransactionStatus.Completed ? group.Max(x => x.PerformedAt) : null,
+                    first.Status == FrozenStorageTransactionStatus.Cancelled ? group.Max(x => x.CancelledAt) : null);
             }).ToArray();
         return ApiResponse<IReadOnlyList<FrozenDispatchDto>>.Ok(result);
     }

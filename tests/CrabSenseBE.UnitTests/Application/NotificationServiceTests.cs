@@ -26,6 +26,44 @@ public class NotificationServiceTests
         new(_uow.Object, _httpClientFactory.Object, _logger.Object, _fcm, _fallback);
 
     [Fact]
+    public async Task InboxDisplaysNamesForLegacyHarvestAndFrozenLotNotifications()
+    {
+        var userId = Guid.NewGuid();
+        var assignment = new HarvestAssignment
+        {
+            Id = Guid.NewGuid(), FarmingAreaId = Guid.NewGuid(), AssignmentCode = "HA-TEST",
+            DisplayName = "Thu hoạch cua – 29/12/2026 11:37 #02"
+        };
+        var legacy = new Notification
+        {
+            UserId = userId, TargetType = "harvest_assignment", TargetId = assignment.Id,
+            TargetAreaId = assignment.FarmingAreaId, Body = "Bạn được giao Assignment HA-TEST."
+        };
+        var notifications = new Mock<IRepository<Notification>>();
+        notifications.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<Notification, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<Notification>
+            {
+                legacy,
+                new() { UserId = userId, Body = "Đã nhập vào Frozen Lot FZ-20261223-A02." }
+            });
+        var assignments = new Mock<IRepository<HarvestAssignment>>();
+        assignments.Setup(r => r.FindAsync(
+                It.IsAny<System.Linq.Expressions.Expression<Func<HarvestAssignment, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<HarvestAssignment> { assignment });
+        _uow.Setup(u => u.Notifications).Returns(notifications.Object);
+        _uow.Setup(u => u.HarvestAssignments).Returns(assignments.Object);
+        _uow.Setup(u => u.Users).Returns(new Mock<IRepository<AppUser>>().Object);
+
+        var result = await Create().GetByUserAsync(userId);
+        result.Data.Should().Contain(n => n.Body == "Bạn được giao nhiệm vụ “Thu hoạch cua – 29/12/2026 11:37 #02”.");
+        result.Data.Should().Contain(n => n.Body == "Đã nhập vào Lô cấp đông tháng 12/2026 · Ngày 23/12.");
+        legacy.Body.Should().Be("Bạn được giao Assignment HA-TEST.");
+    }
+
+    [Fact]
     public async Task OfflineRelease_IsScopedAndCannotRemoveANewerLogin()
     {
         var repo = new Mock<IRepository<UserPushToken>>();

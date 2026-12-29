@@ -152,7 +152,7 @@ public partial class FrozenStorageService
         {
             await _notifications.NotifyAfterSaveAsync(
                 NotificationTypeCodes.OutboundPendingApproval,
-                $"Phiếu xuất kho {transaction.TransactionCode} của Frozen Lot {lot.LotCode} đang chờ phê duyệt.",
+                $"Phiếu xuất kho {transaction.TransactionCode} của {FrozenLotNotificationName.Display(lot)} đang chờ phê duyệt.",
                 areaId: transaction.FarmingAreaId,
                 tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
                 ct: ct);
@@ -244,6 +244,25 @@ public partial class FrozenStorageService
         tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
         ct: ct,
         recipientUserIds: [transaction.CreatedByUserId]);
+        }
+        if (transaction.Type == FrozenStorageTransactionType.Inbound)
+        {
+            var voucher = transaction.HarvestVoucherId is Guid voucherId
+                ? await _uow.HarvestVouchers.GetByIdAsync(voucherId, ct)
+                : null;
+            var reference = voucher is null ? transaction.TransactionCode
+                : $"{voucher.VoucherCode} ({transaction.TransactionCode})";
+            await _notifications.NotifyAfterSaveAsync(
+                NotificationTypeCodes.HarvestInboundRejected,
+                $"Phiếu nhập kho {reference} đã bị từ chối. Lý do: {reason}",
+                areaId: transaction.FarmingAreaId,
+                tokens: new Dictionary<string, string?>
+                {
+                    ["targetType"] = "frozen_inbound",
+                    ["targetId"] = transaction.Id.ToString(),
+                },
+                ct: ct,
+                recipientUserIds: [transaction.CreatedByUserId]);
         }
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
             MapTransaction(transaction), "Đã từ chối phiếu nhập/xuất kho.");
@@ -468,7 +487,7 @@ public partial class FrozenStorageService
         {
             await _notifications.NotifyAfterSaveAsync(
                 NotificationTypeCodes.OutboundCompletedManager,
-                $"Phiếu xuất kho {transaction.TransactionCode} đã hoàn tất. Frozen Lot {lot.LotCode} còn tồn {lot.WeightKg:0.###} kg.",
+                $"Phiếu xuất kho {transaction.TransactionCode} đã hoàn tất. {FrozenLotNotificationName.Display(lot)} còn tồn {lot.WeightKg:0.###} kg.",
                 areaId: transaction.FarmingAreaId,
                 tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
                 ct: ct);

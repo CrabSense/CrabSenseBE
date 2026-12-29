@@ -304,7 +304,7 @@ public sealed partial class HarvestAssignmentService
         // Chỉ gửi thông báo hoàn tất cho Manager đã giao nhiệm vụ.
         await _notifications.NotifyAfterSaveAsync(
             NotificationTypeCodes.AssignmentCompleted,
-            $"Nhân viên đã hoàn thành nhiệm vụ thu hoạch {assignment.AssignmentCode}: " +
+            $"Nhân viên đã hoàn thành nhiệm vụ “{ReadAssignmentName(assignment)}”: " +
             $"{harvestedLines.Count} cua thu hoạch, " +
             $"{deferredLines.Count} cua tiếp tục nuôi, " +
             $"{diedLines.Count} cua đã chết.",
@@ -526,7 +526,7 @@ createdCrabItems
         // Gửi thông báo cho Staff nhiệm vụ đã hủy.
         await _notifications.NotifyAfterSaveAsync(
     NotificationTypeCodes.AssignmentChanged,
-    $"Assignment {assignment.AssignmentCode} đã bị hủy. Lý do: {reason}",
+    $"Nhiệm vụ “{ReadAssignmentName(assignment)}” đã bị hủy. Lý do: {reason}",
     areaId: assignment.FarmingAreaId,
     tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
     ct: ct,
@@ -574,7 +574,7 @@ createdCrabItems
         // Gửi thông báo cho Staff cũ và Staff mới về việc giao lại nhiệm vụ.
         await _notifications.NotifyAfterSaveAsync(
     NotificationTypeCodes.AssignmentChanged,
-    $"Assignment {assignment.AssignmentCode} đã được giao lại cho nhân viên khác.",
+    $"Nhiệm vụ “{ReadAssignmentName(assignment)}” đã được giao lại cho nhân viên khác.",
     areaId: assignment.FarmingAreaId,
     tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
     ct: ct,
@@ -582,7 +582,7 @@ createdCrabItems
 
         await _notifications.NotifyAfterSaveAsync(
             NotificationTypeCodes.AssignmentAssigned,
-            $"Bạn được giao Assignment {assignment.AssignmentCode}.",
+            $"Bạn được giao nhiệm vụ “{ReadAssignmentName(assignment)}”.",
             areaId: assignment.FarmingAreaId,
             tokens: new Dictionary<string, string?> { ["targetType"] = "harvest_assignment", ["targetId"] = assignment.Id.ToString() },
             ct: ct,
@@ -627,7 +627,7 @@ createdCrabItems
         _uow.HarvestAssignments.Update(assignment);
         await _uow.SaveChangesAsync(ct);
         await _notifications.NotifyAfterSaveAsync(NotificationTypeCodes.AssignmentChanged,
-            $"Manager đã tiếp nhận nhiệm vụ {assignment.AssignmentCode}.",
+            $"Manager đã tiếp nhận nhiệm vụ “{ReadAssignmentName(assignment)}”.",
             areaId: assignment.FarmingAreaId,
             tokens: new Dictionary<string, string?>
             {

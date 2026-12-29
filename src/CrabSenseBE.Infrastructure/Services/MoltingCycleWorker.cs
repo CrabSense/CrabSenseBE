@@ -43,7 +43,9 @@ public sealed partial class MoltingCycleWorker(
                     {
                         using var delivery = scopes.CreateScope();
                         var service = delivery.ServiceProvider.GetRequiredService<INotificationService>();
-                        await service.NotifyAsync(NotificationTypeCodes.AssignmentAssigned, message,
+                        var displayName = HarvestAssignmentService.ReadAssignmentName(task);
+                        await service.NotifyAsync(NotificationTypeCodes.AssignmentAssigned,
+                            message.Replace(task.AssignmentCode, $"“{displayName}”", StringComparison.Ordinal),
                             areaId: task.FarmingAreaId, tokens: new Dictionary<string, string?>
                             {
                                 ["targetType"] = "harvest_assignment", ["targetId"] = task.Id.ToString(),

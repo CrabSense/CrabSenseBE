@@ -11,11 +11,12 @@ public record ConfirmFrozenDispatchRequest(IReadOnlyList<ConfirmFrozenDispatchLi
 public record FrozenDispatchItemDto(string CrabCode, string Barcode, string? StorageLocation = null,
     decimal? WeightGram = null);
 public record FrozenDispatchLineDto(Guid TransactionId, Guid LotId, string LotCode,
-    int Quantity, decimal WeightKg, bool WholeTypeGroup, IReadOnlyList<FrozenDispatchItemDto> Items);
+    int Quantity, decimal WeightKg, bool WholeTypeGroup, IReadOnlyList<FrozenDispatchItemDto> Items,
+    string? TransactionCode = null);
 public record FrozenDispatchDto(Guid Id, Guid AreaId, Guid StaffId, bool IsSoftshell,
     string Status, IReadOnlyList<FrozenDispatchLineDto> Lines,
     DateTime? CreatedAt = null, string? StaffName = null,
-    string? CancellationReason = null, DateTime? DeliveredAt = null);
+    string? CancellationReason = null, DateTime? DeliveredAt = null, DateTime? CancelledAt = null);
 
 public record CancelFrozenDispatchRequest(Guid ExpectedStaffId, string? Reason, bool ConfirmedNotDispatched);
 public record ReassignFrozenDispatchRequest(Guid ExpectedStaffId, Guid StaffId);
@@ -224,7 +225,8 @@ public record FrozenStorageTransactionDto(
     string? CancellationReason = null,
     string? StorageLocation = null,
     string? SoftshellStorageLocation = null,
-    string? HardshellStorageLocation = null);
+    string? HardshellStorageLocation = null,
+    Guid? DispatchRequestId = null);
 
 public record FrozenInventoryCrabDto(string CrabCode, decimal WeightGram, string? HarvestVoucherCode);
 

@@ -2446,7 +2446,8 @@ public sealed class HarvestAssignmentServiceTests
 
         fixture.Notifications.Verify(service => service.NotifyAsync(
                 NotificationTypeCodes.AssignmentCompleted,
-                It.Is<string>(message => message.Contains(assignment.AssignmentCode)),
+                It.Is<string>(message => message.Contains(HarvestAssignmentService.ReadAssignmentName(assignment))
+                    && !message.Contains(assignment.AssignmentCode)),
                 null,
                 assignment.FarmingAreaId,
                 null,
