@@ -363,10 +363,17 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
                 throw AppException.Conflict("Controller must be authenticated, online and assigned to an area.");
             var bindings = (await uow.RasComponents.FindAsync(x => x.ControllerPortId == port.Id &&
                 x.RelayDeviceId == id && x.RelayChannel == port.Channel.Value.ToString(), ct)).ToList();
-            if (bindings.Count != 1)
+            var physicalBindings = await (from machine in uow.RasEquipment.Query()
+                join component in uow.RasComponents.Query() on machine.RasComponentId equals component.Id
+                join system in uow.WaterSystems.Query() on component.WaterSystemId equals system.Id
+                where machine.ControllerDeviceId == id && machine.ControlPortId == port.Id &&
+                    machine.ControlConfigVersion == port.ConfigVersion && system.FarmingAreaId == areaId
+                select machine.Id).CountAsync(ct);
+            if (bindings.Count + physicalBindings != 1)
                 throw AppException.Conflict("Exactly one current RAS actuator binding is required.");
-            var system = await uow.WaterSystems.GetByIdAsync(bindings[0].WaterSystemId, ct);
-            if (system?.FarmingAreaId != areaId)
+            var legacySystem = bindings.Count == 1
+                ? await uow.WaterSystems.GetByIdAsync(bindings[0].WaterSystemId, ct) : null;
+            if (bindings.Count == 1 && legacySystem?.FarmingAreaId != areaId)
                 throw AppException.Conflict("Actuator must belong to the controller area.");
         }
         var before = port.CommissioningStatus;
