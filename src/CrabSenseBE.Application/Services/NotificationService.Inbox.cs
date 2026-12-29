@@ -19,6 +19,36 @@ namespace CrabSenseBE.Application.Services;
 
 public partial class NotificationService
 {
+    private async Task<Dictionary<Guid, HarvestAssignment>> WorkflowNamesAsync(
+        IEnumerable<Notification> rows, CancellationToken ct)
+    {
+        var ids = rows.Where(n => n.TargetType == "harvest_assignment"
+                && n.TargetAreaId.HasValue && n.Body.Contains("HA-", StringComparison.Ordinal))
+            .Select(n => n.TargetId).OfType<Guid>().Distinct().ToArray();
+        if (ids.Length == 0) return [];
+        return (await _uow.HarvestAssignments.FindAsync(row => ids.Contains(row.Id), ct))
+            .ToDictionary(row => row.Id);
+    }
+
+    private static NotificationDto DisplayWorkflowNames(NotificationDto dto,
+        IReadOnlyDictionary<Guid, HarvestAssignment> assignments)
+    {
+        var body = FrozenLotNotificationName.RewriteOldReference(dto.Body);
+        if (dto.TargetType == "harvest_assignment" && dto.TargetId is Guid id
+            && assignments.TryGetValue(id, out var assignment)
+            && dto.TargetAreaId == assignment.FarmingAreaId
+            && !string.IsNullOrWhiteSpace(assignment.AssignmentCode))
+        {
+            var name = $"“{HarvestAssignmentService.ReadAssignmentName(assignment)}”";
+            body = body.Replace($"Assignment {assignment.AssignmentCode}", $"nhiệm vụ {name}",
+                    StringComparison.Ordinal)
+                .Replace(assignment.AssignmentCode, name, StringComparison.Ordinal);
+            if (body.StartsWith("nhiệm vụ", StringComparison.Ordinal))
+                body = "N" + body[1..];
+        }
+        return dto with { Body = body };
+    }
+
     private async Task<string[]> HiddenInboxTypesAsync(Guid userId, CancellationToken ct) =>
         (await _uow.Users.GetByIdAsync(userId, ct))?.Role == UserRole.FarmStaff
             ? NotificationTypeCodes.FarmAdminOnlyDeviceAlertTypes.ToArray()
@@ -53,10 +83,11 @@ public partial class NotificationService
         var deadlines = activeMoltingOnly ? await alerts.Where(a => ids.Contains(a.Id))
             .ToDictionaryAsync(a => a.Id, a => a.CreatedAt + AiMoltingCycle.Window, ct) : new Dictionary<Guid, DateTime>();
         var evidence = allowMolting ? await EvidenceImageUrlsByAlertAsync(items, ct) : new Dictionary<Guid,string>();
+        var workflowNames = await WorkflowNamesAsync(items, ct);
         return ApiResponse<IEnumerable<NotificationDto>>.Ok(items.Select(n =>
         {
             var id = n.AlertId ?? Guid.Empty;
-            var dto = Map(n, evidence.GetValueOrDefault(id));
+            var dto = DisplayWorkflowNames(Map(n, evidence.GetValueOrDefault(id)), workflowNames);
             return deadlines.TryGetValue(id, out var end) ? dto with { MoltingReviewExpiresAt = end } : dto;
         }));
     }
@@ -100,11 +131,12 @@ public partial class NotificationService
         var evidenceByAlert = includeMolting
             ? await EvidenceImageUrlsByAlertAsync(ordered, ct)
             : new Dictionary<Guid, string>();
+        var workflowNames = await WorkflowNamesAsync(ordered, ct);
         return ApiResponse<IEnumerable<NotificationDto>>.Ok(
             ordered.Select(notification =>
             {
                 evidenceByAlert.TryGetValue(notification.AlertId ?? Guid.Empty, out var imageUrl);
-                var dto = Map(notification, imageUrl);
+                var dto = DisplayWorkflowNames(Map(notification, imageUrl), workflowNames);
                 return notification.AlertId is Guid alertId && moltingDeadlines.TryGetValue(alertId, out var deadline)
                     ? dto with { MoltingReviewExpiresAt = deadline }
                     : dto;

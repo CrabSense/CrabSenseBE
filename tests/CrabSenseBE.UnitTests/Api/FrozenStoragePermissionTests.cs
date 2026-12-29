@@ -16,6 +16,7 @@ namespace CrabSenseBE.UnitTests.Api;
 
 public sealed partial class FrozenStoragePermissionTests : IAsyncLifetime
 {
+    private readonly Mock<INotificationService> _notificationService = new();
     private static readonly Guid AreaA = Guid.Parse("99999999-0000-0000-0000-00000000000a");
     private static readonly Guid AreaB = Guid.Parse("99999999-0000-0000-0000-00000000000b");
     private static readonly Guid LotA = Guid.Parse("99999999-0000-0000-0000-0000000000a1");
@@ -325,7 +326,7 @@ public sealed partial class FrozenStoragePermissionTests : IAsyncLifetime
 {
     services.AddDbContext<AppDbContext>(options => options.UseInMemoryDatabase("FrozenPermission"));
     services.AddSingleton(uow.Object);
-    services.AddSingleton(new Mock<INotificationService>().Object);
+    services.AddSingleton(_notificationService.Object);
     services.AddScoped<IFrozenStorageService, FrozenStorageService>();
 });
         return Task.CompletedTask;
@@ -904,6 +905,15 @@ public sealed partial class FrozenStoragePermissionTests : IAsyncLifetime
         await Expect(failures, "FM từ chối phiếu", 200, AppRoles.FarmManager, ManagerA,
             HttpMethod.Post, $"/api/frozen-storage-transactions/{pending.Id}/reject",
             "{\"reason\":\"Không đạt yêu cầu\"}");
+        _notificationService.Verify(service => service.NotifyAsync(
+            NotificationTypeCodes.HarvestInboundRejected,
+            It.Is<string>(message => message.Contains("Không đạt yêu cầu")),
+            null, AreaA, null,
+            It.Is<IReadOnlyDictionary<string, string?>?>(tokens => tokens != null
+                && tokens["targetType"] == "frozen_inbound" && tokens["targetId"] == pending.Id.ToString()),
+            It.IsAny<CancellationToken>(),
+            It.Is<IReadOnlyCollection<Guid>?>(recipients => recipients != null
+                && recipients.Count == 1 && recipients.Contains(StaffA))), Times.Once);
         if (pending.Status != FrozenStorageTransactionStatus.Rejected
             || _lotA.Quantity != quantityBeforeReject
             || _lotA.WeightKg != weightBeforeReject

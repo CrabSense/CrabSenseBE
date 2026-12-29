@@ -310,7 +310,8 @@ public partial class NotificationService : INotificationService
             code == NotificationTypeCodes.CrabLotAreaInspectionOverdue ||
             code == NotificationTypeCodes.CrabLotInspectionReportSubmitted) roles = [UserRole.FarmManager];
         if (code is NotificationTypeCodes.CrabLotInspectionReportApproved or
-            NotificationTypeCodes.CrabLotInspectionReportRejected) roles = [UserRole.FarmStaff];
+            NotificationTypeCodes.CrabLotInspectionReportRejected or
+            NotificationTypeCodes.HarvestInboundRejected) roles = [UserRole.FarmStaff];
         var equipmentDisconnect = NotificationTypeCodes.EquipmentDisconnectTypes.Contains(code);
         if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
         if (code is NotificationTypeCodes.RailCaptureFailed or NotificationTypeCodes.RailAiFailed)
@@ -340,6 +341,8 @@ public partial class NotificationService : INotificationService
             ? (tokens?.GetValueOrDefault("lotCompleted") == "false"
                 ? $"{tokens.GetValueOrDefault("areaName") ?? "Khu được phân công"} đã hoàn thành thả cua"
                 : Render(defaults?.TitleTemplate ?? "Lô {lotCode} đã phân hộp xong", values))
+            : code == NotificationTypeCodes.HarvestInboundRejected
+            ? "Nhập kho bị từ chối"
             : tokens?.GetValueOrDefault("targetType") == "crab_lot_area_inspection_revoked"
             ? "Thu hồi phân công kiểm tra lô cua"
             : code == NotificationTypeCodes.CrabLotInspectionReportRejected
@@ -367,7 +370,7 @@ public partial class NotificationService : INotificationService
             c => c.IsEnabled && channelCodes.Contains(c.ChannelCode), ct)).ToList();
         var desktopOnly = code == NotificationTypeCodes.CrabMolting;
         var pushChannel = desktopOnly ? null : channels.FirstOrDefault(c => c.ChannelCode == "push");
-        var createInApp = desktopOnly || critical
+        var createInApp = desktopOnly || critical || code == NotificationTypeCodes.HarvestInboundRejected
             || channelCodes.Contains("in_app", StringComparer.OrdinalIgnoreCase);
         var external = scoped ? Array.Empty<NotificationChannel>() : channels.Where(c => c.ChannelCode is "telegram" or "zalo_oa" or "email").ToArray();
 
