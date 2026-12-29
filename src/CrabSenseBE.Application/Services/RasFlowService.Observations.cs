@@ -92,14 +92,15 @@ internal static class RasEquipmentSignals
                               MachineType = machine.Type, ComponentType = node.Type, node.HasRelay,
                               node.RelayDeviceId, node.RelayChannel, node.ControllerPortId, node.ControlMode,
                               board.DeviceCode, Channel = p == null ? null : p.Channel,
-                              Verified = p != null && p.CommissioningStatus == "Verified",
+                              Verified = p != null && (p.CommissioningStatus == "Verified" ||
+                                  board.DeviceCode == "CrabSense-SIM1" && board.HardwareModel == "ESP32-V1-SIM" &&
+                                  p.CommissioningStatus == "Simulated"),
                               ValidPort = p != null && p.IsPresent && p.ConfigVersion == board.CapabilityVersion &&
                                   p.PortType == "DIGITAL_OUTPUT" && p.Channel >= 1 && p.Channel <= 32 &&
                                   p.CommissioningStatus != "Disabled",
                               On = p == null ? null : p.ReportedOn,
                               Seen = p == null ? null : (DateTime?)p.LastReportedAt
                           }).ToListAsync(ct);
-        var locked = HardwareControlGuard.IsDisabled(configuration);
         var codes = rows.Where(r => r.HasRelay && r.ValidPort).Select(r => r.DeviceCode).Distinct().ToArray();
         var recent = includeCommands && codes.Length > 0
             ? await RecentCommandsAsync(_uow, codes, ct) : [];
@@ -128,7 +129,8 @@ internal static class RasEquipmentSignals
             var command = bound ? recent.FirstOrDefault(c => c.DeviceCode == r.DeviceCode &&
                 (c.Channel == channel || c.Command == "alloff") && c.InventoryRevision == r.CapabilityVersion) : null;
             var last = command?.Describe(state, at, now, ttl);
-            var control = locked ? "locked" : !bound ? "unbound" : !r.Verified ? "unverified"
+            var control = HardwareControlGuard.IsRelayDisabled(configuration, r.DeviceCode) ? "locked" :
+                !bound ? "unbound" : !r.Verified ? "unverified"
                 : string.Equals(r.ControlMode, "auto", StringComparison.OrdinalIgnoreCase) ? "auto"
                 : last?.Status is "pending" or "delivered" or "awaiting_report" ? "busy" : "ready";
             return reading with { State = state, ReportedAt = at, Control = control, LastCommand = last,

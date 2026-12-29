@@ -2,6 +2,7 @@ using System.Text.Json;
 using CrabSenseBE.Api.Controllers;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
+using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Infrastructure.Persistence;
@@ -120,5 +121,34 @@ public sealed class ControllerAdministrationTests
         Assert.Equal(device.Id, log.EntityId);
         Assert.Single(await db.EdgeCommands.ToListAsync());
         await Assert.ThrowsAsync<AppException>(() => api.Commission(device.Id, port.Id, request, default));
+    }
+
+    [Fact]
+    public async Task Simulator_CommissioningUsesSimulatedStatus_WithoutClaimingPhysicalInspection()
+    {
+        await using var db = Database();
+        var admin = User(UserRole.SystemAdministrator);
+        var areaId = Guid.NewGuid();
+        var device = new Device { DeviceCode = "CrabSense-SIM1", HardwareModel = "ESP32-V1-SIM",
+            FarmingAreaId = areaId, CapabilityVersion = 2, CredentialHash = "sim-hash",
+            EdgeState = "Online", Status = DeviceStatus.Online };
+        var port = new ControllerPort { DeviceId = device.Id, PortCode = "OUT-01", PortType = "DIGITAL_OUTPUT",
+            Channel = 1, ConfigVersion = 2, IsPresent = true, ReportedOn = false,
+            CommissioningStatus = "Pending", LastReportedAt = DateTime.UtcNow };
+        var system = new WaterSystem { FarmingAreaId = areaId, Name = "RAS test" };
+        var node = new RasComponent { WaterSystemId = system.Id, Name = "Test pump", RelayDeviceId = device.Id,
+            ControllerPortId = port.Id, RelayChannel = "1", HasRelay = true };
+        db.Set<AppUser>().Add(admin); db.Devices.Add(device); db.ControllerPorts.Add(port);
+        db.WaterSystems.Add(system); db.RasComponents.Add(node);
+        await db.SaveChangesAsync();
+        var api = new ControllerPortsController(new UnitOfWork(db), Config(), Current(admin));
+        var request = new ControllerPortsController.CommissioningRequest(2, "Pending", "Simulated", false, "Software simulator only");
+        await Assert.ThrowsAsync<AppException>(() => api.Commission(device.Id, port.Id,
+            request with { Status = "Verified", PhysicalCheckConfirmed = true }, default));
+        Assert.IsType<OkObjectResult>(await api.Commission(device.Id, port.Id, request, default));
+        Assert.Equal("Simulated", port.CommissioningStatus);
+        Assert.True(HardwareControlGuard.IsCommissionedForRelay(device, port));
+        device.HardwareModel = "ESP32-V1";
+        Assert.False(HardwareControlGuard.IsCommissionedForRelay(device, port));
     }
 }
