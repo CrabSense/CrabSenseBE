@@ -315,8 +315,8 @@ public partial class RasFlowService : IRasFlowService
         Guid areaId, Guid nodeId, RasFlowCommandRequest req, Guid? actorId = null, CancellationToken ct = default)
     {
         var actor = await _areas.CurrentUserAsync(ct);
-        if (actor is not null && actor.Role is not (UserRole.FarmManager or UserRole.FarmStaff))
-            throw AppException.Forbidden("Chỉ Farm Manager và Farm Staff được điều khiển vận hành RAS.");
+        if (actor is not null && actor.Role != UserRole.FarmManager)
+            throw AppException.Forbidden("Chỉ quản lý khu được điều khiển vận hành RAS.");
         if (actorId is not Guid commandActorId
             || commandActorId == Guid.Empty
             || actor is not null && actor.Id != commandActorId)
@@ -419,8 +419,10 @@ public partial class RasFlowService : IRasFlowService
     private async Task<WaterSystem?> FindSystemAsync(FarmingArea area, CancellationToken ct)
     {
         var list = (await _uow.WaterSystems.FindAsync(w => w.FarmingAreaId == area.Id, ct)).ToList();
-        return list.FirstOrDefault(w => string.Equals(w.Type, "RAS", StringComparison.OrdinalIgnoreCase))
-               ?? list.FirstOrDefault();
+        var ras = list.Where(w => string.Equals(w.Type, "RAS", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (ras.Count > 1)
+            throw AppException.Conflict("Khu có nhiều hệ RAS. Cần kiểm tra dữ liệu trước khi thay đổi.");
+        return ras.SingleOrDefault();
     }
 
     private static RasFlowDiagramDto EmptyDiagram(FarmingArea area) => new(
@@ -541,7 +543,8 @@ public partial class RasFlowService : IRasFlowService
             nodes.Count(n => n.HasRelay && n.IsOn == false),
             nodes.Count(n => n.Status is "alarm" or "error" or "unknown" or "unsafe"
                 || n.IsOnline == false),
-            logs, HardwareControlGuard.IsDisabled(_configuration) && !relayDevicesEnabled);
+            logs, HardwareControlGuard.IsDisabled(_configuration) && !relayDevicesEnabled)
+        { ControllerDeviceId = ws.ControllerDeviceId };
     }
 
     private static RasFlowNodeDto MapNode(

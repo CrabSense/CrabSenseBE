@@ -8,6 +8,7 @@ public interface IRasFlowService
 {
     Task<ApiResponse<RasFlowDiagramDto>> GetDiagramByAreaAsync(Guid areaId, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> AddNodeAsync(Guid areaId, CreateRasFlowNodeRequest req, CancellationToken ct = default);
+    Task<ApiResponse<RasFlowDiagramDto>> UpdateNodeAsync(Guid areaId, Guid nodeId, UpdateRasFlowNodeRequest req, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> CreateFromTemplateAsync(Guid areaId, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> SaveEquipmentAsync(Guid areaId, Guid nodeId, Guid? equipmentId,
         RasEquipmentSpec req, CancellationToken ct = default);

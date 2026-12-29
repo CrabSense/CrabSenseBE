@@ -40,6 +40,9 @@ public static class AppRoles
     /// <summary>FarmManage + System Administrator.</summary>
     public const string FarmManageWithPlatform = FarmManage + "," + Platform;
 
+    /// <summary>RAS is visible to system admin, farm admin and assigned manager only.</summary>
+    public const string RasView = "SystemAdministrator,FarmAdministrator,FarmManager";
+
     /// <summary>
     /// Camera, sensor, controller, AI, lịch ghi, trạng thái thiết bị,
     /// lưu trữ, backup, triển khai và bảo mật hệ thống.

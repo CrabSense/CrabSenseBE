@@ -183,9 +183,9 @@ public sealed class RasPermissionTests : IAsyncLifetime
             ("FM xem danh sách bộ điều khiển RAS", AppRoles.FarmManager, ManagerA, HttpMethod.Get,
                 $"/api/areas/{AreaA}/ras-flow/controllers", null, 403),
             ("FM xem trạng thái đầu ra mô phỏng", AppRoles.FarmManager, ManagerA, HttpMethod.Get,
-                $"/api/areas/{AreaA}/ras-flow/equipment-status?waterSystemId={NodeId}", null, 403),
+                $"/api/areas/{AreaA}/ras-flow/equipment-status?waterSystemId={NodeId}", null, 404),
             ("FM gửi lệnh từ mô phỏng", AppRoles.FarmManager, ManagerA, HttpMethod.Post,
-                $"/api/areas/{AreaA}/ras-flow/equipment/{NodeId}/command", "{}", 403),
+                $"/api/areas/{AreaA}/ras-flow/equipment/{NodeId}/command", "{}", 400),
             ("FS gửi lệnh từ mô phỏng", AppRoles.FarmStaff, StaffA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/equipment/{NodeId}/command", "{}", 403),
             ("SA gửi lệnh từ mô phỏng", AppRoles.SystemAdministrator, SystemId, HttpMethod.Post,
@@ -204,8 +204,10 @@ public sealed class RasPermissionTests : IAsyncLifetime
             ("SA gắn relay đúng khu", AppRoles.SystemAdministrator, SystemId, HttpMethod.Put,
                 $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/relay",
                 "{\"relayDeviceId\":\"" + DeviceA + "\",\"relayChannel\":\"1\"}", 200),
-            ("FS gửi lệnh vận hành", AppRoles.FarmStaff, StaffA, HttpMethod.Post,
+            ("FM gửi lệnh vận hành", AppRoles.FarmManager, ManagerA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/command", "{\"command\":\"on\"}", 200),
+            ("FS không gửi lệnh vận hành", AppRoles.FarmStaff, StaffA, HttpMethod.Post,
+                $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/command", "{\"command\":\"on\"}", 403),
             ("FA không gửi lệnh qua API vận hành chung", AppRoles.FarmAdministrator, AdminA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/command", "{\"command\":\"off\"}", 403)
         };
@@ -229,7 +231,7 @@ public sealed class RasPermissionTests : IAsyncLifetime
         _saves = 0;
         using var body = new StringContent("{\"command\":\"on\"}", Encoding.UTF8, "application/json");
         using var response = await _api.SendAsync(
-            AppRoles.FarmStaff, StaffA, HttpMethod.Post,
+            AppRoles.FarmManager, ManagerA, HttpMethod.Post,
             $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/command", body);
         Assert.Equal(200, (int)response.StatusCode);
         Assert.False(_node.IsOn);
@@ -238,7 +240,7 @@ public sealed class RasPermissionTests : IAsyncLifetime
         _edge.Verify(x => x.EnqueueManualAsync(
             It.Is<CrabSenseBE.Application.DTOs.IoT.EnqueueEdgeCommandRequest>(
                 req => req.Command == "on" && req.DeviceCode == "ESP-A"),
-            StaffA, It.IsAny<CancellationToken>()), Times.Once);
+            ManagerA, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -248,7 +250,7 @@ public sealed class RasPermissionTests : IAsyncLifetime
         _saves = 0;
         using var body = new StringContent("{\"command\":\"on\"}", Encoding.UTF8, "application/json");
         using var response = await _api.SendAsync(
-            AppRoles.FarmStaff, StaffA, HttpMethod.Post,
+            AppRoles.FarmManager, ManagerA, HttpMethod.Post,
             $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/command", body);
         Assert.Equal(503, (int)response.StatusCode);
         Assert.False(_node.IsOn);
@@ -263,11 +265,11 @@ public sealed class RasPermissionTests : IAsyncLifetime
         _saves = 0;
         _edge.Setup(x => x.EnqueueManualAsync(
             It.IsAny<CrabSenseBE.Application.DTOs.IoT.EnqueueEdgeCommandRequest>(),
-            StaffA, It.IsAny<CancellationToken>()))
+            ManagerA, It.IsAny<CancellationToken>()))
             .ThrowsAsync(CrabSenseBE.Application.Common.AppException.Conflict("Device offline."));
         using var body = new StringContent("{\"command\":\"on\"}", Encoding.UTF8, "application/json");
         using var response = await _api.SendAsync(
-            AppRoles.FarmStaff, StaffA, HttpMethod.Post,
+            AppRoles.FarmManager, ManagerA, HttpMethod.Post,
             $"/api/areas/{AreaA}/ras-flow/nodes/{NodeId}/command", body);
         Assert.Equal(409, (int)response.StatusCode);
         Assert.False(_node.IsOn);

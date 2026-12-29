@@ -21,6 +21,7 @@ public class AreaRasFlowController : ControllerBase
 
     /// <summary>[READ] Sơ đồ tuần hoàn theo khu. Không tạo WaterSystem hay pipeline mặc định.</summary>
     [HttpGet("{areaId:guid}/ras-flow")]
+    [Authorize(Roles = AppRoles.RasView)]
     public async Task<IActionResult> Get(Guid areaId, CancellationToken ct)
         => Ok(await _service.GetDiagramByAreaAsync(areaId, ct));
 
@@ -48,6 +49,12 @@ public class AreaRasFlowController : ControllerBase
     public async Task<IActionResult> AddNode(Guid areaId, [FromBody] CreateRasFlowNodeRequest req, CancellationToken ct)
         => Ok(await _service.AddNodeAsync(areaId, req, ct));
 
+    [HttpPut("{areaId:guid}/ras-flow/nodes/{nodeId:guid}")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> UpdateNode(Guid areaId, Guid nodeId,
+        [FromBody] UpdateRasFlowNodeRequest req, CancellationToken ct)
+        => Ok(await _service.UpdateNodeAsync(areaId, nodeId, req, ct));
+
     /// <summary>Khởi tạo hệ tuần hoàn theo mẫu 3D cho khu chưa có thành phần.</summary>
     [HttpPost("{areaId:guid}/ras-flow/template")]
     [Authorize(Roles = AppRoles.FarmManage)]
@@ -71,24 +78,24 @@ public class AreaRasFlowController : ControllerBase
         => Ok(await _service.DeleteEquipmentAsync(areaId, nodeId, equipmentId, ct));
 
     [HttpGet("{areaId:guid}/ras-flow/controllers")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> EquipmentControllers(Guid areaId, CancellationToken ct)
         => Ok(await _service.ListEquipmentControllersAsync(areaId, ct));
 
     [HttpGet("{areaId:guid}/ras-flow/equipment-status")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.RasView)]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IActionResult> EquipmentStatus(Guid areaId, [FromQuery] Guid waterSystemId, CancellationToken ct)
         => Ok(await _service.GetEquipmentStatusAsync(areaId, waterSystemId, ct));
 
     [HttpPost("{areaId:guid}/ras-flow/equipment/{equipmentId:guid}/command")]
-    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> CommandEquipment(Guid areaId, Guid equipmentId,
         [FromBody] RasEquipmentCommandRequest request, [FromServices] IEdgeCommandService commands, CancellationToken ct)
         => Ok(await commands.EnqueueRasEquipmentAsync(areaId, equipmentId, request, ct));
 
     [HttpPut("{areaId:guid}/ras-flow/controller")]
-    [Authorize(Roles = AppRoles.FarmManage)]
+    [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> SetSharedController(Guid areaId, [FromBody] SetRasControllerRequest req,
         CancellationToken ct)
         => Ok(await _service.SetSharedControllerAsync(areaId, req, ct));
@@ -107,7 +114,7 @@ public class AreaRasFlowController : ControllerBase
 
     /// <summary>[UPDATE] Bật/tắt relay trên node (on/off/toggle).</summary>
     [HttpPost("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/command")]
-    [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> Command(
         Guid areaId, Guid nodeId, [FromBody] RasFlowCommandRequest req, CancellationToken ct)
         => Ok(await _service.CommandAsync(areaId, nodeId, req, TryGetUserId(), ct));
@@ -132,10 +139,12 @@ public class WaterSystemRasController : ControllerBase
     public WaterSystemRasController(IRasFlowService service) => _service = service;
 
     [HttpGet("components")]
+    [Authorize(Roles = AppRoles.RasView)]
     public async Task<IActionResult> Components(Guid waterSystemId, CancellationToken ct)
         => Ok(await _service.ListComponentsAsync(waterSystemId, ct));
 
     [HttpGet("flows")]
+    [Authorize(Roles = AppRoles.RasView)]
     public async Task<IActionResult> Flows(Guid waterSystemId, CancellationToken ct)
         => Ok(await _service.ListFlowsAsync(waterSystemId, ct));
 }

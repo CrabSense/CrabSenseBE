@@ -191,6 +191,7 @@ public class AppDbContext : DbContext
     public DbSet<WaterSystem> WaterSystems => Set<WaterSystem>();
     public DbSet<RasComponent> RasComponents => Set<RasComponent>();
     public DbSet<RasEquipment> RasEquipment => Set<RasEquipment>();
+    public DbSet<RasEquipmentCatalogItem> RasEquipmentCatalog => Set<RasEquipmentCatalogItem>();
     public DbSet<WaterFlow> WaterFlows => Set<WaterFlow>();
     public DbSet<Sensor> Sensors => Set<Sensor>();
     public DbSet<SensorCalibration> SensorCalibrations => Set<SensorCalibration>();
@@ -2000,6 +2001,16 @@ modelBuilder.Entity<CrabBoxAllocation>()
         modelBuilder.Entity<WaterSystem>()
             .Property(w => w.FlowStatus)
             .HasMaxLength(32);
+        modelBuilder.Entity<WaterSystem>()
+            .HasIndex(w => w.FarmingAreaId).IsUnique()
+            .HasFilter("\"FarmingAreaId\" IS NOT NULL AND \"Type\" = 'RAS'");
+        modelBuilder.Entity<WaterSystem>()
+            .HasIndex(w => w.ControllerDeviceId).IsUnique()
+            .HasFilter("\"ControllerDeviceId\" IS NOT NULL");
+        modelBuilder.Entity<WaterSystem>()
+            .HasOne(w => w.ControllerDevice).WithMany()
+            .HasForeignKey(w => w.ControllerDeviceId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         modelBuilder.Entity<RasComponent>()
             .Property(c => c.Code)
@@ -2042,9 +2053,26 @@ modelBuilder.Entity<CrabBoxAllocation>()
             b.Property(e => e.ObservationConfigVersion).IsConcurrencyToken();
             b.HasOne<Device>().WithMany().HasForeignKey(e => e.ControllerDeviceId)
                 .OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(e => e.CatalogItem).WithMany().HasForeignKey(e => e.CatalogItemId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.HasIndex(e => e.CatalogItemId).IsUnique()
+                .HasFilter("\"CatalogItemId\" IS NOT NULL");
             b.HasIndex(e => new { e.RasComponentId, e.Code }).IsUnique();
             b.HasOne<RasComponent>().WithMany().HasForeignKey(e => e.RasComponentId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RasEquipmentCatalogItem>(b =>
+        {
+            b.ToTable("RasEquipmentCatalog");
+            b.Property(e => e.Code).HasMaxLength(64);
+            b.Property(e => e.Name).HasMaxLength(128);
+            b.Property(e => e.Type).HasMaxLength(32);
+            b.Property(e => e.Model).HasMaxLength(128);
+            b.Property(e => e.VoltageV).HasPrecision(10, 2);
+            b.Property(e => e.RatedPowerW).HasPrecision(12, 2);
+            b.Property(e => e.RatedFlowLph).HasPrecision(12, 2);
+            b.HasIndex(e => e.Code).IsUnique();
         });
 
         modelBuilder.Entity<WaterFlow>()

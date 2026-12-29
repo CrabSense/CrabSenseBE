@@ -24,7 +24,7 @@ public partial class RasFlowService
     public async Task<ApiResponse<IReadOnlyList<RasControllerDto>>> ListEquipmentControllersAsync(
         Guid areaId, CancellationToken ct = default)
     {
-        await _areas.EnsureAsync(areaId, manage: true, ct);
+        await _areas.EnsureReadAsync(areaId, ct);
         var boards = await EquipmentControllersAsync(areaId, null, ct);
         if (boards.Count == 0) return ApiResponse<IReadOnlyList<RasControllerDto>>.Ok(boards);
         var outputs = await ObservationPortsAsync(areaId, boards.Select(b => b.Id).ToArray(), ct);
@@ -83,13 +83,16 @@ public partial class RasFlowService
 
             if (req.ControllerDeviceId is Guid id && (await EquipmentControllersAsync(areaId, [id], token)).Count != 1)
                 throw AppException.Conflict("Bộ điều khiển không khả dụng trong khu này. Hãy tải lại danh sách.");
+            if (req.ControllerDeviceId is Guid selectedId && await _uow.WaterSystems.AnyAsync(
+                system => system.Id != ws.Id && system.ControllerDeviceId == selectedId, token))
+                throw AppException.Conflict("Bộ điều khiển đã được gắn với hệ RAS khác.");
 
             await ValidateObservationPortsAsync(areaId, req, targets, token);
             var requested = req.Equipment.ToDictionary(e => e.EquipmentId);
             var changed = targets.Values.Where(e => e.ControllerDeviceId != req.ControllerDeviceId ||
                 e.ObservationPortId != requested[e.Id].ObservationPortId ||
                 e.ObservationConfigVersion != requested[e.Id].ObservationConfigVersion).ToList();
-            if (changed.Count == 0) return;
+            if (changed.Count == 0 && ws.ControllerDeviceId == req.ControllerDeviceId) return;
             var previous = string.Join(",", changed.Select(e => e.ControllerDeviceId?.ToString("N") ?? "-").Distinct());
             foreach (var machine in changed)
             {
@@ -105,5 +108,7 @@ public partial class RasFlowService
                     UserId = actor.Id, Action = "SetSharedRasController", EntityType = "WaterSystem", EntityId = ws.Id,
                     Details = $"area={areaId:N} old={previous} new={req.ControllerDeviceId?.ToString("N") ?? "-"} machines={changed.Count}"
                 }, token);
-        }, ct);
+            ws.ControllerDeviceId = req.ControllerDeviceId;
+            _uow.WaterSystems.Update(ws);
+        }, ct, technical: true);
 }

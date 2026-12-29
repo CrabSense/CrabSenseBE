@@ -148,6 +148,10 @@ public IRepository<CrabLotStockingSummary>
     public IRepository<RasEquipment> RasEquipment =>
         _rasEquipment ??= new GenericRepository<RasEquipment>(_context);
 
+    private IRepository<RasEquipmentCatalogItem>? _rasEquipmentCatalog;
+    public IRepository<RasEquipmentCatalogItem> RasEquipmentCatalog =>
+        _rasEquipmentCatalog ??= new GenericRepository<RasEquipmentCatalogItem>(_context);
+
     private IRepository<WaterFlow>? _waterFlows;
     public IRepository<WaterFlow> WaterFlows => _waterFlows ??= new GenericRepository<WaterFlow>(_context);
 

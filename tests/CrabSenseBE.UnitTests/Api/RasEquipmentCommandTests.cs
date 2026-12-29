@@ -51,7 +51,7 @@ public sealed partial class RasInventoryTests
         HttpStatusCode expected = HttpStatusCode.OK, Guid? area = null)
     {
         _db.ChangeTracker.Clear();
-        using var response = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Post,
+        using var response = await _api.SendAsync(AppRoles.FarmManager, _managerId, HttpMethod.Post,
             $"/api/areas/{area ?? _areaId}/ras-flow/equipment/{equipmentId}/command", JsonContent.Create(request));
         Assert.True(response.StatusCode == expected, $"{response.StatusCode} {await response.Content.ReadAsStringAsync()}");
         return response.IsSuccessStatusCode
@@ -96,7 +96,7 @@ public sealed partial class RasInventoryTests
         }
         await Command(drum[1].Id, Request(system, drum[1]), HttpStatusCode.Conflict);
         Assert.Equal(5, _db.EdgeCommands.Count());
-        Assert.Equal(5, _db.OperationLogs.Count(l => l.UserId == _adminId && l.Action == "edge_on"));
+        Assert.Equal(5, _db.OperationLogs.Count(l => l.UserId == _managerId && l.Action == "edge_on"));
         var before = await Outputs(system);
         Assert.Equal(5, before.Select(r => r.LastCommand!.Id).Distinct().Count());
         Assert.All(before, row => { Assert.Equal("busy", row.Control); Assert.Equal("off", row.State); });
@@ -138,7 +138,7 @@ public sealed partial class RasInventoryTests
         await Command(pump.Id, request, HttpStatusCode.ServiceUnavailable);
         _configuration["EdgeSync:ControlDisabled"] = "false";
         await Command(pump.Id, request, HttpStatusCode.Forbidden, Guid.NewGuid());
-        await Command(pump.Id, request, HttpStatusCode.NotFound, _secondArea);
+        await Command(pump.Id, request, HttpStatusCode.Forbidden, _secondArea);
         await Command(Guid.NewGuid(), request, HttpStatusCode.NotFound);
         await Command(pump.Id, request with { ConfigVersion = 8 }, HttpStatusCode.Conflict);
         await Command(pump.Id, request with { PortId = Guid.NewGuid() }, HttpStatusCode.Conflict);
