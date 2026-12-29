@@ -2212,21 +2212,12 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.CrabLotInspectionReport", b =>
                 {
-                    b.Property<int?>("AcceptedQuantity")
-                        .HasColumnType("integer");
-
-                    b.Property<int?>("HealthyQuantity")
-                        .HasColumnType("integer");
-
-                    b.Property<int?>("InjuredQuantity")
-                        .HasColumnType("integer");
-
-                    b.Property<int?>("WeakQuantity")
-                        .HasColumnType("integer");
-
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<int?>("AcceptedQuantity")
+                        .HasColumnType("integer");
 
                     b.Property<int>("ActualDeadOnArrival")
                         .HasColumnType("integer");
@@ -2255,6 +2246,12 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<string>("EvidenceUrlsJson")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int?>("HealthyQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("InjuredQuantity")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime>("InspectedAt")
                         .HasColumnType("timestamp with time zone");
@@ -2297,6 +2294,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("WeakQuantity")
+                        .HasColumnType("integer");
 
                     b.HasKey("Id")
                         .HasName("PK_CrabLotInspectionReports");
@@ -5996,6 +5996,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("BottomFloatPortId")
+                        .HasColumnType("uuid");
+
                     b.Property<decimal?>("Capacity")
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)");
@@ -6016,6 +6019,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Description")
                         .HasColumnType("text");
+
+                    b.Property<int?>("FloatConfigVersion")
+                        .HasColumnType("integer");
 
                     b.Property<bool>("HasRelay")
                         .HasColumnType("boolean");
@@ -6060,6 +6066,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<Guid?>("TopFloatPortId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -6073,10 +6082,14 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("BottomFloatPortId");
+
                     b.HasIndex("ControllerPortId")
                         .IsUnique();
 
                     b.HasIndex("RelayDeviceId");
+
+                    b.HasIndex("TopFloatPortId");
 
                     b.HasIndex("WaterSystemId", "Position");
 
@@ -6096,6 +6109,14 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
+
+                    b.Property<int?>("ControlConfigVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("ControlPortId")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
 
                     b.Property<Guid?>("ControllerDeviceId")
                         .IsConcurrencyToken()
@@ -6136,6 +6157,10 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasIndex("CatalogItemId")
                         .IsUnique()
                         .HasFilter("\"CatalogItemId\" IS NOT NULL");
+
+                    b.HasIndex("ControlPortId")
+                        .IsUnique()
+                        .HasFilter("\"ControlPortId\" IS NOT NULL");
 
                     b.HasIndex("ControllerDeviceId");
 
@@ -9430,6 +9455,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.RasComponent", b =>
                 {
+                    b.HasOne("CrabSenseBE.Domain.Entities.ControllerPort", null)
+                        .WithMany()
+                        .HasForeignKey("BottomFloatPortId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("CrabSenseBE.Domain.Entities.ControllerPort", "ControllerPort")
                         .WithMany()
                         .HasForeignKey("ControllerPortId")
@@ -9439,6 +9469,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("RelayDeviceId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.ControllerPort", null)
+                        .WithMany()
+                        .HasForeignKey("TopFloatPortId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("CrabSenseBE.Domain.Entities.WaterSystem", "WaterSystem")
                         .WithMany("Components")
@@ -9458,6 +9493,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.HasOne("CrabSenseBE.Domain.Entities.RasEquipmentCatalogItem", "CatalogItem")
                         .WithMany()
                         .HasForeignKey("CatalogItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.ControllerPort", null)
+                        .WithMany()
+                        .HasForeignKey("ControlPortId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("CrabSenseBE.Domain.Entities.Device", null)

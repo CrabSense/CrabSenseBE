@@ -28,8 +28,9 @@ public partial class RasFlowService
         var boards = await EquipmentControllersAsync(areaId, null, ct);
         if (boards.Count == 0) return ApiResponse<IReadOnlyList<RasControllerDto>>.Ok(boards);
         var outputs = await ObservationPortsAsync(areaId, boards.Select(b => b.Id).ToArray(), ct);
+        var inputs = await InputPortsAsync(areaId, boards.Select(b => b.Id).ToArray(), ct);
         return ApiResponse<IReadOnlyList<RasControllerDto>>.Ok(boards
-            .Select(b => b with { Outputs = outputs[b.Id].ToArray() }).ToArray());
+            .Select(b => b with { Outputs = outputs[b.Id].ToArray(), Inputs = inputs[b.Id].ToArray() }).ToArray());
     }
 
     // The picker, submission and diagram use identical eligibility rules. Select only

@@ -95,6 +95,10 @@ public class RasComponent : BaseEntity
     public Guid? ControllerPortId { get; set; }
     public ControllerPort? ControllerPort { get; set; }
     public string? ParamDefaultsJson { get; set; }
+    /// <summary>Logical input channels selected for the bottom and top floats of this tank.</summary>
+    public Guid? BottomFloatPortId { get; set; }
+    public Guid? TopFloatPortId { get; set; }
+    public int? FloatConfigVersion { get; set; }
     public bool HasRelay { get; set; }
     public bool IsOn { get; set; }
     public string? ControlMode { get; set; }
@@ -126,6 +130,9 @@ public class RasEquipment : BaseEntity
     // Read-only observation binding. A new manifest revision requires a fresh selection.
     public Guid? ObservationPortId { get; set; }
     public int? ObservationConfigVersion { get; set; }
+    /// <summary>Explicit output selected for this actuator. Observation alone never grants control.</summary>
+    public Guid? ControlPortId { get; set; }
+    public int? ControlConfigVersion { get; set; }
     public RasEquipmentCatalogItem? CatalogItem { get; set; }
 }
 

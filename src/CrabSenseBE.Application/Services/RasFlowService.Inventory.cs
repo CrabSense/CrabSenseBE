@@ -103,6 +103,7 @@ public partial class RasFlowService
             var item = equipmentId is Guid id
                 ? await RequireEquipmentAsync(nodeId, id, token)
                 : new RasEquipment { RasComponentId = nodeId };
+            var previousType = item.Type;
             if (!equipmentId.HasValue && req.CatalogItemId is null)
                 throw AppException.BadRequest("Chọn thiết bị đã được khai báo trong danh mục RAS.");
             var spec = req;
@@ -118,9 +119,17 @@ public partial class RasFlowService
                 item.CatalogItemId = catalogId;
             }
             SetEquipment(item, spec);
+            if (previousType != item.Type)
+            {
+                item.ControlPortId = null;
+                item.ControlConfigVersion = null;
+                item.ObservationPortId = null;
+                item.ObservationConfigVersion = null;
+            }
             // A renamed machine stays linked. Reclassifying it as a valve, for
             // example, must not leave it controlled by the shared RAS board.
-            if (item.ControllerDeviceId.HasValue && ControllerGroup(component.Type, item.Type) is null)
+            if (item.ControllerDeviceId.HasValue && ControllerGroup(component.Type, item.Type) is null &&
+                item.ControlPortId is null)
             {
                 item.ControllerDeviceId = null;
                 item.ObservationPortId = null;
@@ -190,6 +199,8 @@ public partial class RasFlowService
                 ControllerDeviceId = e.ControllerDeviceId,
                 ObservationPortId = e.ObservationPortId,
                 ObservationConfigVersion = e.ObservationConfigVersion,
+                ControlPortId = e.ControlPortId,
+                ControlConfigVersion = e.ControlConfigVersion,
                 Controller = e.ControllerDeviceId is Guid id ? controllers.GetValueOrDefault(id) : null
             })
             .ToLookup(e => e.RasComponentId);

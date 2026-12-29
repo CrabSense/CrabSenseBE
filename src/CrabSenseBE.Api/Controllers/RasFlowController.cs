@@ -78,7 +78,7 @@ public class AreaRasFlowController : ControllerBase
         => Ok(await _service.DeleteEquipmentAsync(areaId, nodeId, equipmentId, ct));
 
     [HttpGet("{areaId:guid}/ras-flow/controllers")]
-    [Authorize(Roles = AppRoles.Platform)]
+    [Authorize(Roles = AppRoles.RasView)]
     public async Task<IActionResult> EquipmentControllers(Guid areaId, CancellationToken ct)
         => Ok(await _service.ListEquipmentControllersAsync(areaId, ct));
 
@@ -99,6 +99,12 @@ public class AreaRasFlowController : ControllerBase
     public async Task<IActionResult> SetSharedController(Guid areaId, [FromBody] SetRasControllerRequest req,
         CancellationToken ct)
         => Ok(await _service.SetSharedControllerAsync(areaId, req, ct));
+
+    [HttpPut("{areaId:guid}/ras-flow/wiring")]
+    [Authorize(Roles = AppRoles.Platform)]
+    public async Task<IActionResult> SetWiring(Guid areaId, [FromBody] SetRasWiringRequest req,
+        CancellationToken ct)
+        => Ok(await _service.SetWiringAsync(areaId, req, ct));
 
     [HttpPut("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/relay")]
     [Authorize(Roles = AppRoles.Platform)]

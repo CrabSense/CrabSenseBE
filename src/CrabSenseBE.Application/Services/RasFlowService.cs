@@ -483,7 +483,10 @@ public partial class RasFlowService : IRasFlowService
         {
             var mapped = MapNode(component, sensors, latest, flows) with
             {
-                Equipment = equipment[component.Id].ToArray()
+                Equipment = equipment[component.Id].ToArray(),
+                BottomFloatPortId = component.BottomFloatPortId,
+                TopFloatPortId = component.TopFloatPortId,
+                FloatConfigVersion = component.FloatConfigVersion
             };
             if (component.HasRelay && component.RelayDeviceId is Guid relayId)
             {
@@ -926,7 +929,9 @@ public partial class RasFlowService : IRasFlowService
         new(c.Id, c.WaterSystemId, c.Code, c.Name, c.Type, c.Status, c.Position, c.Capacity,
             c.Description, c.NodeType, c.IconKey, c.RelayDeviceId, c.RelayChannel,
             c.ParamDefaultsJson, c.HasRelay,
-            c.LastReportedAt.HasValue ? c.IsOn : null, c.ControlMode, c.LastReportedAt);
+            c.LastReportedAt.HasValue ? c.IsOn : null, c.ControlMode, c.LastReportedAt)
+        { BottomFloatPortId = c.BottomFloatPortId, TopFloatPortId = c.TopFloatPortId,
+            FloatConfigVersion = c.FloatConfigVersion };
 
     private static WaterFlowDto MapFlow(WaterFlow f) =>
         new(f.Id, f.WaterSystemId, f.FromComponentId, f.ToComponentId, f.FlowRate, f.Status, f.SortOrder);

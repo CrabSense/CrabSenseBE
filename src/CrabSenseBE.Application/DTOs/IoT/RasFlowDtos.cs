@@ -6,9 +6,17 @@ namespace CrabSenseBE.Application.DTOs.IoT;
 public record RasControllerDto(Guid Id, string DeviceCode, string? Name, string DeviceType)
 {
     public IReadOnlyList<RasOutputDto>? Outputs { get; init; }
+    public IReadOnlyList<RasOutputDto>? Inputs { get; init; }
 }
 
-public record RasOutputDto(Guid Id, string Code, int Channel, int ConfigVersion);
+public record RasOutputDto(Guid Id, string Code, int Channel, int ConfigVersion,
+    bool? ReportedOn = null, DateTime? LastReportedAt = null);
+
+public record SetRasWiringRequest(Guid ControllerDeviceId, Guid? ExpectedControllerDeviceId,
+    IReadOnlyList<RasEquipmentWiring> Equipment, IReadOnlyList<RasTankFloatWiring> Tanks);
+public record RasEquipmentWiring(Guid EquipmentId, Guid? PortId, Guid? ExpectedPortId);
+public record RasTankFloatWiring(Guid ComponentId, Guid? BottomPortId, Guid? TopPortId,
+    Guid? ExpectedBottomPortId, Guid? ExpectedTopPortId);
 public record RasMachineState(Guid EquipmentId, Guid ControllerDeviceId, Guid? PortId, int? ConfigVersion,
     string State, DateTime? ReportedAt = null, int? ValidForMs = null)
 {
@@ -42,6 +50,8 @@ public record RasEquipmentDto(Guid Id, Guid RasComponentId, string Code, string 
     public Guid? ObservationPortId { get; init; }
     public int? ObservationConfigVersion { get; init; }
     public Guid? ControllerDeviceId { get; init; }
+    public Guid? ControlPortId { get; init; }
+    public int? ControlConfigVersion { get; init; }
     public RasControllerDto? Controller { get; init; }
 }
 
@@ -66,6 +76,9 @@ public record RasComponentDto(
     DateTime? LastReportedAt = null)
 {
     public IReadOnlyList<RasEquipmentDto> Equipment { get; init; } = [];
+    public Guid? BottomFloatPortId { get; init; }
+    public Guid? TopFloatPortId { get; init; }
+    public int? FloatConfigVersion { get; init; }
 }
 
 public record WaterFlowDto(
@@ -117,6 +130,9 @@ public record RasFlowNodeDto(
     bool? PortPresent = null)
 {
     public IReadOnlyList<RasEquipmentDto> Equipment { get; init; } = [];
+    public Guid? BottomFloatPortId { get; init; }
+    public Guid? TopFloatPortId { get; init; }
+    public int? FloatConfigVersion { get; init; }
 }
 
 public record RasFlowDiagramDto(

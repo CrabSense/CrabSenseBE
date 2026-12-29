@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.IoT;
+using CrabSenseBE.Domain;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 
@@ -77,6 +78,45 @@ public sealed partial class RasInventoryTests
         using var response = await _api.Client.SendAsync(req);
         Assert.True(response.IsSuccessStatusCode, $"{response.StatusCode} {await response.Content.ReadAsStringAsync()}");
         return (await response.Content.ReadFromJsonAsync<ApiResponse<T>>())!.Data!;
+    }
+
+    [Fact]
+    public async Task Manager_can_command_an_individually_wired_equipment_without_legacy_node_relay()
+    {
+        var diagram = (await Send(HttpMethod.Post, "/template"))!;
+        var tank = diagram.Nodes.Single(n => n.Type == "SOURCE_TANK");
+        var pump = Assert.Single(tank.Equipment);
+        var catalog = new RasEquipmentCatalogItem { Code = "RAS-PUMP-REAL", Name = "Bơm nguồn",
+            Type = "PUMP", IsActive = true };
+        var board = new Device { DeviceCode = BoardCode, FarmingAreaId = _areaId, EdgeState = "Online",
+            Status = DeviceStatus.Online, CapabilityVersion = 5, LastSeenAt = DateTime.UtcNow,
+            CredentialHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(TestCredential))) };
+        var output = new ControllerPort { DeviceId = board.Id, PortCode = "SSR-1", PortType = "DIGITAL_OUTPUT",
+            Channel = 1, ConfigVersion = 5, IsPresent = true, CommissioningStatus = "Pending",
+            ReportedOn = false, LastReportedAt = DateTime.UtcNow };
+        _db.RasEquipmentCatalog.Add(catalog);
+        _db.Devices.Add(board);
+        _db.ControllerPorts.Add(output);
+        await _db.SaveChangesAsync();
+        diagram = (await Send(HttpMethod.Put, $"/nodes/{tank.Id}/equipment/{pump.Id}",
+            new RasEquipmentSpec(pump.Code, pump.Name, pump.Type, CatalogItemId: catalog.Id)))!;
+        diagram = (await Send(HttpMethod.Put, "/wiring", new SetRasWiringRequest(board.Id, null,
+            diagram.Nodes.SelectMany(n => n.Equipment).Select(e =>
+                new RasEquipmentWiring(e.Id, e.Id == pump.Id ? output.Id : null, null)).ToArray(),
+            diagram.Nodes.Where(n => n.Type is "SOURCE_TANK" or "SETTLING_TANK" or "BIOFILTER" or
+                "CORAL_TANK" or "FILTER" or "DRAIN_TANK" or "SKIMMER")
+                .Select(n => new RasTankFloatWiring(n.Id, null, null, null, null)).ToArray())))!;
+        Assert.All(_db.RasComponents, n => Assert.False(n.HasRelay));
+        _db.ControllerPorts.Single(p => p.Id == output.Id).CommissioningStatus = "Verified";
+        await _db.SaveChangesAsync();
+        _configuration["EdgeSync:ControlDisabled"] = "false";
+        var state = (await Outputs(diagram.WaterSystemId)).Single(s => s.EquipmentId == pump.Id);
+        Assert.Equal("ready", state.Control);
+        var request = new RasEquipmentCommandRequest(diagram.WaterSystemId, board.Id, output.Id,
+            5, "on", Guid.NewGuid());
+        var queued = (await Command(pump.Id, request))!;
+        Assert.Equal("1", queued.Channel);
+        Assert.Equal(board.DeviceCode, queued.DeviceCode);
     }
 
     [Fact]

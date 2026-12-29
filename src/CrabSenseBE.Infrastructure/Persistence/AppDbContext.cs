@@ -2039,6 +2039,12 @@ modelBuilder.Entity<CrabBoxAllocation>()
             .WithMany()
             .HasForeignKey(c => c.RelayDeviceId)
             .OnDelete(DeleteBehavior.SetNull);
+        modelBuilder.Entity<RasComponent>()
+            .HasOne<ControllerPort>().WithMany().HasForeignKey(c => c.BottomFloatPortId)
+            .OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<RasComponent>()
+            .HasOne<ControllerPort>().WithMany().HasForeignKey(c => c.TopFloatPortId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         modelBuilder.Entity<RasEquipment>(b =>
         {
@@ -2051,6 +2057,11 @@ modelBuilder.Entity<CrabBoxAllocation>()
             b.HasIndex(e => e.ControllerDeviceId);
             b.Property(e => e.ObservationPortId).IsConcurrencyToken();
             b.Property(e => e.ObservationConfigVersion).IsConcurrencyToken();
+            b.Property(e => e.ControlPortId).IsConcurrencyToken();
+            b.Property(e => e.ControlConfigVersion).IsConcurrencyToken();
+            b.HasIndex(e => e.ControlPortId).IsUnique().HasFilter("\"ControlPortId\" IS NOT NULL");
+            b.HasOne<ControllerPort>().WithMany().HasForeignKey(e => e.ControlPortId)
+                .OnDelete(DeleteBehavior.Restrict);
             b.HasOne<Device>().WithMany().HasForeignKey(e => e.ControllerDeviceId)
                 .OnDelete(DeleteBehavior.Restrict);
             b.HasOne(e => e.CatalogItem).WithMany().HasForeignKey(e => e.CatalogItemId)

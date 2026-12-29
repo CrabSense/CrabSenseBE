@@ -10,6 +10,35 @@ namespace CrabSenseBE.Application.Services;
 
 public partial class RasFlowService
 {
+    private async Task<ILookup<Guid, RasOutputDto>> InputPortsAsync(Guid areaId, Guid[] ids, CancellationToken ct)
+    {
+        var ports = await (from port in _uow.ControllerPorts.Query()
+                           join device in _uow.Devices.Query() on port.DeviceId equals device.Id
+                           where device.FarmingAreaId == areaId && ids.Contains(device.Id)
+                               && port.ConfigVersion > 0 && port.ConfigVersion == device.CapabilityVersion
+                               && port.IsPresent && port.PortType == "DIGITAL_INPUT"
+                               && port.Channel >= 1 && port.Channel <= 32 && port.CommissioningStatus != "Disabled"
+                           orderby port.Channel
+                           select new { device.Id, PortId = port.Id, port.PortCode, port.SensorCode,
+                               Channel = port.Channel!.Value, port.ConfigVersion }).ToListAsync(ct);
+        var sensors = await _uow.Sensors.FindAsync(s => s.DeviceId.HasValue && ids.Contains(s.DeviceId.Value)
+            && s.IsActive, ct);
+        var latest = await _uow.WaterMeasurements.LatestBySensorAsync(sensors.Select(s => s.Id), ct);
+        var now = DateTime.UtcNow;
+        return ports.Select(p =>
+        {
+            var matching = sensors.Where(s => s.DeviceId == p.Id &&
+                (s.ControllerPortId == p.PortId || s.ControllerPortId == null &&
+                    p.SensorCode != null && s.SensorCode == p.SensorCode)).ToArray();
+            var reading = matching.Length == 1 ? latest.GetValueOrDefault(matching[0].Id) : null;
+            var at = reading?.MeasuredAt;
+            bool? on = at.HasValue && at.Value <= now.AddSeconds(5) && at.Value >= now.AddSeconds(-30) &&
+                reading!.DataQuality is not ("Backfill" or "Unknown") ? reading.Value >= 0.5m : null;
+            return new { p.Id, Input = new RasOutputDto(p.PortId, p.PortCode, p.Channel,
+                p.ConfigVersion, on, at) };
+        }).ToLookup(x => x.Id, x => x.Input);
+    }
+
     // These are read-only taps on the Edge V2 inventory. A pending output may
     // report state without being commissioned for commands.
     private async Task<ILookup<Guid, RasOutputDto>> ObservationPortsAsync(
@@ -23,7 +52,7 @@ public partial class RasFlowService
                                && port.Channel >= 1 && port.Channel <= 32 && port.CommissioningStatus != "Disabled"
                            orderby port.Channel
                            select new { device.Id, Output = new RasOutputDto(port.Id, port.PortCode,
-                               port.Channel!.Value, port.ConfigVersion) }).ToListAsync(ct);
+                               port.Channel!.Value, port.ConfigVersion, null, null) }).ToListAsync(ct);
         return ports.ToLookup(x => x.Id, x => x.Output);
     }
 
@@ -89,6 +118,7 @@ internal static class RasEquipmentSignals
                           {
                               machine.Id, Controller = board.Id, board.Status, board.EdgeState, board.CapabilityVersion,
                               machine.ObservationPortId, machine.ObservationConfigVersion,
+                              machine.ControlPortId, machine.ControlConfigVersion,
                               MachineType = machine.Type, ComponentType = node.Type, node.HasRelay,
                               node.RelayDeviceId, node.RelayChannel, node.ControllerPortId, node.ControlMode,
                               board.DeviceCode, Channel = p == null ? null : p.Channel,
@@ -101,7 +131,8 @@ internal static class RasEquipmentSignals
                               On = p == null ? null : p.ReportedOn,
                               Seen = p == null ? null : (DateTime?)p.LastReportedAt
                           }).ToListAsync(ct);
-        var codes = rows.Where(r => r.HasRelay && r.ValidPort).Select(r => r.DeviceCode).Distinct().ToArray();
+        var codes = rows.Where(r => r.ValidPort && (r.HasRelay || r.ControlPortId.HasValue))
+            .Select(r => r.DeviceCode).Distinct().ToArray();
         var recent = includeCommands && codes.Length > 0
             ? await RecentCommandsAsync(_uow, codes, ct) : [];
         var now = DateTime.UtcNow;
@@ -123,8 +154,12 @@ internal static class RasEquipmentSignals
             var remaining = ttl - (now - at);
             if (remaining <= TimeSpan.Zero) return reading with { State = "stale", ReportedAt = at };
             var channel = r.Channel?.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            bool bound = r.HasRelay && r.RelayDeviceId == r.Controller && r.ControllerPortId == r.ObservationPortId
-                && channel != null && r.RelayChannel == channel && RasFlowService.ControllerGroup(r.ComponentType, r.MachineType) != null;
+            bool legacyBound = r.HasRelay && r.RelayDeviceId == r.Controller &&
+                r.ControllerPortId == r.ObservationPortId && channel != null && r.RelayChannel == channel &&
+                RasFlowService.ControllerGroup(r.ComponentType, r.MachineType) != null;
+            bool equipmentBound = r.ControlPortId.HasValue && r.ControlPortId == r.ObservationPortId &&
+                r.ControlConfigVersion == r.CapabilityVersion;
+            bool bound = legacyBound || equipmentBound;
             var state = r.On.Value ? "on" : "off";
             var command = bound ? recent.FirstOrDefault(c => c.DeviceCode == r.DeviceCode &&
                 (c.Channel == channel || c.Command == "alloff") && c.InventoryRevision == r.CapabilityVersion) : null;

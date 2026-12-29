@@ -10,6 +10,7 @@ using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.IoT;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
+using CrabSenseBE.Domain;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
@@ -56,6 +57,7 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
         uow.SetupGet(u => u.CameraRails).Returns(repo.CameraRails);
         uow.SetupGet(u => u.ControllerPorts).Returns(repo.ControllerPorts);
         uow.SetupGet(u => u.Sensors).Returns(repo.Sensors);
+        uow.SetupGet(u => u.WaterMeasurements).Returns(repo.WaterMeasurements);
         uow.SetupGet(u => u.OperationLogs).Returns(repo.OperationLogs);
         uow.SetupGet(u => u.EdgeCommands).Returns(repo.EdgeCommands);
         uow.SetupSerializableExecution<ApiResponse<EdgeCommandDto>>();
@@ -118,7 +120,7 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
         HttpStatusCode expected = HttpStatusCode.OK)
     {
         _db.ChangeTracker.Clear();
-        var role = route is "/controller" or "/controllers" ? AppRoles.SystemAdministrator : AppRoles.FarmAdministrator;
+        var role = route is "/controller" or "/controllers" or "/wiring" ? AppRoles.SystemAdministrator : AppRoles.FarmAdministrator;
         using var response = await _api.SendAsync(role, _adminId, method, Path + route,
             body is null ? null : JsonContent.Create(body));
         Assert.True(response.StatusCode == expected, $"{method} {route} {response.StatusCode} {await response.Content.ReadAsStringAsync()}");
@@ -200,6 +202,76 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
                 ExpectedObservationConfigVersion: e.ObservationConfigVersion)).ToList());
 
     [Fact]
+    public async Task Physical_wiring_links_one_board_individual_ssr_and_two_float_inputs()
+    {
+        var board = new Device { DeviceCode = "RAS-WIRING", FarmingAreaId = _areaId,
+            EdgeState = "Approved", Status = DeviceStatus.Online, CapabilityVersion = 4 };
+        var output = new ControllerPort { DeviceId = board.Id, PortCode = "SSR-1", PortType = "DIGITAL_OUTPUT",
+            Channel = 1, ConfigVersion = 4, IsPresent = true, CommissioningStatus = "Verified" };
+        var bottom = new ControllerPort { DeviceId = board.Id, PortCode = "FLOAT-1", PortType = "DIGITAL_INPUT",
+            Channel = 1, ConfigVersion = 4, IsPresent = true };
+        var top = new ControllerPort { DeviceId = board.Id, PortCode = "FLOAT-2", PortType = "DIGITAL_INPUT",
+            Channel = 2, ConfigVersion = 4, IsPresent = true };
+        var catalog = new RasEquipmentCatalogItem { Code = "PHYSICAL-PUMP", Name = "Bơm nguồn",
+            Type = "PUMP", IsActive = true };
+        _db.Devices.Add(board);
+        _db.ControllerPorts.AddRange(output, bottom, top);
+        _db.RasEquipmentCatalog.Add(catalog);
+        await _db.SaveChangesAsync();
+        var diagram = (await Send(HttpMethod.Post, "/template"))!;
+        var source = diagram.Nodes.Single(n => n.Type == "SOURCE_TANK");
+        var pump = Assert.Single(source.Equipment);
+        diagram = (await Send(HttpMethod.Put, $"/nodes/{source.Id}/equipment/{pump.Id}",
+            new RasEquipmentSpec(pump.Code, pump.Name, pump.Type, CatalogItemId: catalog.Id)))!;
+        source = diagram.Nodes.Single(n => n.Id == source.Id);
+        var wiring = new SetRasWiringRequest(board.Id, null,
+            diagram.Nodes.SelectMany(n => n.Equipment).Select(e =>
+                new RasEquipmentWiring(e.Id, e.Id == pump.Id ? output.Id : null, null)).ToArray(),
+            diagram.Nodes.Where(n => n.Type is "SOURCE_TANK" or "SETTLING_TANK" or "BIOFILTER" or
+                "CORAL_TANK" or "FILTER" or "DRAIN_TANK" or "SKIMMER")
+                .Select(n => new RasTankFloatWiring(n.Id,
+                    n.Id == source.Id ? bottom.Id : null, n.Id == source.Id ? top.Id : null,
+                    null, null)).ToArray());
+        using var denied = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId,
+            HttpMethod.Put, Path + "/wiring", JsonContent.Create(wiring));
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var saved = (await Send(HttpMethod.Put, "/wiring", wiring))!;
+        Assert.Equal(board.Id, saved.ControllerDeviceId);
+        Assert.Equal(output.Id, saved.Nodes.SelectMany(n => n.Equipment).Single(e => e.Id == pump.Id).ControlPortId);
+        Assert.Equal(bottom.Id, saved.Nodes.Single(n => n.Id == source.Id).BottomFloatPortId);
+        Assert.Equal(top.Id, saved.Nodes.Single(n => n.Id == source.Id).TopFloatPortId);
+        Assert.Equal("Pending", _db.ControllerPorts.Single(p => p.Id == output.Id).CommissioningStatus);
+        using var picker = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId,
+            HttpMethod.Get, Path + "/controllers");
+        var boards = (await picker.Content.ReadFromJsonAsync<ApiResponse<RasControllerDto[]>>())!.Data!;
+        Assert.Equal(2, Assert.Single(boards).Inputs!.Count);
+        var floatSensor = new Sensor { DeviceId = board.Id, ControllerPortId = bottom.Id,
+            WaterSystemId = saved.WaterSystemId, RasComponentId = source.Id,
+            SensorCode = "FLOAT-1", SensorType = "Float", IsActive = true };
+        _db.Sensors.Add(floatSensor);
+        _db.WaterMeasurements.Add(new WaterMeasurement { SensorId = floatSensor.Id,
+            WaterSystemId = saved.WaterSystemId, Value = 1, MeasuredAt = DateTime.UtcNow });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        using var livePicker = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId,
+            HttpMethod.Get, Path + "/controllers");
+        var liveBoard = Assert.Single((await livePicker.Content.ReadFromJsonAsync<ApiResponse<RasControllerDto[]>>())!.Data!);
+        Assert.True(liveBoard.Inputs!.Single(i => i.Id == bottom.Id).ReportedOn);
+        var stale = wiring with { ExpectedControllerDeviceId = null };
+        await Send(HttpMethod.Put, "/wiring", stale, HttpStatusCode.Conflict);
+        var duplicate = wiring with { ExpectedControllerDeviceId = board.Id,
+            Equipment = wiring.Equipment.Select(e => e with { PortId = output.Id,
+                ExpectedPortId = e.EquipmentId == pump.Id ? output.Id : null }).ToArray() };
+        await Send(HttpMethod.Put, "/wiring", duplicate, HttpStatusCode.BadRequest);
+        var duplicateFloats = wiring with { ExpectedControllerDeviceId = board.Id,
+            Equipment = wiring.Equipment.Select(e => e with { ExpectedPortId = e.EquipmentId == pump.Id ? output.Id : null }).ToArray(),
+            Tanks = wiring.Tanks.Select(t => t.ComponentId == source.Id ? t with {
+                TopPortId = bottom.Id, ExpectedBottomPortId = bottom.Id, ExpectedTopPortId = top.Id
+            } : t).ToArray() };
+        await Send(HttpMethod.Put, "/wiring", duplicateFloats, HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
     public async Task Controller_observations_are_scoped_current_and_shared_only_inside_one_drum()
     {
         const string testKey = "test-ras-observer";
@@ -237,6 +309,12 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
         using var picker = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId, HttpMethod.Get, Path + "/controllers");
         var boards = (await picker.Content.ReadFromJsonAsync<ApiResponse<RasControllerDto[]>>())!.Data!;
         Assert.Equal(5, Assert.Single(boards).Outputs!.Count);
+        using var managerPicker = await _api.SendAsync(AppRoles.FarmManager, _managerId,
+            HttpMethod.Get, Path + "/controllers");
+        Assert.Equal(HttpStatusCode.OK, managerPicker.StatusCode);
+        using var staffPicker = await _api.SendAsync(AppRoles.FarmStaff, _managerId,
+            HttpMethod.Get, Path + "/controllers");
+        Assert.Equal(HttpStatusCode.Forbidden, staffPicker.StatusCode);
         Assert.Empty(await Status());
         var linked = (await Send(HttpMethod.Put, "/controller", Binding(diagram, board.Id)))!;
         Assert.All((await Status()).Values, row => Assert.Equal("unmapped", row.State));

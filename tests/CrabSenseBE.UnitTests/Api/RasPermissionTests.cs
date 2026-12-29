@@ -180,8 +180,6 @@ public sealed class RasPermissionTests : IAsyncLifetime
                 $"/api/areas/{AreaA}/ras-flow/nodes", "{\"nodeCode\":\"bio\",\"displayLabel\":\"Lọc\"}", 403),
             ("FM tạo mẫu", AppRoles.FarmManager, ManagerA, HttpMethod.Post,
                 $"/api/areas/{AreaA}/ras-flow/template", null, 403),
-            ("FM xem danh sách bộ điều khiển RAS", AppRoles.FarmManager, ManagerA, HttpMethod.Get,
-                $"/api/areas/{AreaA}/ras-flow/controllers", null, 403),
             ("FM xem trạng thái đầu ra mô phỏng", AppRoles.FarmManager, ManagerA, HttpMethod.Get,
                 $"/api/areas/{AreaA}/ras-flow/equipment-status?waterSystemId={NodeId}", null, 404),
             ("FM gửi lệnh từ mô phỏng", AppRoles.FarmManager, ManagerA, HttpMethod.Post,
