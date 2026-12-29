@@ -7,10 +7,6 @@ namespace CrabSenseBE.Application.Services;
 
 public partial class RasFlowService
 {
-    private static bool CanHaveFloats(string type) => type is
-        "SOURCE_TANK" or "SETTLING_TANK" or "BIOFILTER" or "CORAL_TANK" or
-        "FILTER" or "DRAIN_TANK" or "SKIMMER";
-
     // An explicit physical map. Merely observing an output never makes an actuator controllable.
     public Task<ApiResponse<RasFlowDiagramDto>> SetWiringAsync(Guid areaId, SetRasWiringRequest request,
         CancellationToken ct = default) => SetWiringCoreAsync(areaId, request, technical: true, ct);
@@ -44,8 +40,8 @@ public partial class RasFlowService
             !await _uow.WaterFlows.AnyAsync(f => f.WaterSystemId == system.Id, token) ||
             request.Equipment.Count != machines.Count ||
             request.Equipment.Any(e => !machines.Any(m => m.Id == e.EquipmentId)) ||
-            request.Tanks.Count != nodes.Count(n => CanHaveFloats(n.Type)) ||
-            request.Tanks.Any(t => !nodes.Any(n => n.Id == t.ComponentId && CanHaveFloats(n.Type))))
+            request.Tanks.Count != nodes.Count ||
+            request.Tanks.Any(t => !nodes.Any(n => n.Id == t.ComponentId)))
             throw AppException.BadRequest("Hãy hoàn thành hệ RAS và tải lại danh sách trước khi gán kênh.");
 
         var board = await _uow.Devices.GetByIdAsync(request.ControllerDeviceId, token)
@@ -77,6 +73,8 @@ public partial class RasFlowService
             if (machine.ControlPortId != entry.ExpectedPortId)
                 throw AppException.Conflict("Kênh thiết bị đã thay đổi. Hãy tải lại.");
             var port = Pick(entry.PortId, "DIGITAL_OUTPUT");
+            if (port is not null && machine.Type is "INLET_VALVE" or "DRAIN_VALVE" or "VALVE")
+                throw AppException.BadRequest("Van cơ không có điều khiển điện nên không thể gán SSR.");
             if (port is not null && machine.CatalogItemId is null)
                 throw AppException.BadRequest("Hãy chọn thiết bị vật lý trong danh mục trước khi gán SSR.");
             if (port is not null && await _uow.RasComponents.AnyAsync(n =>

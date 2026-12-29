@@ -32,7 +32,10 @@ public partial class RasFlowService
                     p.SensorCode != null && s.SensorCode == p.SensorCode)).ToArray();
             var reading = matching.Length == 1 ? latest.GetValueOrDefault(matching[0].Id) : null;
             var at = reading?.MeasuredAt;
-            bool? on = at.HasValue && at.Value <= now.AddSeconds(5) && at.Value >= now.AddSeconds(-30) &&
+            // Preserve the last measured contact state when a float has not
+            // changed or its next scheduled sample is delayed. Clients use
+            // LastReportedAt to distinguish a current value from a last-known one.
+            bool? on = at.HasValue && at.Value <= now.AddSeconds(5) &&
                 reading!.DataQuality is not ("Backfill" or "Unknown") ? reading.Value >= 0.5m : null;
             return new { p.Id, Input = new RasOutputDto(p.PortId, p.PortCode, p.Channel,
                 p.ConfigVersion, on, at) };
