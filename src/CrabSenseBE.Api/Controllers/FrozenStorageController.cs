@@ -13,6 +13,12 @@ public class FrozenStorageController : ControllerBase
 {
     private readonly IFrozenStorageService _service;
 
+    [HttpPost("{id:guid}/dispose-expired")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> DisposeExpiredLot(
+        Guid id, DisposeExpiredFrozenLotRequest request, CancellationToken ct)
+        => Ok(await _service.DisposeExpiredLotAsync(id, request, ct));
+
     public FrozenStorageController(IFrozenStorageService service)
     {
         _service = service;

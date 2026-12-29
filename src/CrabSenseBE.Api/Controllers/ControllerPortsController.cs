@@ -128,7 +128,7 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
         try { await uow.SaveChangesAsync(ct); }
         catch (DbUpdateException) { throw AppException.Conflict("Concurrent capability update; retry the current manifest."); }
         var bound = existing.Where(p => p.IsPresent && p.PortType == "DIGITAL_OUTPUT" && p.Channel.HasValue &&
-            p.CommissioningStatus == "Verified" && bindings.Count(c => c.ControllerPortId == p.Id &&
+            HardwareControlGuard.IsCommissionedForRelay(device, p) && bindings.Count(c => c.ControllerPortId == p.Id &&
             c.RelayChannel == p.Channel.Value.ToString()) == 1).Select(p => p.Channel!.Value).ToArray();
         return Ok(ApiResponse<object>.Ok(new { configVersion = device.CapabilityVersion, ports = existing.Select(Map),
             boundOutputChannels = bound, hardwareControlDisabled = HardwareControlGuard.IsRelayDisabled(configuration, device.DeviceCode) }));
@@ -344,16 +344,19 @@ public sealed class ControllerPortsController(IUnitOfWork uow, IConfiguration co
         var actor = await new FarmAreaScope(uow, currentUser).CurrentUserAsync(ct);
         if (actor?.Role != UserRole.SystemAdministrator)
             throw AppException.Forbidden("System Administrator required.");
-        if (req.Status is not ("Verified" or "Pending" or "Disabled") || !req.PhysicalCheckConfirmed ||
-            string.IsNullOrWhiteSpace(req.Note) || req.Note.Trim().Length > 500)
-            throw AppException.BadRequest("A valid status, physical inspection confirmation and note (1–500 characters) are required.");
         var device = await uow.Devices.GetByIdAsync(id, ct) ?? throw AppException.NotFound("Controller");
+        var simulated = HardwareControlGuard.IsTestSimulator(device);
+        if ((req.Status is not ("Verified" or "Pending" or "Disabled") && !(simulated && req.Status == "Simulated")) ||
+            (simulated && req.Status == "Verified") ||
+            (req.Status == "Simulated" ? req.PhysicalCheckConfirmed : !req.PhysicalCheckConfirmed) ||
+            string.IsNullOrWhiteSpace(req.Note) || req.Note.Trim().Length > 500)
+            throw AppException.BadRequest("Use Simulated without physical confirmation for the test controller; real outputs require physical inspection and a note.");
         var port = await uow.ControllerPorts.GetByIdAsync(portId, ct) ?? throw AppException.NotFound("Port");
         if (port.DeviceId != id || req.ExpectedConfigVersion != device.CapabilityVersion ||
             req.ExpectedConfigVersion != port.ConfigVersion || req.ExpectedStatus != port.CommissioningStatus)
             throw AppException.Conflict("Inventory or commissioning changed; reload before saving.");
         await ControllerPortPolicy.RequireSafeConfigurationAsync(uow, configuration, device, port, ct);
-        if (req.Status == "Verified")
+        if (req.Status is "Verified" or "Simulated")
         {
             if (string.IsNullOrWhiteSpace(device.CredentialHash) || device.EdgeState is not ("Approved" or "Online")
                 || device.Status != DeviceStatus.Online || device.FarmingAreaId is not Guid areaId || !port.Channel.HasValue)

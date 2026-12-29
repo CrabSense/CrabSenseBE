@@ -25,30 +25,11 @@ public static class CrabLotWorkflowRules
 
         return (current, next) switch
         {
-            (
-                CrabLotStatuses.Pending,
-                CrabLotStatuses.Allocating
-            ) => true,
-
-            (
-                CrabLotStatuses.Pending,
-                CrabLotStatuses.Cancelled
-            ) => true,
-
-            (
-                CrabLotStatuses.Allocating,
-                CrabLotStatuses.PendingApproval
-            ) => true,
-
-            (
-                CrabLotStatuses.PendingApproval,
-                CrabLotStatuses.Allocating
-            ) => true,
-
-            (
-                CrabLotStatuses.PendingApproval,
-                CrabLotStatuses.Completed
-            ) => true,
+            (CrabLotStatuses.Pending, CrabLotStatuses.Inspecting) => true,
+            (CrabLotStatuses.Pending or CrabLotStatuses.Inspecting,
+                CrabLotStatuses.PendingStocking or CrabLotStatuses.Cancelled) => true,
+            (CrabLotStatuses.PendingStocking, CrabLotStatuses.Allocating) => true,
+            (CrabLotStatuses.Allocating, CrabLotStatuses.Completed) => true,
 
             _ => false
         };

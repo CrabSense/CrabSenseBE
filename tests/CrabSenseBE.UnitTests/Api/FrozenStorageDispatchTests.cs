@@ -17,6 +17,45 @@ public sealed partial class FrozenStoragePermissionTests
     private FrozenLot _otherLot = null!;
 
     [Fact]
+    public async Task Expired_dispatch_is_blocked_and_disposal_records_stock_once()
+    {
+        var item = AddStock(_lotA, true, "Ngăn A");
+        var dispatchId = await AssignAsync((LotA, 1));
+        var line = Assert.Single(_transactions);
+        var disposePath = $"/api/frozen-lots/{LotA}/dispose-expired";
+        var disposal = new { quantity = 1, weightKg = 0.2m, reason = "Hàng hết hạn" };
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmManager, ManagerA,
+            disposePath, disposal)).Status);
+
+        _lotA.ExpiryDate = DateTime.UtcNow.Date.AddDays(-2);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmStaff, StaffA,
+            $"{DispatchUrl}/{dispatchId}/confirm", new { lines = new[] {
+                new { transactionId = line.Id, groupChecked = true, barcodes = Array.Empty<string>() }
+            } })).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(AppRoles.FarmStaff, StaffA,
+            disposePath, disposal)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmManager, ManagerA,
+            disposePath, disposal)).Status);
+        Assert.Empty(_adjustments);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmManager, ManagerA,
+            $"{DispatchUrl}/{dispatchId}/cancel",
+            new { expectedStaffId = StaffA, reason = "Hết hạn", confirmedNotDispatched = true })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmManager, ManagerA,
+            disposePath, disposal)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmManager, ManagerA,
+            disposePath, disposal)).Status);
+
+        Assert.Equal((0, 0m), (_lotA.Quantity, _lotA.WeightKg));
+        Assert.Equal(FrozenLotStatus.Expired, _lotA.Status);
+        Assert.Equal("Disposed", item.StockState);
+        var adjustment = Assert.Single(_adjustments);
+        Assert.Equal((-1, -0.2m), (adjustment.QuantityDelta, adjustment.WeightDeltaKg));
+        Assert.Equal(ManagerA, adjustment.PerformedByUserId);
+        Assert.Equal(disposal.reason, adjustment.Reason);
+    }
+
+    [Fact]
     public async Task Cancel_dispatch_releases_both_lots_without_moving_stock()
     {
         _otherLot.FarmingAreaId = AreaA;

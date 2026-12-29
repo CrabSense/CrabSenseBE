@@ -75,7 +75,12 @@ public partial class FrozenStorageService
 
     private static string NewTransactionCode(FrozenStorageTransactionType type)
     {
-        var prefix = type == FrozenStorageTransactionType.Inbound ? "IN" : "OUT";
+        var prefix = type switch
+        {
+            FrozenStorageTransactionType.Inbound => "IN",
+            FrozenStorageTransactionType.ExpiryDisposal => "EXP",
+            _ => "OUT"
+        };
         return $"{prefix}-{DateTime.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid():N}"[..30];
     }
 
@@ -110,7 +115,8 @@ public partial class FrozenStorageService
         transaction.CancellationReason,
         transaction.StorageLocation,
         transaction.SoftshellStorageLocation,
-        transaction.HardshellStorageLocation);
+        transaction.HardshellStorageLocation,
+        transaction.DispatchRequestId);
 
     private async Task SaveInventoryChangesAsync(CancellationToken ct)
     {
@@ -299,7 +305,7 @@ public partial class FrozenStorageService
         // Gửi thông báo cho Staff đã tạo phiếu xuất kho về kết quả duyệt.
         await _notifications.NotifyAfterSaveAsync(
     NotificationTypeCodes.OutboundApproved,
-    $"Phiếu xuất kho {transaction.TransactionCode} đã được phê duyệt. Bạn có thể tiến hành xuất Frozen Lot {lot.LotCode}.",
+    $"Phiếu xuất kho {transaction.TransactionCode} đã được phê duyệt. Bạn có thể xuất {FrozenLotNotificationName.Display(lot)}.",
     areaId: transaction.FarmingAreaId,
     tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_outbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct,
@@ -444,7 +450,7 @@ public partial class FrozenStorageService
         // Gửi thông báo cho Staff đã tạo phiếu nhập kho về kết quả duyệt.
         await _notifications.NotifyAfterSaveAsync(
     NotificationTypeCodes.HarvestInboundApproved,
-    $"Phiếu nhập kho {transaction.TransactionCode} đã được phê duyệt; cua đã được cập nhật vào Frozen Lot {lot.LotCode}.",
+    $"Phiếu nhập kho {transaction.TransactionCode} đã được duyệt. Cua đã được nhập vào {FrozenLotNotificationName.Display(lot)}.",
     areaId: transaction.FarmingAreaId,
     tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_inbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct,

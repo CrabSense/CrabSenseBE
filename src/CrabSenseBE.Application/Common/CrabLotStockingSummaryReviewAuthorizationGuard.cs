@@ -170,7 +170,7 @@ internal sealed class
         }
 
         if (lot.ClosedAt.HasValue ||
-            lot.Status != CrabLotStatuses.PendingApproval ||
+            lot.Status != CrabLotStatuses.Allocating ||
             assignment.Status !=
                 CrabLotStockingAssignmentStatus.SummarySubmitted)
         {

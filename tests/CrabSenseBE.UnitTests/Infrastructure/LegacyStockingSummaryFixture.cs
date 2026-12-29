@@ -71,7 +71,7 @@ internal static class LegacyStockingSummaryFixture
         summary.SubmittedByUserId = anchor.AssignedStaffUserId;
         summary.UpdatedAt = now;
         summary.ConcurrencyVersion++;
-        lot.Status = CrabLotStatuses.PendingApproval;
+        lot.Status = CrabLotStatuses.Allocating;
         lot.ConcurrencyVersion++;
         lot.UpdatedAt = now;
         foreach (var assignment in assignments)

@@ -1,4 +1,5 @@
 using CrabSenseBE.Application.Common;
+using CrabSenseBE.Domain.Entities;
 using Microsoft.Extensions.Configuration;
 
 namespace CrabSenseBE.Application.Services;
@@ -17,6 +18,15 @@ public static class HardwareControlGuard
 
     public static bool IsRelayDisabled(IConfiguration? configuration, string deviceCode) =>
         IsDisabled(configuration) && !IsExplicitRelayDevice(configuration, deviceCode);
+
+    // The test controller has no GPIO or load. Keep its commissioning distinct
+    // from a technician's physical verification of a real output.
+    public static bool IsTestSimulator(Device device) =>
+        device.DeviceCode == "CrabSense-SIM1" && device.HardwareModel == "ESP32-V1-SIM";
+
+    public static bool IsCommissionedForRelay(Device device, ControllerPort port) =>
+        port.CommissioningStatus == "Verified" ||
+        (IsTestSimulator(device) && port.CommissioningStatus == "Simulated");
 
     public static void RequireRelayEnabled(IConfiguration? configuration, string deviceCode)
     {

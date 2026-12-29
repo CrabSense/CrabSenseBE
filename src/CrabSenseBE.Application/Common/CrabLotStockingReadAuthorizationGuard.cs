@@ -278,7 +278,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
             assignment,
             acceptedInspection,
             lotContext.FarmingAreaIds,
-            await _eligibility.ResolveAreaTargetsAsync(crabLotId, acceptedInspection.TargetQuantity, ct));
+            await _eligibility.ResolveAreaTargetsAsync(crabLotId, acceptedInspection, ct));
 
         ct.ThrowIfCancellationRequested();
 
@@ -400,7 +400,7 @@ internal sealed class CrabLotStockingReadAuthorizationGuard
             assignment,
             acceptedInspection,
             lotAreaIds,
-            await _eligibility.ResolveAreaTargetsAsync(crabLotId, acceptedInspection.TargetQuantity, ct));
+            await _eligibility.ResolveAreaTargetsAsync(crabLotId, acceptedInspection, ct));
 
         if (responsibleManager.Id !=
                 acceptedInspection.ResponsibleManagerId ||

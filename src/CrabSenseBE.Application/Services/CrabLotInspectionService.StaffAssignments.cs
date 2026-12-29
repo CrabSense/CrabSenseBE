@@ -112,6 +112,7 @@ public sealed partial class CrabLotInspectionService
             assignment,
             ct);
 
+        lot.Status = CrabLotStatuses.Inspecting;
         MarkInspectionLotMutation(
             lot,
             now);
@@ -405,7 +406,7 @@ private static void EnsurePendingInspectionLot(
 {
     EnsureLotEligibility(
         lot,
-        CrabLotStatuses.Allocating);
+        CrabLotStatuses.PendingStocking);
 
     EnsureLotEligibility(
         lot,
@@ -703,7 +704,11 @@ private static CrabLotInspectionReportDto
         CreatedAt:
             report.CreatedAt,
         UpdatedAt:
-            report.UpdatedAt);
+            report.UpdatedAt,
+        HealthyQuantity: report.HealthyQuantity,
+        WeakQuantity: report.WeakQuantity,
+        InjuredQuantity: report.InjuredQuantity,
+        AcceptedQuantity: report.AcceptedQuantity);
 }
 
 

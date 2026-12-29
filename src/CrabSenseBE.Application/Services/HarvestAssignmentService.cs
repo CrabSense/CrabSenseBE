@@ -219,7 +219,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
     NotificationTypeCodes.AssignmentAssigned,
     (assignment.Lines.Any(x => x.MoltDeadlineUtc <= _timeProvider.GetUtcNow().UtcDateTime.AddMinutes(HarvestSchedule.UrgentMinutes))
         ? "Khẩn cấp, còn tối đa 30 phút. " : "") +
-    $"Bạn được giao Assignment {assignment.AssignmentCode}, gồm {assignment.Lines.Count} cua cần kiểm tra và xử lý.",
+    $"Bạn được giao nhiệm vụ “{ReadAssignmentName(assignment)}”, gồm {assignment.Lines.Count} cua cần kiểm tra và xử lý.",
     areaId: assignment.FarmingAreaId,
     tokens: new Dictionary<string, string?>
     {
@@ -895,6 +895,23 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 voucher.TotalWeightKg))
             .ToList();
 
+        var crabLabels = new List<HarvestCrabLabelDto>();
+        if (assignment.Status == HarvestAssignmentStatus.Completed && vouchers.Count > 0)
+        {
+            var voucherIds = vouchers.Select(voucher => voucher.Id).ToHashSet();
+            var harvestLineIds = harvestLines
+                .Where(line => voucherIds.Contains(line.HarvestVoucherId))
+                .Select(line => line.Id)
+                .ToArray();
+            if (harvestLineIds.Length > 0)
+            {
+                var items = await _uow.FrozenCrabItems.FindAsync(
+                    item => harvestLineIds.Contains(item.HarvestLineId), ct);
+                crabLabels.AddRange(items.Select(item => new HarvestCrabLabelDto(
+                    item.Id, item.CrabId, item.CrabCode, item.BarcodeValue)));
+            }
+        }
+
         var farmingArea = await _uow.FarmingAreas.GetByIdAsync(assignment.FarmingAreaId, ct);
         var response = new HarvestAssignmentDetailDto(
             assignment.Id,
@@ -921,7 +938,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                 ?.Role.ToString())
         {
             DisplayName = ReadAssignmentName(assignment),
-            FarmingAreaName = farmingArea?.Name
+            FarmingAreaName = farmingArea?.Name,
+            CrabLabels = crabLabels
         };
 
         return ApiResponse<HarvestAssignmentDetailDto>.Ok(response);
@@ -929,7 +947,7 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
     private static DateTime AssignmentMinute(DateTime time) =>
         time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMinute));
 
-    private static string ReadAssignmentName(HarvestAssignment assignment) =>
+    public static string ReadAssignmentName(HarvestAssignment assignment) =>
         assignment.DisplayName ?? FormatAssignmentName(AssignmentMinute(assignment.CreatedAt), 1);
 
     private async Task<string> AllocateAssignmentNameAsync(HarvestAssignment assignment, CancellationToken ct)

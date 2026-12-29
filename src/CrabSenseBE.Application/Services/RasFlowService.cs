@@ -314,7 +314,6 @@ public partial class RasFlowService : IRasFlowService
     public async Task<ApiResponse<RasFlowDiagramDto>> CommandAsync(
         Guid areaId, Guid nodeId, RasFlowCommandRequest req, Guid? actorId = null, CancellationToken ct = default)
     {
-        HardwareControlGuard.RequireEnabled(_configuration);
         var actor = await _areas.CurrentUserAsync(ct);
         if (actor is not null && actor.Role != UserRole.FarmManager)
             throw AppException.Forbidden("Chỉ quản lý khu được điều khiển vận hành RAS.");
@@ -336,6 +335,7 @@ public partial class RasFlowService : IRasFlowService
             var linked = await _uow.Devices.GetByIdAsync(linkedDeviceId, ct)
                 ?? throw AppException.NotFound("Controller");
             EnsureDeviceArea(linked, area.Id);
+            HardwareControlGuard.RequireRelayEnabled(_configuration, linked.DeviceCode);
         }
         if (!node.HasRelay)
             throw AppException.BadRequest("Node has no relay.");
@@ -478,6 +478,7 @@ public partial class RasFlowService : IRasFlowService
         var latest = await _uow.WaterMeasurements.LatestBySensorAsync(sensorIds, ct);
 
         var nodes = new List<RasFlowNodeDto>(comps.Count);
+        var relayDevicesEnabled = comps.Any(c => c.HasRelay);
         foreach (var component in comps)
         {
             var mapped = MapNode(component, sensors, latest, flows) with
@@ -487,6 +488,8 @@ public partial class RasFlowService : IRasFlowService
             if (component.HasRelay && component.RelayDeviceId is Guid relayId)
             {
                 var device = await _uow.Devices.GetByIdAsync(relayId, ct);
+                relayDevicesEnabled &= device is not null &&
+                    !HardwareControlGuard.IsRelayDisabled(_configuration, device.DeviceCode);
                 var command = device is null ? null
                     : await LatestRelayCommandAsync(device.DeviceCode, component.RelayChannel, ct);
                 var online = device?.Status == DeviceStatus.Online
@@ -540,7 +543,7 @@ public partial class RasFlowService : IRasFlowService
             nodes.Count(n => n.HasRelay && n.IsOn == false),
             nodes.Count(n => n.Status is "alarm" or "error" or "unknown" or "unsafe"
                 || n.IsOnline == false),
-            logs, HardwareControlGuard.IsDisabled(_configuration))
+            logs, HardwareControlGuard.IsDisabled(_configuration) && !relayDevicesEnabled)
         { ControllerDeviceId = ws.ControllerDeviceId };
     }
 

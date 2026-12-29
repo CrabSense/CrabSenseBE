@@ -269,8 +269,7 @@ public sealed partial class CrabLotStockingService
         // 10. Record the effective stocking mutation
         // on the crab lot.
         //
-        // Lot.Status, StockedAt, ClosedAt, and declared
-        // inbound quantities remain unchanged.
+        lot.Status = CrabLotStatuses.Allocating;
         MarkStockingLotMutation(
             lot,
             now);

@@ -169,7 +169,7 @@ internal static partial class CrabLotStockingSummaryValidator
             assignment.CrabLotId == lot.Id &&
 
             (submitted
-                ? lot.Status == CrabLotStatuses.PendingApproval &&
+                ? lot.Status == CrabLotStatuses.Allocating &&
                   assignment.Status ==
                       CrabLotStockingAssignmentStatus.SummarySubmitted
                 : lot.Status == CrabLotStatuses.Allocating &&

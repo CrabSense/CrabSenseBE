@@ -14,7 +14,6 @@ public sealed partial class EdgeCommandService
     public async Task<ApiResponse<EdgeCommandDto>> EnqueueRasEquipmentAsync(Guid areaId, Guid equipmentId,
         RasEquipmentCommandRequest request, CancellationToken ct = default)
     {
-        RequireHardwareControl();
         if (request.Command is not ("on" or "off") || request.RequestId == Guid.Empty ||
             request.WaterSystemId == Guid.Empty || request.PortId == Guid.Empty ||
             request.ControllerDeviceId == Guid.Empty || request.ConfigVersion <= 0)
@@ -32,6 +31,7 @@ public sealed partial class EdgeCommandService
             if (output.ControllerDeviceId != request.ControllerDeviceId || output.PortId != request.PortId ||
                 output.ConfigVersion != request.ConfigVersion || output.Channel == null)
                 throw AppException.Conflict("Liên kết thiết bị đã thay đổi. Hãy tải lại sơ đồ RAS.");
+            HardwareControlGuard.RequireRelayEnabled(_configuration, output.DeviceCode);
 
             var channel = output.Channel.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var source = $"{RasSource}{request.WaterSystemId:N}:{equipmentId:N}:{request.PortId:N}";

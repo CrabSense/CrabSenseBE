@@ -1877,8 +1877,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .HasMaxLength(16)
-                        .HasColumnType("character varying(16)");
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<DateTime?>("StockedAt")
                         .HasColumnType("timestamp with time zone");
@@ -2212,6 +2212,18 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.CrabLotInspectionReport", b =>
                 {
+                    b.Property<int?>("AcceptedQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("HealthyQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("InjuredQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("WeakQuantity")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");

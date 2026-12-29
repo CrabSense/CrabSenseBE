@@ -49,12 +49,17 @@ public static class CrabLotRegistrationGuard
                 "The crab lot stocking workflow is completed.");
         }
 
-        if (status == CrabLotStatuses.PendingApproval)
+
+        if (status is CrabLotStatuses.Inspecting or CrabLotStatuses.PendingStocking)
         {
             throw AppException.Conflict(
-                "The stocking summary is awaiting approval.");
+                "Canonical crab lot registration must use the dedicated stocking registration endpoint.");
         }
 
+        if (lot.Status == CrabLotStatuses.PendingApproval)
+        {
+            throw AppException.Conflict("The stocking summary is awaiting approval.");
+        }
 
         // Lots participating in the new inspection workflow must
         // not bypass the dedicated stocking authorization process.

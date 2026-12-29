@@ -350,7 +350,7 @@ internal async Task<IReadOnlyList<Box>> GetAvailableBoxesAsync(
         .Select(crab => crab.BoxId!.Value);
 
     var pendingLots = _uow.CrabLots.Query().Where(lot =>
-        lot.Status == CrabLotStatuses.Allocating || lot.Status == CrabLotStatuses.PendingApproval)
+        lot.Status == CrabLotStatuses.PendingStocking || lot.Status == CrabLotStatuses.Allocating)
         .Select(lot => lot.Id);
     var plannedBoxIds = crabs.Where(crab => pendingLots.Contains(crab.CrabLotId) &&
         crab.InitialRegistrationDataVersion == 2 &&

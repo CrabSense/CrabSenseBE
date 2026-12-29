@@ -17,7 +17,11 @@ internal sealed record ValidatedDirectCrabLotInspectionRequest(
     CrabLotInspectionResult Result,
     string? ConditionNotes,
     string? RejectionReason,
-    IReadOnlyList<string> EvidenceUrls);
+    IReadOnlyList<string> EvidenceUrls,
+    int? HealthyQuantity,
+    int? WeakQuantity,
+    int? InjuredQuantity,
+    int? AcceptedQuantity);
 
 /// <summary>
 /// Validated input for creating a delegated inspection assignment.
@@ -159,6 +163,24 @@ internal static class CrabLotInspectionRequestValidator
             return false;
         }
 
+        if (request.AcceptedQuantity.HasValue || request.HealthyQuantity.HasValue ||
+            request.WeakQuantity.HasValue || request.InjuredQuantity.HasValue)
+        {
+            var live = actualQuantity - actualDeadOnArrival;
+            if (request.HealthyQuantity is null or < 0 || request.WeakQuantity is null or < 0 ||
+                request.InjuredQuantity is null or < 0 ||
+                (long)request.HealthyQuantity.Value + request.WeakQuantity.Value + request.InjuredQuantity.Value != live)
+            {
+                error = "Tổng số cua khỏe, yếu và bị thương phải bằng số cua sống.";
+                return false;
+            }
+            if (request.AcceptedQuantity is not int accepted || accepted < 0 || accepted > live)
+            {
+                error = "Số cua tiếp nhận phải từ 0 đến số cua sống thực tế.";
+                return false;
+            }
+        }
+
         var conditionNotes =
             NormalizeOptionalText(request.ConditionNotes);
 
@@ -213,7 +235,9 @@ internal static class CrabLotInspectionRequestValidator
                 result,
                 conditionNotes,
                 rejectionReason,
-                evidenceUrls);
+                evidenceUrls,
+                request.HealthyQuantity, request.WeakQuantity,
+                request.InjuredQuantity, request.AcceptedQuantity);
 
         return true;
     }
