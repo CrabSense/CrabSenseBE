@@ -38,6 +38,9 @@ public record SetRasControllerRequest(
     [property: JsonRequired] Guid? ControllerDeviceId,
     [property: JsonRequired] IReadOnlyList<RasEquipmentBinding> Equipment);
 
+public record SelectFarmRasControllerRequest(Guid KioskId, Guid ControllerDeviceId,
+    Guid? ExpectedControllerDeviceId);
+
 public record RasEquipmentBinding(Guid EquipmentId, [property: JsonRequired] Guid? ExpectedControllerDeviceId,
     Guid? ObservationPortId = null, int? ObservationConfigVersion = null,
     Guid? ExpectedObservationPortId = null, int? ExpectedObservationConfigVersion = null);

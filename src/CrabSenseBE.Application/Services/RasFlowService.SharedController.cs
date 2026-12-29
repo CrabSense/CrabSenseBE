@@ -9,6 +9,54 @@ namespace CrabSenseBE.Application.Services;
 
 public partial class RasFlowService
 {
+    // Farm administrators select the board that is already attached to a Kiosk in
+    // their area. Port-to-machine wiring remains a separate platform operation.
+    public Task<ApiResponse<RasFlowDiagramDto>> SelectFarmControllerAsync(
+        Guid areaId, SelectFarmRasControllerRequest req, CancellationToken ct = default)
+        => ChangeStructureAsync(areaId, async (ws, token) =>
+        {
+            if (req.KioskId == Guid.Empty || req.ControllerDeviceId == Guid.Empty)
+                throw AppException.BadRequest("Chọn Kiosk và Controller trong khu.");
+            if (ws.ControllerDeviceId != req.ExpectedControllerDeviceId)
+                throw AppException.Conflict("Controller của hệ RAS đã thay đổi. Hãy tải lại.");
+            var kiosk = await _uow.FarmKiosks.GetByIdAsync(req.KioskId, token);
+            if (kiosk is null || kiosk.FarmingAreaId != areaId || kiosk.Status == "Revoked")
+                throw AppException.Conflict("Kiosk không còn khả dụng trong khu này.");
+            var board = await _uow.Devices.GetByIdAsync(req.ControllerDeviceId, token);
+            if (board is null || board.FarmingAreaId != areaId || board.KioskId != kiosk.Id ||
+                (await EquipmentControllersAsync(areaId, [board.Id], token)).Count != 1)
+                throw AppException.Conflict("Controller chưa được gắn vào Kiosk đã chọn.");
+            if (await _uow.WaterSystems.AnyAsync(
+                system => system.Id != ws.Id && system.ControllerDeviceId == board.Id, token))
+                throw AppException.Conflict("Controller đã thuộc hệ RAS khác.");
+
+            var nodes = await _uow.RasComponents.Query().Where(n => n.WaterSystemId == ws.Id)
+                .Select(n => n.Id).ToArrayAsync(token);
+            var machines = await _uow.RasEquipment.Query().AsTracking()
+                .Where(e => nodes.Contains(e.RasComponentId)).ToListAsync(token);
+            if (machines.Any(e => e.ControlPortId.HasValue && e.ControllerDeviceId != board.Id))
+                throw AppException.Conflict("Hệ đang có SSR gắn với Controller khác. Hãy gỡ kênh cũ trước.");
+            if (ws.ControllerDeviceId == board.Id) return;
+            foreach (var machine in machines)
+            {
+                machine.ControllerDeviceId = board.Id;
+                if (machine.ControlPortId is null)
+                {
+                    machine.ObservationPortId = null;
+                    machine.ObservationConfigVersion = null;
+                }
+            }
+            ws.ControllerDeviceId = board.Id;
+            _uow.WaterSystems.Update(ws);
+            var actor = await _areas.CurrentUserAsync(token);
+            if (actor is not null)
+                await _uow.OperationLogs.AddAsync(new OperationLog
+                {
+                    UserId = actor.Id, Action = "SelectFarmRasController", EntityType = "WaterSystem",
+                    EntityId = ws.Id, Details = $"area={areaId:N} kiosk={kiosk.Id:N} controller={board.Id:N}"
+                }, token);
+        }, ct);
+
     // One board for five RAS functions. Both Drum drives belong to the same group.
     // Never infer membership from labels, speed settings, or the order of the tanks.
     internal static string? ControllerGroup(string component, string equipment) => (component, equipment) switch
