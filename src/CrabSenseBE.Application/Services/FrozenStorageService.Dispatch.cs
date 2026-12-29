@@ -107,14 +107,15 @@ public partial class FrozenStorageService
                     first.DispatchIsSoftshell!.Value, first.Status.ToString(),
                     group.Select(x => new FrozenDispatchLineDto(x.Id, x.FrozenLotId,
                         items[x.Id].FirstOrDefault()?.LotCode ?? cancelledLotCodes.GetValueOrDefault(x.FrozenLotId) ?? string.Empty,
-                        x.RequestedQuantity,
-                        x.RequestedWeightKg, x.DispatchWholeTypeGroup &&
+                        x.ActualQuantity ?? x.RequestedQuantity,
+                        x.ActualWeightKg ?? x.RequestedWeightKg, x.DispatchWholeTypeGroup &&
                             items[x.Id].Count() == x.RequestedQuantity &&
                             items[x.Id].All(item => !string.IsNullOrWhiteSpace(item.InboundStorageLocation)), items[x.Id]
                             .Select(item => new FrozenDispatchItemDto(
-                                item.CrabCode, item.BarcodeValue, item.InboundStorageLocation))
+                                item.CrabCode, item.BarcodeValue, item.InboundStorageLocation, item.WeightGram))
                             .ToArray())).ToArray(), first.CreatedAt,
-                    staffNames.GetValueOrDefault(first.AssignedStaffId!.Value), first.CancellationReason);
+                    staffNames.GetValueOrDefault(first.AssignedStaffId!.Value), first.CancellationReason,
+                    first.Status == FrozenStorageTransactionStatus.Completed ? group.Max(x => x.PerformedAt) : null);
             }).ToArray();
         return ApiResponse<IReadOnlyList<FrozenDispatchDto>>.Ok(result);
     }
