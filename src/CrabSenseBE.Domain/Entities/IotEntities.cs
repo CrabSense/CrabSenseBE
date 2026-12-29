@@ -7,6 +7,8 @@ namespace CrabSenseBE.Domain.Entities;
 public class WaterSystem : BaseEntity
 {
     public Guid? FarmingAreaId { get; set; }
+    /// <summary>One shared controller for the area's RAS circuit.</summary>
+    public Guid? ControllerDeviceId { get; set; }
     public string Name { get; set; } = string.Empty;
     public string? Type { get; set; }
     public bool IsActive { get; set; } = true;
@@ -18,6 +20,7 @@ public class WaterSystem : BaseEntity
 
     // Navigation
     public FarmingArea? FarmingArea { get; set; }
+    public Device? ControllerDevice { get; set; }
     public ICollection<Sensor> Sensors { get; set; } = new List<Sensor>();
     public ICollection<WaterMeasurement> WaterMeasurements { get; set; } = new List<WaterMeasurement>();
     public ICollection<RasComponent> Components { get; set; } = new List<RasComponent>();
@@ -111,6 +114,7 @@ public class RasComponent : BaseEntity
 public class RasEquipment : BaseEntity
 {
     public Guid RasComponentId { get; set; }
+    public Guid? CatalogItemId { get; set; }
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Type { get; set; } = string.Empty;
@@ -122,6 +126,21 @@ public class RasEquipment : BaseEntity
     // Read-only observation binding. A new manifest revision requires a fresh selection.
     public Guid? ObservationPortId { get; set; }
     public int? ObservationConfigVersion { get; set; }
+    public RasEquipmentCatalogItem? CatalogItem { get; set; }
+}
+
+/// <summary>Technical equipment inventory maintained by the platform administrator.</summary>
+public class RasEquipmentCatalogItem : BaseEntity
+{
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Type { get; set; } = string.Empty;
+    public string? Model { get; set; }
+    public decimal? VoltageV { get; set; }
+    public decimal? RatedPowerW { get; set; }
+    public decimal? RatedFlowLph { get; set; }
+    public int? SpeedLevels { get; set; }
+    public bool IsActive { get; set; } = true;
 }
 
 /// <summary>Luồng nước giữa hai RASComponent.</summary>

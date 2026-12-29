@@ -92,7 +92,8 @@ public static class RasComponentCatalog
         ]);
 }
 
-public record RasEquipmentSpec(string Code, string Name, string Type, int? SpeedLevels = null);
+public record RasEquipmentSpec(string Code, string Name, string Type, int? SpeedLevels = null,
+    Guid? CatalogItemId = null);
 public record RasTemplateNode(string Code, string Name, string Type, decimal? Capacity,
     IReadOnlyList<RasEquipmentSpec> Equipment);
 public record RasTemplateFlow(string From, string To);

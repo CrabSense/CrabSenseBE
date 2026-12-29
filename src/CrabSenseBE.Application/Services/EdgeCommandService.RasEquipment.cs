@@ -23,9 +23,9 @@ public sealed partial class EdgeCommandService
         return await _uow.ExecuteSerializableAsync(async token =>
         {
             var actor = await _areas.CurrentUserAsync(token);
-            if (actor?.Role != UserRole.FarmAdministrator)
-                throw AppException.Forbidden("Chỉ quản trị viên trại được điều khiển thiết bị từ mô phỏng.");
-            await _areas.EnsureAsync(areaId, manage: true, token);
+            if (actor?.Role != UserRole.FarmManager)
+                throw AppException.Forbidden("Chỉ quản lý khu được điều khiển thiết bị RAS.");
+            await _areas.EnsureAsync(areaId, manage: false, token);
             var snapshot = await RasEquipmentSignals.ReadAsync(_uow, _configuration, areaId, request.WaterSystemId, token);
             var output = snapshot.FirstOrDefault(r => r.EquipmentId == equipmentId)
                 ?? throw AppException.NotFound("Thiết bị RAS trong khu");
@@ -74,7 +74,7 @@ public sealed partial class EdgeCommandService
             device.FarmingAreaId is not Guid areaId || command.RequestedByUserId is not Guid actorId)
             return false;
         var actor = await _uow.Users.GetByIdAsync(actorId, ct);
-        if (actor is not { Role: UserRole.FarmAdministrator, IsActive: true } ||
+        if (actor is not { Role: UserRole.FarmManager, IsActive: true } ||
             !(await _areas.AssignedAreaIdsAsync(actor, ct)).Contains(areaId)) return false;
         var current = await RasEquipmentSignals.ReadAsync(_uow, _configuration, areaId, systemId, ct, includeCommands: false);
         return current.Any(r => r.EquipmentId == equipmentId && r.ControllerDeviceId == device.Id &&

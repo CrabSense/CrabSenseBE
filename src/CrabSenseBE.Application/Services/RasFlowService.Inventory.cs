@@ -8,16 +8,35 @@ namespace CrabSenseBE.Application.Services;
 
 public partial class RasFlowService
 {
+    public Task<ApiResponse<RasFlowDiagramDto>> UpdateNodeAsync(Guid areaId, Guid nodeId,
+        UpdateRasFlowNodeRequest req, CancellationToken ct = default)
+        => ChangeStructureAsync(areaId, async (ws, token) =>
+        {
+            var name = req.DisplayLabel?.Trim();
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 128 ||
+                req.Capacity is <= 0 or > 9999999999.99m ||
+                req.Capacity is decimal capacity && decimal.Round(capacity, 2) != capacity)
+                throw AppException.BadRequest("Kiểm tra tên và dung tích bể RAS.");
+            var node = await _uow.RasComponents.FirstOrDefaultAsync(
+                n => n.Id == nodeId && n.WaterSystemId == ws.Id, token)
+                ?? throw AppException.NotFound("Thành phần RAS");
+            node.Name = name;
+            node.Capacity = req.Capacity;
+            node.Description = req.Description?.Trim();
+            _uow.RasComponents.Update(node);
+        }, ct);
+
     // Include the empty-system check in the transaction. Concurrent first adds or
     // template requests must not produce two water systems or a partial circuit.
     private async Task<ApiResponse<RasFlowDiagramDto>> ChangeStructureAsync(Guid areaId,
-        Func<WaterSystem, CancellationToken, Task> change, CancellationToken ct)
+        Func<WaterSystem, CancellationToken, Task> change, CancellationToken ct, bool technical = false)
     {
         try
         {
             var (area, ws) = await _uow.ExecuteSerializableAsync(async token =>
             {
-                await _areas.EnsureAsync(areaId, manage: true, token);
+                if (technical) await _areas.EnsureReadAsync(areaId, token);
+                else await _areas.EnsureAsync(areaId, manage: true, token);
                 var area = await RequireAreaAsync(areaId, token);
                 var system = await EnsureSystemAsync(area, token);
                 await change(system, token);
@@ -84,7 +103,21 @@ public partial class RasFlowService
             var item = equipmentId is Guid id
                 ? await RequireEquipmentAsync(nodeId, id, token)
                 : new RasEquipment { RasComponentId = nodeId };
-            SetEquipment(item, req);
+            if (!equipmentId.HasValue && req.CatalogItemId is null)
+                throw AppException.BadRequest("Chọn thiết bị đã được khai báo trong danh mục RAS.");
+            var spec = req;
+            if (req.CatalogItemId is Guid catalogId)
+            {
+                var catalog = await _uow.RasEquipmentCatalog.FirstOrDefaultAsync(
+                    c => c.Id == catalogId && c.IsActive, token)
+                    ?? throw AppException.NotFound("Thiết bị trong danh mục RAS");
+                if (await _uow.RasEquipment.AnyAsync(
+                    e => e.CatalogItemId == catalogId && e.Id != item.Id, token))
+                    throw AppException.Conflict("Thiết bị vật lý đã được bố trí trong một bể RAS khác.");
+                spec = req with { Type = catalog.Type, SpeedLevels = catalog.SpeedLevels };
+                item.CatalogItemId = catalogId;
+            }
+            SetEquipment(item, spec);
             // A renamed machine stays linked. Reclassifying it as a valve, for
             // example, must not leave it controlled by the shared RAS board.
             if (item.ControllerDeviceId.HasValue && ControllerGroup(component.Type, item.Type) is null)
@@ -152,6 +185,7 @@ public partial class RasFlowService
         return items.OrderBy(e => e.CreatedAt).ThenBy(e => e.Code)
             .Select(e => new RasEquipmentDto(e.Id, e.RasComponentId, e.Code, e.Name, e.Type, e.SpeedLevels)
             {
+                CatalogItemId = e.CatalogItemId,
                 ControllerGroup = ControllerGroup(componentTypes[e.RasComponentId], e.Type),
                 ControllerDeviceId = e.ControllerDeviceId,
                 ObservationPortId = e.ObservationPortId,

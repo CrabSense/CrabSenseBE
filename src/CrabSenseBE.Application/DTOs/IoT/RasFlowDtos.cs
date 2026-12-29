@@ -37,6 +37,7 @@ public record RasEquipmentBinding(Guid EquipmentId, [property: JsonRequired] Gui
 public record RasEquipmentDto(Guid Id, Guid RasComponentId, string Code, string Name, string Type,
     int? SpeedLevels)
 {
+    public Guid? CatalogItemId { get; init; }
     public string? ControllerGroup { get; init; }
     public Guid? ObservationPortId { get; init; }
     public int? ObservationConfigVersion { get; init; }
@@ -137,6 +138,7 @@ public record RasFlowDiagramDto(
     bool HardwareControlDisabled = true)
 {
     public RasTemplate SimulationTemplate => RasComponentCatalog.SimulationTemplate;
+    public Guid? ControllerDeviceId { get; init; }
 }
 
 public record RasControlEventDto(
@@ -159,6 +161,8 @@ public record CreateRasFlowNodeRequest(
     string? Description = null);
 
 public record ReorderRasFlowRequest(IReadOnlyList<Guid> NodeIds);
+
+public record UpdateRasFlowNodeRequest(string DisplayLabel, decimal? Capacity, string? Description);
 
 public record CreateWaterFlowRequest(Guid FromComponentId, Guid ToComponentId);
 

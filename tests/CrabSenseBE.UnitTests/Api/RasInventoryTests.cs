@@ -27,8 +27,12 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
     private readonly AppDbContext _db = new(new DbContextOptionsBuilder<AppDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
     private readonly Guid _adminId = Guid.NewGuid();
+    private readonly Guid _managerId = Guid.NewGuid();
     private readonly Guid _areaId = Guid.NewGuid();
     private readonly Guid _secondArea = Guid.NewGuid();
+    private readonly Guid _washPumpCatalogId = Guid.NewGuid();
+    private readonly Guid _secondWashPumpCatalogId = Guid.NewGuid();
+    private readonly Guid _motorCatalogId = Guid.NewGuid();
     private PermissionApiFactory _api = null!;
     private readonly IConfiguration _configuration = new ConfigurationBuilder().AddInMemoryCollection(
         new Dictionary<string, string?> { ["EdgeSync:ControlDisabled"] = "true" }).Build();
@@ -37,14 +41,17 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
     public Task InitializeAsync()
     {
         var admin = CreateAdministrator(_adminId);
+        var manager = CreateManager(_managerId, _adminId);
         var area = CreateOwnedArea(_areaId, admin);
         var repo = new UnitOfWork(_db);
         var uow = new Mock<IUnitOfWork>();
-        uow.SetupAuthorizationGraph([admin], [area, CreateOwnedArea(_secondArea, admin)], [], []);
+        uow.SetupAuthorizationGraph([admin, manager], [area, CreateOwnedArea(_secondArea, admin)],
+            [CreateManagerAssignment(_managerId, _areaId, _adminId)], []);
         uow.SetupGet(u => u.WaterSystems).Returns(repo.WaterSystems);
         uow.SetupGet(u => u.RasComponents).Returns(repo.RasComponents);
         uow.SetupGet(u => u.WaterFlows).Returns(repo.WaterFlows);
         uow.SetupGet(u => u.RasEquipment).Returns(repo.RasEquipment);
+        uow.SetupGet(u => u.RasEquipmentCatalog).Returns(repo.RasEquipmentCatalog);
         uow.SetupGet(u => u.Devices).Returns(repo.Devices);
         uow.SetupGet(u => u.CameraRails).Returns(repo.CameraRails);
         uow.SetupGet(u => u.ControllerPorts).Returns(repo.ControllerPorts);
@@ -60,6 +67,7 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
             .Returns((Func<CancellationToken, Task<(FarmingArea, WaterSystem)>> action, CancellationToken ct) => action(ct));
         _api = PermissionApiFactory.Create(services =>
         {
+            services.AddSingleton(_db);
             services.AddSingleton(uow.Object);
             services.AddSingleton(_configuration);
             services.AddScoped<IEdgeCommandService, EdgeCommandService>();
@@ -68,7 +76,36 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
             services.AddSingleton(Mock.Of<IAlertService>());
             services.AddScoped<IIotService, IotService>();
         });
+        _db.RasEquipmentCatalog.AddRange(
+            new RasEquipmentCatalogItem { Id = _washPumpCatalogId, Code = "WASH-PUMP-TEST", Name = "Bơm rửa", Type = "WASH_PUMP", SpeedLevels = 5 },
+            new RasEquipmentCatalogItem { Id = _secondWashPumpCatalogId, Code = "WASH-PUMP-TEST-2", Name = "Bơm rửa 2", Type = "WASH_PUMP", SpeedLevels = 5 },
+            new RasEquipmentCatalogItem { Id = _motorCatalogId, Code = "DRUM-MOTOR-TEST", Name = "Quay trống", Type = "DRUM_MOTOR" });
+        _db.SaveChanges();
         return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Catalog_is_platform_owned_unique_and_in_use_items_cannot_be_deleted()
+    {
+        const string route = "/api/ras/equipment-catalog";
+        var payload = new { code = "PHYSICAL-01", name = "Bơm thử", type = "PUMP", model = "P-1",
+            voltageV = 220, ratedPowerW = 100, ratedFlowLph = 1200, speedLevels = (int?)null, isActive = true };
+        using var denied = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId,
+            HttpMethod.Post, route, JsonContent.Create(payload));
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var created = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId,
+            HttpMethod.Post, route, JsonContent.Create(payload));
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var item = Assert.Single(_db.RasEquipmentCatalog.Where(x => x.Code == "PHYSICAL-01"));
+        using var duplicate = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId,
+            HttpMethod.Post, route, JsonContent.Create(payload));
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        _db.RasEquipment.Add(new RasEquipment { RasComponentId = Guid.NewGuid(), CatalogItemId = item.Id,
+            Code = "PLACED-01", Name = "Bơm thử", Type = "PUMP" });
+        await _db.SaveChangesAsync();
+        using var inUse = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId,
+            HttpMethod.Delete, route + "/" + item.Id);
+        Assert.Equal(HttpStatusCode.Conflict, inUse.StatusCode);
     }
 
     public async Task DisposeAsync()
@@ -81,7 +118,8 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
         HttpStatusCode expected = HttpStatusCode.OK)
     {
         _db.ChangeTracker.Clear();
-        using var response = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, method, Path + route,
+        var role = route is "/controller" or "/controllers" ? AppRoles.SystemAdministrator : AppRoles.FarmAdministrator;
+        using var response = await _api.SendAsync(role, _adminId, method, Path + route,
             body is null ? null : JsonContent.Create(body));
         Assert.True(response.StatusCode == expected, $"{method} {route} {response.StatusCode} {await response.Content.ReadAsStringAsync()}");
         return response.IsSuccessStatusCode
@@ -129,16 +167,17 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
         var other = (await Send(HttpMethod.Post, "/nodes",
             new { nodeCode = "bio", displayLabel = "Bể vi sinh", capacity = 200 }))!.Nodes.Last();
         var route = $"/nodes/{drum.Id}/equipment";
-        var spec = new { code = " bom01 ", name = "Bơm rửa", type = "WASH_PUMP", speedLevels = 5 };
+        var spec = new { code = " bom01 ", name = "Bơm rửa", type = "WASH_PUMP", speedLevels = 5, catalogItemId = _washPumpCatalogId };
         var result = (await Send(HttpMethod.Post, route, spec))!;
         var item = Assert.Single(result.Nodes.First().Equipment);
         Assert.Equal("BOM01", item.Code);
         Assert.Equal(5, item.SpeedLevels);
-        await Send(HttpMethod.Post, route, new { code = "BOM01", name = "Bơm", type = "PUMP" }, HttpStatusCode.Conflict);
+        await Send(HttpMethod.Post, route, new { code = "BOM01", name = "Bơm", type = "PUMP", catalogItemId = _washPumpCatalogId }, HttpStatusCode.Conflict);
         await Send(HttpMethod.Post, route, new { code = "MA", name = "Van", type = "VALVE", speedLevels = 5 }, HttpStatusCode.BadRequest);
-        await Send(HttpMethod.Post, route, new { code = "M", name = "Quay trống", type = "DRUM_MOTOR" });
+        await Send(HttpMethod.Post, route, new { code = "M", name = "Quay trống", type = "DRUM_MOTOR", catalogItemId = _motorCatalogId });
         await Send(HttpMethod.Put, route + "/" + item.Id, spec with { name = "Đã sửa" });
-        await Send(HttpMethod.Post, $"/nodes/{other.Id}/equipment", spec);
+        await Send(HttpMethod.Post, $"/nodes/{other.Id}/equipment", spec, HttpStatusCode.Conflict);
+        await Send(HttpMethod.Post, $"/nodes/{other.Id}/equipment", spec with { catalogItemId = _secondWashPumpCatalogId });
         await Send(HttpMethod.Delete, $"/nodes/{other.Id}/equipment/{item.Id}", expected: HttpStatusCode.NotFound);
         await Send(HttpMethod.Post, $"/nodes/{Guid.NewGuid()}/equipment", spec, HttpStatusCode.NotFound);
         using var wrongArea = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId,
@@ -195,7 +234,7 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
             return dto.Equipment.ToDictionary(e => e.EquipmentId);
         }
 
-        using var picker = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Get, Path + "/controllers");
+        using var picker = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId, HttpMethod.Get, Path + "/controllers");
         var boards = (await picker.Content.ReadFromJsonAsync<ApiResponse<RasControllerDto[]>>())!.Data!;
         Assert.Equal(5, Assert.Single(boards).Outputs!.Count);
         Assert.Empty(await Status());
@@ -383,7 +422,7 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
         _db.Devices.AddRange(excluded);
         await _db.SaveChangesAsync();
 
-        using var list = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Get, Path + "/controllers");
+        using var list = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId, HttpMethod.Get, Path + "/controllers");
         Assert.Equal(HttpStatusCode.OK, list.StatusCode);
         Assert.DoesNotContain("private-", await list.Content.ReadAsStringAsync());
         var data = (await list.Content.ReadFromJsonAsync<ApiResponse<RasControllerDto[]>>())!.Data!;
@@ -399,7 +438,7 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
         {
             Equipment = [..link.Equipment.Skip(1), new RasEquipmentBinding(valve.Id, null)]
         }, HttpStatusCode.Conflict);
-        using var outside = await _api.SendAsync(AppRoles.FarmAdministrator, _adminId, HttpMethod.Put,
+        using var outside = await _api.SendAsync(AppRoles.SystemAdministrator, _adminId, HttpMethod.Put,
             $"/api/areas/{Guid.NewGuid()}/ras-flow/controller", JsonContent.Create(link));
         Assert.Equal(HttpStatusCode.Forbidden, outside.StatusCode);
         Assert.All(_db.RasEquipment, e => Assert.Null(e.ControllerDeviceId));

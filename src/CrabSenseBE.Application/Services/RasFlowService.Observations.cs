@@ -59,7 +59,7 @@ public partial class RasFlowService
     public async Task<ApiResponse<RasEquipmentStatusDto>> GetEquipmentStatusAsync(
         Guid areaId, Guid waterSystemId, CancellationToken ct = default)
     {
-        await _areas.EnsureAsync(areaId, manage: true, ct);
+        await _areas.EnsureReadAsync(areaId, ct);
         if (!await _uow.WaterSystems.AnyAsync(w => w.Id == waterSystemId && w.FarmingAreaId == areaId, ct))
             throw AppException.NotFound("Hệ thống tuần hoàn");
 
