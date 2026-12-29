@@ -24,6 +24,8 @@ public interface IRasFlowService
         SelectFarmRasControllerRequest req, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> SetWiringAsync(Guid areaId,
         SetRasWiringRequest req, CancellationToken ct = default);
+    Task<ApiResponse<RasFlowDiagramDto>> SetFarmWiringAsync(Guid areaId,
+        SetRasWiringRequest req, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> UpdateNodeRelayAsync(
         Guid areaId, Guid nodeId, UpdateRasFlowNodeRelayRequest req, CancellationToken ct = default);
     Task<ApiResponse<RasFlowDiagramDto>> ReorderAsync(Guid areaId, ReorderRasFlowRequest req, CancellationToken ct = default);

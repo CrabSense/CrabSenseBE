@@ -112,6 +112,12 @@ public class AreaRasFlowController : ControllerBase
         CancellationToken ct)
         => Ok(await _service.SetWiringAsync(areaId, req, ct));
 
+    [HttpPut("{areaId:guid}/ras-flow/farm-wiring")]
+    [Authorize(Roles = AppRoles.FarmManage)]
+    public async Task<IActionResult> SetFarmWiring(Guid areaId, [FromBody] SetRasWiringRequest req,
+        CancellationToken ct)
+        => Ok(await _service.SetFarmWiringAsync(areaId, req, ct));
+
     [HttpPut("{areaId:guid}/ras-flow/nodes/{nodeId:guid}/relay")]
     [Authorize(Roles = AppRoles.Platform)]
     public async Task<IActionResult> UpdateRelay(

@@ -13,7 +13,13 @@ public partial class RasFlowService
 
     // An explicit physical map. Merely observing an output never makes an actuator controllable.
     public Task<ApiResponse<RasFlowDiagramDto>> SetWiringAsync(Guid areaId, SetRasWiringRequest request,
-        CancellationToken ct = default) => ChangeStructureAsync(areaId, async (system, token) =>
+        CancellationToken ct = default) => SetWiringCoreAsync(areaId, request, technical: true, ct);
+
+    public Task<ApiResponse<RasFlowDiagramDto>> SetFarmWiringAsync(Guid areaId, SetRasWiringRequest request,
+        CancellationToken ct = default) => SetWiringCoreAsync(areaId, request, technical: false, ct);
+
+    private Task<ApiResponse<RasFlowDiagramDto>> SetWiringCoreAsync(Guid areaId, SetRasWiringRequest request,
+        bool technical, CancellationToken ct) => ChangeStructureAsync(areaId, async (system, token) =>
     {
         if (request.ControllerDeviceId == Guid.Empty || request.Equipment is null || request.Tanks is null ||
             request.Equipment.GroupBy(x => x.EquipmentId).Any(g => g.Key == Guid.Empty || g.Count() != 1) ||
@@ -21,6 +27,8 @@ public partial class RasFlowService
             throw AppException.BadRequest("Danh sách thiết bị hoặc bể không hợp lệ.");
         if (system.ControllerDeviceId != request.ExpectedControllerDeviceId)
             throw AppException.Conflict("Controller của hệ RAS đã thay đổi. Hãy tải lại.");
+        if (!technical && system.ControllerDeviceId != request.ControllerDeviceId)
+            throw AppException.Conflict("Hãy chọn Controller của hệ RAS trước khi đổi vị trí SSR và phao.");
         if ((await EquipmentControllersAsync(areaId, [request.ControllerDeviceId], token)).Count != 1)
             throw AppException.Conflict("Controller không khả dụng trong khu này.");
         if (await _uow.WaterSystems.AnyAsync(w => w.Id != system.Id &&
@@ -42,6 +50,10 @@ public partial class RasFlowService
 
         var board = await _uow.Devices.GetByIdAsync(request.ControllerDeviceId, token)
             ?? throw AppException.NotFound("Controller");
+        if (!technical && (board.KioskId is not Guid kioskId ||
+            !await _uow.FarmKiosks.AnyAsync(k => k.Id == kioskId &&
+                k.FarmingAreaId == areaId && k.Status != "Revoked", token)))
+            throw AppException.Conflict("Controller chưa được gắn vào Kiosk hợp lệ của khu.");
         var ports = await _uow.ControllerPorts.Query().AsTracking()
             .Where(p => p.DeviceId == board.Id && p.IsPresent &&
                 p.ConfigVersion == board.CapabilityVersion && p.CommissioningStatus != "Disabled")
@@ -105,5 +117,5 @@ public partial class RasFlowService
             }, token);
         system.ControllerDeviceId = board.Id;
         _uow.WaterSystems.Update(system);
-    }, ct, technical: true);
+    }, ct, technical: technical);
 }
