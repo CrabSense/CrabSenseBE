@@ -4,7 +4,7 @@ namespace CrabSenseBE.Application.DTOs.FrozenStorage;
 
 public record AssignFrozenDispatchLine(Guid FrozenLotId, int Quantity);
 public record AssignFrozenDispatchRequest(Guid FarmingAreaId, Guid StaffId,
-    bool? IsSoftshell, IReadOnlyList<AssignFrozenDispatchLine> Lines);
+    bool? IsSoftshell, IReadOnlyList<AssignFrozenDispatchLine> Lines, DateTimeOffset? ScheduledAt = null);
 public record ConfirmFrozenDispatchLine(Guid TransactionId, bool GroupChecked,
     IReadOnlyList<string> Barcodes);
 public record ConfirmFrozenDispatchRequest(IReadOnlyList<ConfirmFrozenDispatchLine> Lines);
@@ -16,7 +16,13 @@ public record FrozenDispatchLineDto(Guid TransactionId, Guid LotId, string LotCo
 public record FrozenDispatchDto(Guid Id, Guid AreaId, Guid StaffId, bool IsSoftshell,
     string Status, IReadOnlyList<FrozenDispatchLineDto> Lines,
     DateTime? CreatedAt = null, string? StaffName = null,
-    string? CancellationReason = null, DateTime? DeliveredAt = null, DateTime? CancelledAt = null);
+    string? CancellationReason = null, DateTime? DeliveredAt = null, DateTime? CancelledAt = null,
+    DateTimeOffset? ScheduledAt = null, IReadOnlyList<FrozenDispatchScheduleChange>? ScheduleHistory = null);
+
+public record FrozenDispatchScheduleChange(DateTimeOffset? PreviousAt, DateTimeOffset ScheduledAt,
+    Guid ChangedByUserId, DateTimeOffset ChangedAt, string? ChangedByName = null);
+public record RescheduleFrozenDispatchRequest(Guid ExpectedStaffId, DateTimeOffset? ExpectedScheduledAt,
+    DateTimeOffset ScheduledAt);
 
 public record CancelFrozenDispatchRequest(Guid ExpectedStaffId, string? Reason, bool ConfirmedNotDispatched);
 public record ReassignFrozenDispatchRequest(Guid ExpectedStaffId, Guid StaffId);
@@ -226,7 +232,9 @@ public record FrozenStorageTransactionDto(
     string? StorageLocation = null,
     string? SoftshellStorageLocation = null,
     string? HardshellStorageLocation = null,
-    Guid? DispatchRequestId = null);
+    Guid? DispatchRequestId = null,
+    DateTime? InboundDeadlineUtc = null,
+    bool? InboundSubmittedLate = null);
 
 public record FrozenInventoryCrabDto(string CrabCode, decimal WeightGram, string? HarvestVoucherCode);
 

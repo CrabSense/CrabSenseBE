@@ -322,6 +322,33 @@ public sealed partial class FrozenStoragePermissionTests
     }
 
     [Fact]
+    public async Task Late_inbound_is_accepted_and_reported_late()
+    {
+        _lotA.IsOpenForInbound = true;
+        var harvest = DateTime.UtcNow.AddHours(-4);
+        var voucher = new HarvestVoucher
+        {
+            FarmingAreaId = AreaA, Status = HarvestStatus.Completed, HarvestDate = harvest
+        };
+        _vouchers.Add(voucher);
+        AddCrab(_lotA, true, null, voucher.Id);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA,
+            ConfirmInboundUrl, new
+            {
+                harvestVoucherId = voucher.Id, frozenLotId = LotA, softshellStorageLocation = "Tủ A"
+            })).Status);
+        var transaction = Assert.Single(_transactions);
+        Assert.Equal(FrozenStorageTransactionStatus.PendingApproval, transaction.Status);
+        using var response = await _api.SendAsync(AppRoles.FarmManager, ManagerA, HttpMethod.Get,
+            $"/api/frozen-storage-transactions/{transaction.Id}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var data = json.RootElement.GetProperty("data");
+        Assert.True(data.GetProperty("inboundSubmittedLate").GetBoolean());
+        Assert.Equal(harvest.AddHours(3), data.GetProperty("inboundDeadlineUtc").GetDateTime());
+    }
+
+    [Fact]
     public async Task Inbound_approval_rejects_position_now_occupied_by_the_other_type()
     {
         _lotA.IsOpenForInbound = true;
@@ -367,6 +394,54 @@ public sealed partial class FrozenStoragePermissionTests
         };
         _items.Add(item);
         return item;
+    }
+
+    [Fact]
+    public async Task Rescheduling_updates_every_lot_audits_and_notifies_once()
+    {
+        var a = AddStock(_lotA, true, "Ngăn A");
+        _otherLot.FarmingAreaId = AreaA;
+        AddStock(_otherLot, true, "Ngăn B");
+        var id = await AssignAsync((LotA, 1), (LotB, 1));
+        var previous = _transactions[0].DispatchScheduledAt!.Value;
+        var next = previous.AddHours(-2);
+        var reservation = a.OutboundTransactionId;
+        var change = new { expectedStaffId = StaffA, expectedScheduledAt = previous, scheduledAt = next };
+        var path = $"{DispatchUrl}/{id}/reschedule";
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(AppRoles.FarmStaff, StaffA, path, change)).Status);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmManager, ManagerA, path, change)).Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmManager, ManagerA, path, change)).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(AppRoles.FarmManager, ManagerA, path,
+            new { expectedStaffId = StaffA, expectedScheduledAt = next, scheduledAt = DateTimeOffset.UtcNow.AddHours(-1) })).Status);
+        Assert.All(_transactions, line =>
+        {
+            Assert.Equal(next, line.DispatchScheduledAt);
+            Assert.Contains(ManagerA.ToString(), line.DispatchScheduleHistory);
+        });
+        Assert.Equal(reservation, a.OutboundTransactionId);
+        Assert.Empty(_adjustments);
+        Assert.Equal(StaffA, Assert.Single(_dispatchNotifications,
+            n => n.TypeCode == "frozen_dispatch_rescheduled").UserId);
+    }
+
+    [Fact]
+    public async Task Manager_can_assign_to_self_and_confirm_using_the_same_stock_checks()
+    {
+        var item = AddStock(_lotA, true, "Ngăn A");
+        var assignment = await PostAsync(AppRoles.FarmManager, ManagerA, DispatchUrl,
+            Assignment(ManagerA, true, new { frozenLotId = LotA, quantity = 1 }));
+        Assert.Equal(HttpStatusCode.OK, assignment.Status);
+        var line = Assert.Single(_transactions);
+        var path = $"{DispatchUrl}/{line.DispatchRequestId}/confirm";
+        var payload = Confirmation(line.Id, true);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await PostAsync(AppRoles.FarmStaff, StaffA, path, payload)).Status);
+        Assert.Equal(HttpStatusCode.OK,
+            (await PostAsync(AppRoles.FarmManager, ManagerA, path, payload)).Status);
+        Assert.Equal(ManagerA, line.PerformedByUserId);
+        Assert.Equal("Dispatched", item.StockState);
+        Assert.Single(_adjustments);
     }
 
     private async Task<Guid> AssignAsync(params (Guid LotId, int Quantity)[] lines)

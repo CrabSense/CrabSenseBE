@@ -19,32 +19,48 @@ internal static class HarvestRearingLimit
         stockedAt <= now.AddDays(-MaximumDays);
 
     internal static async Task<IReadOnlyList<HarvestDueCrabDto>> ListAsync(
-        IUnitOfWork uow, Guid areaId, DateTime now, CancellationToken ct)
+        IUnitOfWork uow, Guid areaId, DateTime now, CancellationToken ct) =>
+        (await CandidatesAsync(uow, areaId, now, includeAssigned: false, ct)).Unassigned;
+
+    internal static async Task<(IReadOnlyList<HarvestDueCrabDto> Unassigned, int Assigned)>
+        CandidatesAsync(IUnitOfWork uow, Guid areaId, DateTime now, bool includeAssigned, CancellationToken ct)
     {
         var rowIds = (await uow.FarmingRows.FindAsync(
             r => r.FarmingAreaId == areaId && r.IsActive, ct)).Select(r => r.Id).ToArray();
-        if (rowIds.Length == 0) return [];
+        if (rowIds.Length == 0) return ([], 0);
         var boxes = (await uow.Boxes.FindAsync(b => rowIds.Contains(b.FarmingRowId), ct))
             .ToDictionary(b => b.Id);
-        if (boxes.Count == 0) return [];
+        if (boxes.Count == 0) return ([], 0);
         var boxIds = boxes.Keys.ToArray();
         var cutoff = now.AddDays(-MaximumDays);
         var crabs = (await uow.Crabs.FindAsync(c => c.StockedAt <= cutoff &&
             c.BoxId.HasValue && boxIds.Contains(c.BoxId.Value) &&
             (c.Status == CrabStatus.Alive || c.Status == CrabStatus.Molting), ct)).ToList();
-        if (crabs.Count == 0) return [];
+        if (crabs.Count == 0) return ([], 0);
 
         // Dùng cùng các trạng thái dòng đang mở như lúc giao nhiệm vụ.
         var crabIds = crabs.Select(c => c.Id).ToArray();
-        var busy = (await uow.HarvestAssignmentLines.FindAsync(l => crabIds.Contains(l.CrabId) &&
+        var openLines = (await uow.HarvestAssignmentLines.FindAsync(l => crabIds.Contains(l.CrabId) &&
             (l.Status == HarvestAssignmentLineStatus.Assigned ||
              l.Status == HarvestAssignmentLineStatus.Eligible ||
-             l.Status == HarvestAssignmentLineStatus.InProgress), ct))
-            .Select(l => l.CrabId).ToHashSet();
-        return crabs.Where(c => !busy.Contains(c.Id))
+             l.Status == HarvestAssignmentLineStatus.InProgress), ct)).ToList();
+        var busy = openLines.Select(l => l.CrabId).ToHashSet();
+        var unassigned = crabs.Where(c => !busy.Contains(c.Id))
             .OrderBy(c => c.StockedAt).ThenBy(c => c.Id)
             .Select(c => new HarvestDueCrabDto(c.Id, c.Code, boxes[c.BoxId!.Value].Code,
                 c.StockedAt, c.StockedAt.AddDays(MaximumDays))).ToList();
+        if (!includeAssigned || openLines.Count == 0) return (unassigned, 0);
+
+        var assignmentIds = openLines.Select(line => line.HarvestAssignmentId).Distinct().ToArray();
+        var active = (await uow.HarvestAssignments.FindAsync(assignment =>
+            assignmentIds.Contains(assignment.Id) && assignment.FarmingAreaId == areaId &&
+            (assignment.Status == HarvestAssignmentStatus.Assigned ||
+             assignment.Status == HarvestAssignmentStatus.InProgress ||
+             assignment.Status == HarvestAssignmentStatus.PendingReview), ct))
+            .Select(assignment => assignment.Id).ToHashSet();
+        var assigned = openLines.Where(line => active.Contains(line.HarvestAssignmentId))
+            .Select(line => line.CrabId).Distinct().Count();
+        return (unassigned, assigned);
     }
 }
 
@@ -92,8 +108,10 @@ internal sealed class HarvestRearingLimitWorker(
             await uow.ExecuteSerializableAsync(async token =>
             {
                 var dayStart = now.AddHours(7).Date.AddHours(-7);
-                var due = await HarvestRearingLimit.ListAsync(uow, group.Key, now, token);
-                if (due.Count == 0) return false;
+                var (unassigned, assigned) = await HarvestRearingLimit.CandidatesAsync(
+                    uow, group.Key, now, includeAssigned: true, token);
+                var total = unassigned.Count + assigned;
+                if (total == 0) return false;
                 var area = await uow.FarmingAreas.GetByIdAsync(group.Key, token);
                 if (area is null) return false;
 
@@ -116,8 +134,11 @@ internal sealed class HarvestRearingLimitWorker(
                         TargetId = area.Id,
                         TargetAreaId = area.Id,
                         Channel = "in_app",
-                        Title = $"{area.Name} có {due.Count} cua đến hạn thu hoạch",
-                        Body = "Mở Phân công thu hoạch để xem danh sách cua đủ 45 ngày.",
+                        Title = $"{area.Name} có {total} cua đủ 45 ngày cần thu hoạch",
+                        Body = $"{unassigned.Count} cua chưa giao, {assigned} cua đã giao nhưng chưa thu hoạch xong. "
+                            + (assigned > 0
+                                ? "Mở Theo dõi nhiệm vụ trong Phân công thu hoạch để kiểm tra tiến độ."
+                                : "Mở Phân công thu hoạch để xem danh sách cần giao."),
                         CreatedAt = now
                     }, token);
                 }
