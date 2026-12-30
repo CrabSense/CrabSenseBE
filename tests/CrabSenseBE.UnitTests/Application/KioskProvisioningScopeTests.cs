@@ -15,6 +15,40 @@ namespace CrabSenseBE.UnitTests.Application;
 public sealed class KioskProvisioningScopeTests
 {
     [Fact]
+    public async Task Prepared_device_binding_keeps_selected_profile_and_rejects_foreign_mac()
+    {
+        var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
+        var kiosk = new FarmKiosk { Code = "KIOSK-011", FarmingAreaId = Guid.NewGuid() };
+        var profile = new Device
+        {
+            DeviceCode = $"CTRL-{Guid.NewGuid():D}".ToUpperInvariant(), DeviceType = "esp32-ras",
+            EdgeState = "Unprovisioned", KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
+        };
+        var foreign = new Device { DeviceCode = "CrabSense-A518", MacAddress = "80:F1:B2:D6:85:46" };
+        var inventory = new[] { profile, foreign };
+        var kiosks = new Mock<IRepository<FarmKiosk>>();
+        kiosks.Setup(repo => repo.GetByIdAsync(kiosk.Id, It.IsAny<CancellationToken>())).ReturnsAsync(kiosk);
+        var devices = new Mock<IRepository<Device>>();
+        devices.Setup(repo => repo.GetByIdAsync(profile.Id, It.IsAny<CancellationToken>())).ReturnsAsync(profile);
+        devices.Setup(repo => repo.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Device, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Device, bool>> filter, CancellationToken _) => inventory.Where(filter.Compile()).ToArray());
+        uow.Setup(unit => unit.FarmKiosks).Returns(kiosks.Object);
+        uow.Setup(unit => unit.Devices).Returns(devices.Object);
+        uow.Setup(unit => unit.ExecuteSerializableAsync(It.IsAny<Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>>>(), It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>> operation, CancellationToken token) => operation(token));
+        var service = new KioskProvisioningService(uow.Object, current.Object);
+        var scope = await service.GetDeviceBindingScopeAsync(profile.Id);
+        await Assert.ThrowsAsync<AppException>(() => service.BindPreparedDeviceAsync(scope, foreign.MacAddress!));
+        await Assert.ThrowsAsync<AppException>(() => service.BindPreparedDeviceAsync(scope with { KioskId = Guid.NewGuid() }, "82:F1:B2:D6:85:46"));
+
+        var bound = await service.BindPreparedDeviceAsync(scope, "82:F1:B2:D6:85:46");
+        Assert.Equal(profile.Id, bound.Data!.Id);
+        Assert.Equal(scope.ProfileCode, bound.Data.DeviceCode);
+        Assert.Equal("82:F1:B2:D6:85:46", bound.Data.Mac);
+        Assert.Equal("Unprovisioned", profile.EdgeState);
+    }
+
+    [Fact]
     public async Task Prepared_rail_binding_preserves_the_profile_and_cannot_be_retargeted()
     {
         var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);

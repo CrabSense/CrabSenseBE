@@ -91,6 +91,44 @@ public sealed class KiosksController : ControllerBase
             return ApiResponse<object>.Ok(new { ticket, scope.ProfileCode, scope.KioskId });
         });
 
+    [HttpPost("/api/controllers/{id:guid}/device-binding-ticket")]
+    [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
+    public Task<IActionResult> IssueDeviceBindingTicket(Guid id, [FromServices] IDataProtectionProvider protection, CancellationToken ct)
+        => Execute(async () =>
+        {
+            var scope = await _kiosks.GetDeviceBindingScopeAsync(id, ct);
+            scope = scope with { AllowCrossAreaReuse = User.IsInRole(AppRoles.Platform) };
+            var ticket = DeviceBindingProtector(protection).Protect(JsonSerializer.Serialize(scope), TimeSpan.FromMinutes(20));
+            return ApiResponse<object>.Ok(new { ticket, scope.ProfileCode, scope.KioskId });
+        });
+
+    [HttpPost("/api/controllers/bind-prepared-device")]
+    [AllowAnonymous]
+    public Task<IActionResult> BindPreparedDevice([FromBody] BindPreparedDeviceRequest request,
+        [FromServices] IDataProtectionProvider protection, CancellationToken ct)
+        => Execute(async () =>
+        {
+            if (string.IsNullOrWhiteSpace(request.Ticket) || request.Ticket.Length > 2048 || string.IsNullOrWhiteSpace(request.Mac))
+                throw AppException.BadRequest("Thiếu mã ghép hoặc MAC của Device Controller.");
+            DeviceBindingScope? scope;
+            try
+            {
+                scope = JsonSerializer.Deserialize<DeviceBindingScope>(DeviceBindingProtector(protection).Unprotect(request.Ticket));
+            }
+            catch (Exception ex) when (ex is CryptographicException or JsonException)
+            {
+                throw AppException.Forbidden("Lệnh ghép không còn hiệu lực. Sao chép lại lệnh trên Web.");
+            }
+            if (scope is null)
+                throw AppException.Forbidden("Lệnh ghép không hợp lệ.");
+            return await _kiosks.BindPreparedDeviceAsync(scope, request.Mac, ct, request.ReuseOwnerId);
+        });
+
+    private static ITimeLimitedDataProtector DeviceBindingProtector(IDataProtectionProvider protection) =>
+        protection.CreateProtector("CrabSense.DeviceBinding.v1").ToTimeLimitedDataProtector();
+
+    public sealed record BindPreparedDeviceRequest(string Ticket, string? Mac, Guid? ReuseOwnerId = null);
+
     [HttpPost("{id:guid}/rail-registration-ticket")]
     [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
     public Task<IActionResult> IssueAutomaticRailTicket(Guid id, [FromServices] IDataProtectionProvider protection, CancellationToken ct)
