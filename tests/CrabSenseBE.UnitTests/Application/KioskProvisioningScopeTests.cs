@@ -49,15 +49,17 @@ public sealed class KioskProvisioningScopeTests
     }
 
     [Theory]
-    [InlineData("RailCam-A518", "esp32-rail")]
-    [InlineData("CrabSense-A518", "esp32")]
-    public async Task Prepared_device_binding_transfers_existing_board_only_after_confirmation(string oldCode, string oldType)
+    [InlineData("RailCam-A518", "esp32-rail", "CTRL", "esp32-ras")]
+    [InlineData("CrabSense-A518", "esp32", "CTRL", "esp32-ras")]
+    [InlineData("CTRL-303E2E3A-36F3-477A-BBF8-139677B2B8FE", "esp32-ras", "CrabSense-A518", "esp32")]
+    public async Task Prepared_device_binding_transfers_existing_board_only_after_confirmation(string oldCode, string oldType, string targetCode, string targetType)
     {
         var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
         var kiosk = new FarmKiosk { Code = "KIOSK-011", FarmingAreaId = Guid.NewGuid() };
         var profile = new Device
         {
-            DeviceCode = $"CTRL-{Guid.NewGuid():D}".ToUpperInvariant(), DeviceType = "esp32-ras",
+            DeviceCode = targetCode == "CTRL" ? $"CTRL-{Guid.NewGuid():D}".ToUpperInvariant() : targetCode,
+            DeviceType = targetType,
             EdgeState = "Unprovisioned", KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
         };
         var old = new Device
@@ -110,8 +112,9 @@ public sealed class KioskProvisioningScopeTests
         Assert.Null(old.CredentialHash);
         Assert.Null(old.PendingSecret);
         Assert.Equal("68:FE:71:16:A5:18", profile.MacAddress);
-        Assert.Equal(oldType == "esp32" ? profile.Id : old.Id, sensor.DeviceId);
-        if (oldType == "esp32")
+        Assert.Equal(oldType is "esp32" or "esp32-ras" ? profile.Id : old.Id, sensor.DeviceId);
+        Assert.Equal("esp32-ras", profile.DeviceType);
+        if (oldType is "esp32" or "esp32-ras")
         {
             Assert.Null(sensor.ControllerPortId);
             Assert.Null(sensor.LastSeenAt);

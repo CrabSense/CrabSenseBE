@@ -650,6 +650,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                     return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
             }
             EnsurePreparedDevice(device);
+            device.DeviceType = "esp32-ras";
             if (!string.IsNullOrWhiteSpace(device.MacAddress) && RailCamMacKey(device.MacAddress) != macKey)
                 throw AppException.Conflict("Hồ sơ đã giữ MAC của mạch khác. Thu hồi hồ sơ trước khi đổi mạch.");
             if (owner is not null && owner.Id != device.Id)
@@ -873,8 +874,10 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
 
     private static void EnsurePreparedDevice(Device device)
     {
-        if (device.DeviceType != "esp32-ras" || !device.DeviceCode.StartsWith("CTRL-", StringComparison.OrdinalIgnoreCase)
-            || !Guid.TryParseExact(device.DeviceCode[5..], "D", out _)
+        if (!(string.Equals(device.DeviceType, "esp32-ras", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(device.DeviceType, "esp32", StringComparison.OrdinalIgnoreCase))
+            || string.IsNullOrWhiteSpace(device.DeviceCode) || device.DeviceCode.Length > 64
+            || !device.DeviceCode.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
             || device.EdgeState is not ("Unprovisioned" or "Revoked" or "Rejected")
             || device.CredentialHash is not null || device.PendingSecret is not null)
             throw AppException.Conflict("Chỉ ghép được hồ sơ Device Controller còn chờ lắp đặt.");
