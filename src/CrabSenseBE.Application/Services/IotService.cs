@@ -603,6 +603,9 @@ public class IotService : IIotService
         var errors = (await _uow.Alerts.FindAsync(a=>a.SensorId.HasValue && sensorIds.Contains(a.SensorId.Value)
             && a.IncidentType=="sensor_read_error" && (a.Status==AlertStatus.Active||a.Status==AlertStatus.Acknowledged||a.Status==AlertStatus.InProgress),ct)).Select(a=>a.SensorId!.Value).ToHashSet();
         var now=DateTime.UtcNow;
+        var limits = farmingAreaId is Guid selected && selectedAreas != null && sensorIds.Count > 0
+            ? (await _uow.AlertThresholds.FindAsync(t => t.IsActive && t.FarmingAreaId == selected &&
+                t.WaterSystemId == null, ct)).ToArray() : [];
         var list = new List<SensorLiveDto>();
         foreach (var s in sensors.OrderBy(s => s.SensorCode))
         {
@@ -610,26 +613,19 @@ public class IotService : IIotService
             latestBySensor.TryGetValue(s.Id, out var latest);
             components.TryGetValue(s.RasComponentId ?? Guid.Empty, out var loc);
             var scope=locations.GetValueOrDefault(s.Id);
-            if(selectedAreas is not null && latest is not null &&
-                (scope is null || !s.IsActive || latest.ObservedAreaId!=scope.AreaId ||
-                 latest.ObservedRowId!=scope.RowId || latest.ObservedSensorType!=s.SensorType ||
-                 string.IsNullOrWhiteSpace(latest.Unit) || latest.Unit!=s.Unit ||
-                 latest.DataQuality!="Realtime" || !latest.ReceivedAt.HasValue ||
-                 latest.ReceivedAt>now || latest.MeasuredAt>now))
-                latest=null; // No fallback to an earlier row that may hide a data-quality issue.
-            string? alarm = null;
-            if (latest is not null)
-            {
-                if (s.MinThreshold.HasValue && latest.Value < s.MinThreshold.Value)
-                    alarm = "below_min";
-                else if (s.MaxThreshold.HasValue && latest.Value > s.MaxThreshold.Value)
-                    alarm = "above_max";
-            }
+            if (selectedAreas != null && latest != null && !AreaWaterPolicy.Qualified(latest, s, scope, now))
+                latest = null; // Never revive an older row when the newest one fails verification.
+            var kind = s.SensorType.Trim().ToLowerInvariant();
+            var bounds = scope is { RowId: null } && scope.AreaId == farmingAreaId && AreaWaterPolicy.Matches(kind, s.Unit)
+                ? AreaWaterPolicy.Limits(kind, limits, s) : null;
+            var lower = bounds == null ? s.MinThreshold : bounds.Lower;
+            var upper = bounds == null ? s.MaxThreshold : bounds.Upper;
+            string? alarm = latest?.Value < lower ? "below_min" : latest?.Value > upper ? "above_max" : null;
             var rowId = scope is not null ? scope.RowId : s.FarmingRowId ?? dev?.FarmingRowId;
             rows.TryGetValue(rowId ?? Guid.Empty, out var row);
             list.Add(new SensorLiveDto(
                 s.Id, s.SensorCode, s.SensorType, s.Unit,
-                s.MinThreshold, s.MaxThreshold, s.IsActive,
+                lower, upper, s.IsActive,
                 s.DeviceId, dev?.DeviceCode, dev?.Status.ToString(),
                 latest?.Value, latest?.MeasuredAt, s.LastSeenAt, alarm,
                 loc?.Name, loc?.Type,

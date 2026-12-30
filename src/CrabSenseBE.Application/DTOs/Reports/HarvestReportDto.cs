@@ -5,7 +5,8 @@ public class HarvestReportDto
 
     public int TotalQuantity { get; set; }
 
-    public decimal TotalWeightKg { get; set; }
+    public decimal? TotalWeightKg { get; set; }
+    public int MissingWeightCount { get; set; }
 
     public List<HarvestByDateDto> ByDate { get; set; } = [];
 
@@ -19,7 +20,7 @@ public class HarvestByDateDto
 
     public int Quantity { get; set; }
 
-    public decimal WeightKg { get; set; }
+    public decimal? WeightKg { get; set; }
 }
 
 public class HarvestByGradeDto

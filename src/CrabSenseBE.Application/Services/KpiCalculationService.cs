@@ -19,7 +19,8 @@ public sealed record KpiCalculationResult(
     int MissingCrabs,
     IReadOnlyList<CrabHarvestHistory> HarvestRecords,
     IReadOnlyList<MoltingRecord> MoltingRecords,
-    IReadOnlyList<KpiDailyCalculation> Trend);
+    IReadOnlyList<KpiDailyCalculation> Trend,
+    int PendingReconciliationCount = 0, int MissingWeightCount = 0);
 
 public sealed record KpiDailyCalculation(
     DateTime Date,
@@ -30,7 +31,7 @@ public sealed record KpiDailyCalculation(
     int MoltedCrabs,
     int SurvivalCrabs,
     int MissingCrabs,
-    decimal HarvestWeightKg,
+    decimal? HarvestWeightKg,
     decimal? SurvivalRate,
     decimal? MortalityRate,
     decimal? HarvestRate,
@@ -49,7 +50,7 @@ public sealed class KpiCalculationService
         DateTime? periodEndUtc,
         Guid? crabLotId,
         CancellationToken ct,
-        bool includeFrozenInventory = false)
+        bool includeFrozenInventory = false, bool farmCalendar = false, bool summaryOnly = false)
     {
         // Mốc chặn sự kiện tương lai; kỳ kết thúc trước hiện tại dùng chính thời điểm cuối kỳ.
         var nowUtc = DateTime.UtcNow;
@@ -64,6 +65,10 @@ public sealed class KpiCalculationService
             ? selectedEnd
             : nowUtc;
         var effectivePeriodEndUtc = asOfUtc;
+
+        if (farmCalendar && areaIds != null && !includeFrozenInventory)
+            return await new DashboardProductionKpis(_uow, areaIds, nowUtc)
+                .ReportAsync(crabLotId, periodStartUtc, asOfUtc, ct, summaryOnly);
 
         // Chỉ lấy lô được liên kết với khu người dùng được phép xem.
         HashSet<Guid>? lotIds = null;
@@ -242,7 +247,7 @@ public sealed class KpiCalculationService
             allHarvestHistory,
             periodStartUtc,
             periodEndUtc,
-            asOfUtc);
+            asOfUtc, new ReportCalendar(farmCalendar));
 
         return new KpiCalculationResult(
             summary,
@@ -293,7 +298,7 @@ public sealed class KpiCalculationService
         IReadOnlyList<CrabHarvestHistory> harvestHistory,
         DateTime? periodStartUtc,
         DateTime? periodEndUtc,
-        DateTime asOfUtc)
+        DateTime asOfUtc, ReportCalendar calendar)
     {
         CrabStatus StatusAt(Crab crab, DateTime instantUtc)
         {
@@ -310,14 +315,14 @@ public sealed class KpiCalculationService
                 ?? CrabStatus.Alive;
         }
 
-        var dates = crabs.Select(crab => crab.StockedAt.Date)
-            .Concat(deathRecords.Select(record => record.MortalityDate.Date))
+        var dates = crabs.Select(crab => calendar.Day(crab.StockedAt))
+            .Concat(deathRecords.Select(record => calendar.Day(record.MortalityDate)))
             .Concat(moltingRecords.Select(record =>
-                (record.CompletedAt ?? record.MoltTime).Date))
-            .Concat(harvestHistory.Select(record => record.HarvestedAt.Date))
-            .Where(date => date <= asOfUtc.Date
-                && (periodStartUtc is null || date >= periodStartUtc.Value.Date)
-                && (periodEndUtc is null || date < periodEndUtc.Value.Date))
+                calendar.Day(record.CompletedAt ?? record.MoltTime)))
+            .Concat(harvestHistory.Select(record => calendar.Day(record.HarvestedAt)))
+            .Where(date => date <= calendar.Day(asOfUtc)
+                && (periodStartUtc is null || date >= calendar.Day(periodStartUtc.Value))
+                && (periodEndUtc is null || date < calendar.Day(periodEndUtc.Value)))
             .Distinct()
             .OrderBy(date => date)
             .ToList();
@@ -338,8 +343,8 @@ public sealed class KpiCalculationService
         foreach (var date in dates)
         {
             // Mỗi điểm xu hướng dùng chính công thức cohort, tính riêng cho ngày đó.
-            var dayStart = date;
-            var dayEnd = date.AddDays(1);
+            var dayStart = calendar.Start(date);
+            var dayEnd = dayStart.AddDays(1);
             if (periodStartUtc is DateTime selectedStart && selectedStart > dayStart)
                 dayStart = selectedStart;
             if (periodEndUtc is DateTime selectedEnd && selectedEnd < dayEnd)

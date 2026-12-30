@@ -36,17 +36,16 @@ public class SurvivalRateReportService : ISurvivalRateReportService
             throw AppException.NotFound("Không tìm thấy khu vực.");
 
         var areaIds = await _areas.AreasAsync(filter.AreaId, cancellationToken);
-        var start = filter.FromDate?.Date;
-        var end = filter.ToDate?.Date.AddDays(1);
+        var (start, end) = new ReportCalendar(filter.FarmCalendar).Bounds(filter.FromDate, filter.ToDate);
 
         // Cohort, tử số, mẫu số và sự kiện đều tính cùng công thức KPI đã chốt.
         var kpi = await _kpi.CalculateAsync(
-            areaIds, start, end, filter.CrabLotId, cancellationToken);
+            areaIds, start, end, filter.CrabLotId, cancellationToken, farmCalendar: filter.FarmCalendar);
 
-        if (filter.CrabLotId is Guid selectedLotId
-    && !filter.AreaId.HasValue
-    && !filter.FromDate.HasValue
-    && !filter.ToDate.HasValue)
+        if (!filter.FarmCalendar && filter.CrabLotId is Guid selectedLotId
+            && !filter.AreaId.HasValue
+            && !filter.FromDate.HasValue
+            && !filter.ToDate.HasValue)
         {
             var lot = await _uow.CrabLots.GetByIdAsync(
                 selectedLotId, cancellationToken);
@@ -86,6 +85,11 @@ public class SurvivalRateReportService : ISurvivalRateReportService
             ?? (await _uow.FarmingAreas.GetAllAsync(cancellationToken))
                 .Select(area => area.Id)
                 .ToHashSet();
+        if (filter.CrabLotId is Guid lotId)
+        {
+            var links = await _uow.CrabLotAreas.FindAsync(link => link.CrabLotId == lotId, cancellationToken);
+            reportAreaIds = links.Select(l => l.FarmingAreaId).Where(reportAreaIds.Contains).ToHashSet();
+        }
         var areaNames = (await _uow.FarmingAreas.GetAllAsync(cancellationToken))
             .Where(area => reportAreaIds.Contains(area.Id))
             .ToDictionary(area => area.Id, area => area.Name);
@@ -95,12 +99,12 @@ public class SurvivalRateReportService : ISurvivalRateReportService
             if (!areaNames.TryGetValue(areaId, out var areaName))
                 continue;
 
-            var areaKpi = await _kpi.CalculateAsync(
+            var areaKpi = areaIds?.Count == 1 ? kpi : await _kpi.CalculateAsync(
                 new HashSet<Guid> { areaId },
                 start,
                 end,
                 filter.CrabLotId,
-                cancellationToken);
+                cancellationToken, farmCalendar: filter.FarmCalendar, summaryOnly: true);
             var missingRate = areaKpi.TotalCrabs == 0
                 ? 0m
                 : decimal.Round(areaKpi.MissingCrabs * 100m / areaKpi.TotalCrabs, 2);
@@ -111,9 +115,9 @@ public class SurvivalRateReportService : ISurvivalRateReportService
                 areaKpi.AliveCrabs,
                 areaKpi.DeadCrabs,
                 areaKpi.HarvestedCrabs,
-                areaKpi.Summary.SurvivalRate ?? 0m,
-                areaKpi.Summary.MortalityRate ?? 0m,
-                areaKpi.Summary.HarvestRate ?? 0m,
+                filter.FarmCalendar ? areaKpi.Summary.SurvivalRate : areaKpi.Summary.SurvivalRate ?? 0m,
+                filter.FarmCalendar ? areaKpi.Summary.MortalityRate : areaKpi.Summary.MortalityRate ?? 0m,
+                filter.FarmCalendar ? areaKpi.Summary.HarvestRate : areaKpi.Summary.HarvestRate ?? 0m,
                 areaKpi.MissingCrabs,
                 missingRate,
                 areaKpi.SurvivalCrabs));
@@ -143,9 +147,9 @@ public class SurvivalRateReportService : ISurvivalRateReportService
             AliveCrabs: kpi.AliveCrabs,
             DeadCrabs: kpi.DeadCrabs,
             HarvestedCrabs: kpi.HarvestedCrabs,
-            SurvivalRate: kpi.Summary.SurvivalRate ?? 0m,
-            MortalityRate: kpi.Summary.MortalityRate ?? 0m,
-            HarvestRate: kpi.Summary.HarvestRate ?? 0m,
+            SurvivalRate: filter.FarmCalendar ? kpi.Summary.SurvivalRate : kpi.Summary.SurvivalRate ?? 0m,
+            MortalityRate: filter.FarmCalendar ? kpi.Summary.MortalityRate : kpi.Summary.MortalityRate ?? 0m,
+            HarvestRate: filter.FarmCalendar ? kpi.Summary.HarvestRate : kpi.Summary.HarvestRate ?? 0m,
             ByAreas: byAreas.OrderBy(area => area.AreaName).ToList(),
             Trend: trend,
             MissingCrabs: kpi.MissingCrabs,

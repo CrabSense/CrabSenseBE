@@ -22,6 +22,14 @@ public class ExceptionMiddleware
         {
             await _next(context);
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested
+            && HttpMethods.IsGet(context.Request.Method)
+            && context.Request.Path.StartsWithSegments("/api/dashboard"))
+        {
+            // An area switch can cancel a read during authorization, before the controller runs.
+            if (!context.Response.HasStarted)
+                context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+        }
         catch (AppException ex)
         {
             _logger.LogWarning("AppException: {Message}", ex.Message);

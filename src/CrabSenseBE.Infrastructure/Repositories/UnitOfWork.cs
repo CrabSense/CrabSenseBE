@@ -165,6 +165,12 @@ public IRepository<CrabLotStockingSummary>
     public IRepository<ControllerPort> ControllerPorts => _controllerPorts ??= new GenericRepository<ControllerPort>(_context);
     private IRepository<Device>? _devices;
     public IRepository<Device> Devices => _devices ??= new GenericRepository<Device>(_context);
+    private IRepository<DeviceMonitoringPolicy>? _deviceMonitoringPolicies;
+    public IRepository<DeviceMonitoringPolicy> DeviceMonitoringPolicies =>
+        _deviceMonitoringPolicies ??= new GenericRepository<DeviceMonitoringPolicy>(_context);
+    private IRepository<DeviceConnectionEvent>? _deviceConnectionEvents;
+    public IRepository<DeviceConnectionEvent> DeviceConnectionEvents =>
+        _deviceConnectionEvents ??= new GenericRepository<DeviceConnectionEvent>(_context);
 
     private IRepository<WaterMeasurement>? _waterMeasurements;
     public IRepository<WaterMeasurement> WaterMeasurements => _waterMeasurements ??= new GenericRepository<WaterMeasurement>(_context);
@@ -348,6 +354,10 @@ public IRepository<CrabLotStockingSummary>
     private IRepository<FarmKiosk>? _farmKiosks;
     public IRepository<FarmKiosk> FarmKiosks =>
         _farmKiosks ??= new GenericRepository<FarmKiosk>(_context);
+
+    private IRepository<WaterBenchStation>? _waterBenchStations;
+    public IRepository<WaterBenchStation> WaterBenchStations =>
+        _waterBenchStations ??= new GenericRepository<WaterBenchStation>(_context);
 
     private IRepository<KioskProvisioningCode>? _kioskProvisioningCodes;
     public IRepository<KioskProvisioningCode> KioskProvisioningCodes =>

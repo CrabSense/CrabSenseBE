@@ -28,6 +28,7 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
     private static readonly Guid LotB = Guid.Parse("bbbbbbb5-0000-0000-0000-0000000000c2");
     private static readonly Guid LotC = Guid.Parse("ccccccc5-0000-0000-0000-0000000000c3");
 
+    private readonly Mock<IUnitOfWork> _store = new();
     private PermissionApiFactory _api = null!;
 
     public Task InitializeAsync()
@@ -153,7 +154,7 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         };
         var settings = new List<FarmSettings>();
 
-        var uow = new Mock<IUnitOfWork>();
+        var uow = _store;
         var lotRepo = new Mock<IRepository<CrabLot>>();
         lotRepo.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(lots);
@@ -205,7 +206,9 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         uow.Setup(u => u.CrabStatusHistories).Returns(ListRepo(crabStatusHistories, queryable: true));
         uow.Setup(u => u.CrabMortalityRecords).Returns(ListRepo(Array.Empty<CrabMortalityRecord>(), queryable: true));
         uow.Setup(u => u.CrabHarvestHistories).Returns(ListRepo(harvestHistories, queryable: true));
-        uow.Setup(u => u.HarvestVouchers).Returns(ListRepo(vouchers));
+        uow.Setup(u => u.HarvestVouchers).Returns(ListRepo(vouchers, queryable: true));
+        uow.Setup(u => u.DeviceConnectionEvents).Returns(ListRepo(Array.Empty<DeviceConnectionEvent>(), queryable: true));
+        uow.Setup(u => u.FarmOperations).Returns(ListRepo(Array.Empty<FarmOperation>(), queryable: true));
         uow.Setup(u => u.HarvestLines).Returns(ListRepo(Array.Empty<HarvestLine>()));
         uow.Setup(u => u.HarvestApprovedLines).Returns(ListRepo(Array.Empty<HarvestApprovedLine>()));
         uow.Setup(u => u.MoltingRecords).Returns(ListRepo(moltingRecords, queryable: true));
@@ -213,6 +216,7 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
         uow.Setup(u => u.Sensors).Returns(ListRepo(Array.Empty<Sensor>(), queryable: true));
         uow.Setup(u => u.Devices).Returns(ListRepo(Array.Empty<Device>(), queryable: true));
         uow.Setup(u => u.Alerts).Returns(ListRepo(Array.Empty<Alert>(), queryable: true));
+        uow.Setup(u => u.AiDetections).Returns(ListRepo(Array.Empty<AiDetection>(), queryable: true));
         uow.Setup(u => u.FrozenLots).Returns(ListRepo(new[]
         {
             new FrozenLot
@@ -442,6 +446,267 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Dashboard_box_filters_bind_flat_query_parameters_and_validate_the_row_in_scope()
+    {
+        const string path = "/api/dashboard/cards/boxes";
+        using var ok = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?rowId={RowA}&search=box-a&pageSize=10&sort=desc&state=occupied", null);
+        Assert.Equal(200, (int)ok.StatusCode);
+        using var json = System.Text.Json.JsonDocument.Parse(await ok.Content.ReadAsStringAsync());
+        var data = json.RootElement.GetProperty("data");
+        Assert.Equal(10, data.GetProperty("pageSize").GetInt32());
+        Assert.Equal(1, data.GetProperty("totalCount").GetInt32());
+        Assert.Equal(1, data.GetProperty("stateCounts").GetProperty("occupied").GetInt32());
+        Assert.Equal(RowA, Assert.Single(data.GetProperty("rowOptions").EnumerateArray()).GetProperty("id").GetGuid());
+        var box = Assert.Single(data.GetProperty("items").EnumerateArray());
+        Assert.Equal(RowA, box.GetProperty("rowId").GetGuid());
+        Assert.Equal("DAY-A", box.GetProperty("rowCode").GetString());
+        foreach (var query in new[] { $"rowId={RowB}", "pageSize=1000", "state=online", "sort=invalid" })
+        {
+            using var invalid = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}?{query}", null);
+            Assert.Equal(400, (int)invalid.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Production_trends_only_treats_request_cancellation_as_client_disconnect()
+    {
+        var dashboard = new Mock<IDashboardService>();
+        dashboard.Setup(s => s.GetProductionTrendsAsync(null, "30d", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new OperationCanceledException());
+        var controller = new CrabSenseBE.Api.Controllers.DashboardController(dashboard.Object);
+        var response = await controller.ProductionTrends(ct: new CancellationToken(canceled: true));
+        Assert.Equal(499, Assert.IsType<Microsoft.AspNetCore.Mvc.StatusCodeResult>(response).StatusCode);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => controller.ProductionTrends());
+    }
+
+    [Fact]
+    public async Task Dashboard_recent_activities_require_assigned_admin_and_valid_paging()
+    {
+        const string path = "/api/dashboard/recent-activities";
+        using var ok = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaA}", null);
+        Assert.Equal(200, (int)ok.StatusCode);
+        using var json = System.Text.Json.JsonDocument.Parse(await ok.Content.ReadAsStringAsync());
+        var data = json.RootElement.GetProperty("data");
+        Assert.Equal(AreaA, data.GetProperty("farmingAreaId").GetGuid());
+        Assert.Equal("all", data.GetProperty("category").GetString());
+        Assert.InRange(data.GetProperty("items").GetArrayLength(), 0, 5);
+        var eventId = Guid.NewGuid();
+        foreach (var (role, user) in new[] { (AppRoles.FarmManager, ManagerA), (AppRoles.FarmStaff, StaffA),
+                     (AppRoles.SystemAdministrator, SystemId) })
+        {
+            using var denied = await Send(role, user, HttpMethod.Get, path, null);
+            Assert.Equal(403, (int)denied.StatusCode);
+            using var detail = await Send(role, user, HttpMethod.Get, $"{path}/devices/{eventId}", null);
+            Assert.Equal(403, (int)detail.StatusCode);
+        }
+        foreach (var (query, code) in new[] { ($"farmingAreaId={AreaB}", 403), ("limit=0", 400),
+            ("range=yesterday", 400), ("search=" + new string('a', 81), 400),
+            ("limit=51", 400), ("category=logs", 400), ("cursor=bad", 400) })
+        {
+            using var result = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}?{query}", null);
+            Assert.Equal(code, (int)result.StatusCode);
+        }
+        foreach (var (suffix, code) in new[] { ($"devices/{eventId}?farmingAreaId={AreaB}", 403),
+            ($"devices/{eventId}?farmingAreaId={AreaA}", 404), ($"all/{eventId}", 400), ($"care/{Guid.Empty}", 400) })
+        {
+            using var result = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}/{suffix}", null);
+            Assert.Equal(code, (int)result.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Production_kpis_validate_area_lot_calendar_and_role()
+    {
+        const string path = "/api/dashboard/production-kpis";
+        using var ok = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaA}&crabLotId={LotA}&periodStartUtc=2024-01-31T17:00:00Z&periodEndUtc=2024-02-29T17:00:00Z", null);
+        Assert.Equal(200, (int)ok.StatusCode);
+        using var json = System.Text.Json.JsonDocument.Parse(await ok.Content.ReadAsStringAsync());
+        var data = json.RootElement.GetProperty("data");
+        Assert.Equal("month", data.GetProperty("periodType").GetString());
+        Assert.Equal(0, data.GetProperty("current").GetProperty("totalCrabs").GetInt32());
+        Assert.Equal("2024-01-01", data.GetProperty("previous").GetProperty("fromDate").GetString());
+        foreach (var (role, user) in new[] { (AppRoles.FarmManager, ManagerA), (AppRoles.FarmStaff, StaffA),
+                     (AppRoles.SystemAdministrator, SystemId) })
+        {
+            using var denied = await Send(role, user, HttpMethod.Get, path, null);
+            Assert.Equal(403, (int)denied.StatusCode);
+        }
+        foreach (var (query, code) in new[] { ($"farmingAreaId={AreaB}", 403), ($"crabLotId={LotB}", 404),
+            ($"crabLotId={Guid.Empty}", 400), ("periodStartUtc=2024-01-01T00:00:00Z", 400),
+            ("periodStartUtc=2024-01-01T00:00:00Z&periodEndUtc=2024-01-08T00:00:00Z", 400) })
+        {
+            using var result = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}?{query}", null);
+            Assert.Equal(code, (int)result.StatusCode);
+        }
+        using var cards = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            "/api/dashboard/overview?includeKpi=false", null);
+        Assert.Equal(200, (int)cards.StatusCode);
+        using var body = System.Text.Json.JsonDocument.Parse(await cards.Content.ReadAsStringAsync());
+        Assert.False(body.RootElement.GetProperty("data").TryGetProperty("kpiSummary", out var value)
+            && value.ValueKind != System.Text.Json.JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task Production_today_requires_farm_admin_and_rejects_other_areas_and_invalid_filters()
+    {
+        var path = $"/api/dashboard/production-today/details?category=harvest&farmingAreaId={AreaA}";
+        foreach (var (role, user) in new[] { (AppRoles.FarmManager, ManagerA), (AppRoles.FarmStaff, StaffA),
+            (AppRoles.SystemAdministrator, SystemId) })
+        {
+            using var denied = await Send(role, user, HttpMethod.Get, path, null);
+            Assert.Equal(403, (int)denied.StatusCode);
+        }
+        foreach (var (url, status) in new[] { (path, 200), (path.Replace(AreaA.ToString(), AreaB.ToString()), 403),
+            (path + "&pageSize=51", 400), (path + "&cause=Unknown", 400), (path + "&source=manual", 400),
+            (path + "&status=unharvested", 400), (path.Replace("harvest", "devices"), 400) })
+        {
+            using var response = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, url, null);
+            Assert.Equal(status, (int)response.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Production_kpis_drawer_requires_admin_and_matching_area_lot_and_window()
+    {
+        var path = $"/api/dashboard/production-kpis/details?metric=survivalRate&farmingAreaId={AreaA}";
+        using var ok = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}&crabLotId={LotA}", null);
+        Assert.Equal(200, (int)ok.StatusCode);
+        using var doc = System.Text.Json.JsonDocument.Parse(await ok.Content.ReadAsStringAsync());
+        var data = doc.RootElement.GetProperty("data");
+        Assert.Equal($"area:{AreaA:D}", data.GetProperty("scopeVersion").GetString());
+        Assert.Equal("survivalRate", data.GetProperty("filter").GetProperty("metric").GetString());
+        foreach (var (role, user) in new[] { (AppRoles.FarmManager, ManagerA), (AppRoles.FarmStaff, StaffA),
+            (AppRoles.SystemAdministrator, SystemId) })
+        {
+            using var denied = await Send(role, user, HttpMethod.Get, path, null);
+            Assert.Equal(403, (int)denied.StatusCode);
+        }
+        foreach (var (query, code) in new[] { (path.Replace(AreaA.ToString(), AreaB.ToString()), 403),
+            ($"{path}&crabLotId={LotB}", 404), (path.Replace("survivalRate", "unknown"), 400),
+            (path + "&pageSize=51", 400), (path + "&status=review", 400), (path + "&period=previous", 400),
+            (path + "&periodStartUtc=2024-01-01T00:00:00Z", 400) })
+        {
+            using var response = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, query, null);
+            Assert.Equal(code, (int)response.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Production_trends_details_require_admin_scope_and_valid_bucket()
+    {
+        const string path = "/api/dashboard/production-trends/details";
+        using var ok = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaA}&category=harvest&range=7d", null);
+        Assert.Equal(200, (int)ok.StatusCode);
+        using var json = System.Text.Json.JsonDocument.Parse(await ok.Content.ReadAsStringAsync());
+        var data = json.RootElement.GetProperty("data");
+        Assert.Equal($"area:{AreaA:D}", data.GetProperty("scopeVersion").GetString());
+        Assert.Equal("harvest", data.GetProperty("filter").GetProperty("category").GetString());
+        foreach (var (role, user) in new[] { (AppRoles.FarmManager, ManagerA), (AppRoles.FarmStaff, StaffA),
+                     (AppRoles.SystemAdministrator, SystemId) })
+        {
+            using var denied = await Send(role, user, HttpMethod.Get, path, null);
+            Assert.Equal(403, (int)denied.StatusCode);
+        }
+        using var outside = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaB}", null);
+        Assert.Equal(403, (int)outside.StatusCode);
+        foreach (var param in new[] { "page=0", "pageSize=51", "category=logs", "range=all",
+            "date=1999-01-01", "date=2999-01-01", "date=bad", "search=" + new string('x', 81),
+            $"range=12m&date={DateTime.UtcNow.AddMonths(-1):yyyy-MM}-02" })
+        {
+            using var invalid = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}?{param}", null);
+            Assert.Equal(400, (int)invalid.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Production_trends_enforce_area_admin_role_supported_ranges_and_zero_days()
+    {
+        const string path = "/api/dashboard/production-trends";
+        using var all = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, path, null);
+        Assert.Equal(200, (int)all.StatusCode);
+        using var json = System.Text.Json.JsonDocument.Parse(await all.Content.ReadAsStringAsync());
+        var data = json.RootElement.GetProperty("data");
+        Assert.Equal("30d", data.GetProperty("range").GetString());
+        Assert.Equal("Asia/Ho_Chi_Minh", data.GetProperty("timeZone").GetString());
+        Assert.Equal(30, data.GetProperty("points").GetArrayLength());
+        using var scoped = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaA}&range=7d", null);
+        Assert.Equal(200, (int)scoped.StatusCode);
+        using var page = System.Text.Json.JsonDocument.Parse(await scoped.Content.ReadAsStringAsync());
+        var week = page.RootElement.GetProperty("data");
+        Assert.Equal(AreaA, week.GetProperty("farmingAreaId").GetGuid());
+        Assert.Equal(7, week.GetProperty("points").GetArrayLength());
+        foreach (var (role, user) in new[] { (AppRoles.FarmManager, ManagerA), (AppRoles.FarmStaff, StaffA),
+                     (AppRoles.SystemAdministrator, SystemId) })
+        {
+            using var denied = await Send(role, user, HttpMethod.Get, path, null);
+            Assert.Equal(403, (int)denied.StatusCode);
+        }
+        using var outside = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaB}", null);
+        Assert.Equal(403, (int)outside.StatusCode);
+        using var invalid = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, path + "?range=1y", null);
+        Assert.Equal(400, (int)invalid.StatusCode);
+    }
+
+    [Fact]
+    public async Task Dashboard_area_status_restricts_both_levels_to_the_assigned_administrator()
+    {
+        const string path = "/api/dashboard/area-status";
+        using var all = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, path, null);
+        using var rows = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}?farmingAreaId={AreaA}", null);
+        Assert.Equal(200, (int)all.StatusCode);
+        Assert.Equal(200, (int)rows.StatusCode);
+        using var areasJson = System.Text.Json.JsonDocument.Parse(await all.Content.ReadAsStringAsync());
+        using var rowsJson = System.Text.Json.JsonDocument.Parse(await rows.Content.ReadAsStringAsync());
+        var area = Assert.Single(areasJson.RootElement.GetProperty("data").GetProperty("items").EnumerateArray());
+        var row = Assert.Single(rowsJson.RootElement.GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal(AreaA, area.GetProperty("areaId").GetGuid());
+        Assert.Equal(RowA, row.GetProperty("rowId").GetGuid());
+        Assert.Equal(1, row.GetProperty("totalBoxes").GetInt32());
+        Assert.Equal(1, area.GetProperty("livingCrabs").GetInt32());
+        foreach (var (role, user) in new[] { (AppRoles.FarmManager, ManagerA), (AppRoles.FarmStaff, StaffA),
+                     (AppRoles.SystemAdministrator, SystemId) })
+        {
+            using var denied = await Send(role, user, HttpMethod.Get, path, null);
+            Assert.Equal(403, (int)denied.StatusCode);
+        }
+        using var outside = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaB}", null);
+        Assert.Equal(403, (int)outside.StatusCode);
+        foreach (var query in new[] { "pageSize=101", "page=0", "pageSize=0", $"farmingAreaId={Guid.Empty}" })
+        {
+            using var invalid = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}?{query}", null);
+            Assert.Equal(400, (int)invalid.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task Dashboard_molting_reviews_only_allow_assigned_administrators_and_valid_pages()
+    {
+        const string path = "/api/dashboard/molting-reviews";
+        using var allowed = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, path, null);
+        using var outside = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            $"{path}?farmingAreaId={AreaB}", null);
+        using var manager = await Send(AppRoles.FarmManager, ManagerA, HttpMethod.Get, path, null);
+        using var invalid = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, $"{path}?pageSize=0", null);
+        Assert.Equal(200, (int)allowed.StatusCode);
+        Assert.Equal(403, (int)outside.StatusCode);
+        Assert.Equal(403, (int)manager.StatusCode);
+        Assert.Equal(400, (int)invalid.StatusCode);
+        using var json = System.Text.Json.JsonDocument.Parse(await allowed.Content.ReadAsStringAsync());
+        var data = json.RootElement.GetProperty("data");
+        Assert.Equal(0, data.GetProperty("pendingCount").GetInt32());
+        Assert.False(data.GetProperty("hasDetectionData").GetBoolean());
+        Assert.Empty(data.GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
     public async Task Dashboard_and_inventory_exclude_overdue_lots_before_worker()
     {
         using var overview = await Send(AppRoles.FarmAdministrator, AdminA,
@@ -497,6 +762,28 @@ public sealed class FarmReportPermissionTests : IAsyncLifetime
                 System.Linq.Expressions.Expression<Func<T, bool>> predicate,
                 CancellationToken _) => list.Where(predicate.Compile()).ToList());
         return repo.Object;
+    }
+
+    [Fact]
+    public async Task Dashboard_PartialResult_IsOptIn_AndNeverCountsATimeoutAsZero()
+    {
+        _store.Setup(u => u.CrabMortalityRecords).Throws(new TimeoutException());
+        const string url = "/api/dashboard/overview?includeKpi=false";
+        using var response = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, url + "&allowPartial=true", null);
+        response.EnsureSuccessStatusCode();
+        using var payload = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var data = payload.RootElement.GetProperty("data");
+        Assert.Equal("partial", data.GetProperty("dataStatus").GetString());
+        Assert.Equal("mortality", Assert.Single(data.GetProperty("unavailableSections").EnumerateArray()).GetString());
+        Assert.True(!data.TryGetProperty("deathsToday", out var count) || count.ValueKind == System.Text.Json.JsonValueKind.Null);
+        Assert.Equal(1, data.GetProperty("totalBoxes").GetInt32());
+        Assert.Equal(0, data.GetProperty("availableBoxes").GetInt32());
+
+        using var legacy = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get, url, null);
+        Assert.False(legacy.IsSuccessStatusCode);
+        using var forbidden = await Send(AppRoles.FarmAdministrator, AdminA, HttpMethod.Get,
+            url + $"&allowPartial=true&farmingAreaId={AreaB}", null);
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, forbidden.StatusCode);
     }
 
     private Task<HttpResponseMessage> Send(string role, Guid userId, HttpMethod method, string path, string? json)

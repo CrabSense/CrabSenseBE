@@ -8,9 +8,9 @@ public record SurvivalRateReportDto
     int DeadCrabs,
     int HarvestedCrabs,
 
-    decimal SurvivalRate,
-    decimal MortalityRate,
-    decimal HarvestRate,
+    decimal? SurvivalRate,
+    decimal? MortalityRate,
+    decimal? HarvestRate,
 
     List<SurvivalByAreaDto> ByAreas,
     List<SurvivalTrendDto> Trend,
@@ -32,9 +32,9 @@ public record SurvivalByAreaDto
     int DeadCrabs,
     int HarvestedCrabs,
 
-    decimal SurvivalRate,
-    decimal MortalityRate,
-    decimal HarvestRate,
+    decimal? SurvivalRate,
+    decimal? MortalityRate,
+    decimal? HarvestRate,
     int MissingCrabs = 0,
     decimal MissingRate = 0,
     int SurvivalCrabs = 0 // Tử số của SurvivalRate
@@ -48,7 +48,8 @@ public record SurvivalRateFilterDto
     Guid? AreaId,
     DateTime? FromDate,
     DateTime? ToDate,
-    Guid? CrabLotId = null
+    Guid? CrabLotId = null,
+    bool FarmCalendar = false
 );
 
 /// <summary>Dữ liệu xu hướng tỷ lệ sống theo ngày.</summary>
@@ -59,7 +60,7 @@ public record SurvivalTrendDto
     int AliveCrabs,
     int DeadCrabs,
     int HarvestedCrabs,
-    decimal SurvivalRate,
+    decimal? SurvivalRate,
     int MissingCrabs = 0,
     decimal MissingRate = 0,
     int SurvivalCrabs = 0 // Tử số của SurvivalRate theo ngày
