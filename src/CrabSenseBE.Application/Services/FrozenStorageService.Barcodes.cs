@@ -305,7 +305,11 @@ public partial class FrozenStorageService
     public async Task<ApiResponse<FrozenStorageTransactionDto>>
 ConfirmHarvestVoucherInboundAsync(
     ConfirmHarvestVoucherInboundRequest request,
-    CancellationToken ct = default)
+    CancellationToken ct = default) =>
+        await _uow.ExecuteSerializableAsync(token => ConfirmVoucherPlacementAsync(request, token), ct);
+
+    private async Task<ApiResponse<FrozenStorageTransactionDto>> ConfirmVoucherPlacementAsync(
+        ConfirmHarvestVoucherInboundRequest request, CancellationToken ct)
     {
         var voucher = await _uow.HarvestVouchers.GetByIdAsync(
             request.HarvestVoucherId, ct)
@@ -363,8 +367,6 @@ ConfirmHarvestVoucherInboundAsync(
             throw AppException.Conflict(
                 "Voucher không có Harvest Line để nhập kho.");
 
-        var locations = FrozenInboundLocations.Resolve(lines.Select(line => line.IsSoftshell),
-            request.SoftshellStorageLocation, request.HardshellStorageLocation, request.StorageLocation);
         var lineIds = lines.Select(line => line.Id).ToHashSet();
 
         var pendingItems = (await _uow.FrozenCrabItems.FindAsync(
@@ -380,6 +382,22 @@ ConfirmHarvestVoucherInboundAsync(
         if (pendingItems.Count != lines.Count)
             throw AppException.Conflict("Số barcode cua chờ nhập kho không khớp số Harvest Line.");
 
+        var cabinets = (await _uow.FrozenCabinets.FindAsync(
+            c => c.FarmingAreaId == voucher.FarmingAreaId, ct)).ToArray();
+        if (cabinets.Length == 0)
+            throw AppException.Conflict("Khu chưa cấu hình tủ/ngăn đông. Liên hệ Farm Admin để bổ sung ngăn trước khi nhập kho.");
+        if (request.PreparePlacement)
+        {
+            await ReservePlacementAsync(pendingItems, lines, cabinets, ct);
+            await SaveInventoryChangesAsync(ct);
+            return ApiResponse<FrozenStorageTransactionDto>.Ok(MapTransaction(new FrozenStorageTransaction
+            {
+                FrozenLotId = lot.Id, HarvestVoucherId = voucher.Id, FarmingAreaId = lot.FarmingAreaId!.Value,
+                Type = FrozenStorageTransactionType.Inbound, RequestedQuantity = pendingItems.Count
+            }) with { Placement = PlacementItems(pendingItems) });
+        }
+        if (pendingItems.Any(item => !item.FrozenBinId.HasValue))
+            throw AppException.Conflict("Cần giữ chỗ và xác nhận cất cua theo phương án phân ngăn trước khi gửi phiếu.");
         var quantity = pendingItems.Count;
         var weightKg = decimal.Round(
             pendingItems.Sum(item => item.WeightGram) / 1000m,
@@ -401,10 +419,7 @@ ConfirmHarvestVoucherInboundAsync(
             Status = FrozenStorageTransactionStatus.PendingApproval,
             RequestedQuantity = quantity,
             RequestedWeightKg = weightKg,
-            StorageLocation = locations.Softshell is null || locations.Hardshell is null
-                ? locations.Softshell ?? locations.Hardshell : null,
-            SoftshellStorageLocation = locations.Softshell,
-            HardshellStorageLocation = locations.Hardshell,
+            StorageLocation = string.Join("; ", pendingItems.Select(x => x.InboundStorageLocation).Distinct()),
             CreatedByUserId = _currentUser.UserId,
             Notes = NormalizeOptionalText(request.Notes)
                 ?? "Staff xác nhận đã đưa cua vào Frozen Lot."
@@ -424,7 +439,7 @@ ConfirmHarvestVoucherInboundAsync(
     tokens: new Dictionary<string, string?> { ["targetType"] = "frozen_inbound", ["targetId"] = transaction.Id.ToString() },
     ct: ct);
         return ApiResponse<FrozenStorageTransactionDto>.Ok(
-            MapTransaction(transaction),
+            MapTransaction(transaction) with { Placement = PlacementItems(pendingItems) },
             "Đã xác nhận và tạo phiếu nhập kho, chờ Farm Manager duyệt.");
     }
 
@@ -533,7 +548,7 @@ ConfirmHarvestVoucherInboundAsync(
             item.StockState,
             item.DispatchedAt,
             item.OutboundTransactionId,
-            StorageLocation: item.InboundStorageLocation);
+            StorageLocation: item.InboundStorageLocation, FrozenBinId: item.FrozenBinId);
     }
     //helper//
 

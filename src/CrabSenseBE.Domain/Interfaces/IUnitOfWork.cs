@@ -103,6 +103,8 @@ public interface IUnitOfWork : IDisposable
     IRepository<RailCaptureRequest> RailCaptureRequests { get; }
     IRepository<RailCaptureSchedule> RailCaptureSchedules { get; }
     IRepository<RailCaptureRun> RailCaptureRuns { get; }
+    IRepository<FrozenCabinet> FrozenCabinets { get; }
+    IRepository<FrozenBin> FrozenBins { get; }
     IRepository<FrozenCrabItem> FrozenCrabItems { get; }
     IRepository<FarmManagerAssignment> FarmManagerAssignments { get; }
     IRepository<FarmStaffAssignment> FarmStaffAssignments { get; }

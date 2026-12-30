@@ -13,9 +13,14 @@ public partial class FrozenStorageService
 
     public Task<ApiResponse<Guid>> AssignDispatchAsync(AssignFrozenDispatchRequest request, CancellationToken ct)
     {
-        if (request.IsSoftshell is not bool softshell || request.Lines is not { Count: > 0 } ||
-            request.Lines.Select(x => x.FrozenLotId).Distinct().Count() != request.Lines.Count)
-            throw AppException.BadRequest("Chọn loại cua và mỗi lô chỉ được xuất hiện một lần.");
+        if (request.Lines is not { Count: > 0 } || request.Lines.Any(x => x.Quantity <= 0))
+            throw AppException.BadRequest("Chọn số lượng xuất lớn hơn 0.");
+        var byBin = request.Lines.Any(x => x.BinId.HasValue);
+        if (byBin
+            ? request.Lines.Any(x => !x.BinId.HasValue || !x.IsSoftshell.HasValue || string.IsNullOrWhiteSpace(x.Grade)) ||
+                request.Lines.Select(x => x.BinId).Distinct().Count() != request.Lines.Count
+            : !request.IsSoftshell.HasValue || request.Lines.Select(x => x.FrozenLotId).Distinct().Count() != request.Lines.Count)
+            throw AppException.BadRequest("Cần chọn đúng loại và size; mỗi ngăn chỉ được chọn một lần.");
 
         return _uow.ExecuteSerializableAsync(async token =>
         {
@@ -32,7 +37,15 @@ public partial class FrozenStorageService
                 if (await HasActiveOutboundAsync(lot.Id, token, legacyOnly: true))
                     throw AppException.Conflict("Lô đang được giữ cho phiếu xuất toàn lô.");
                 var stock = await LoadDispatchStockAsync(lot.Id, token);
-                var selection = FrozenDispatchPolicy.Select(stock.Select(x => x.Candidate), softshell, line.Quantity);
+                if (line.BinId is Guid binId)
+                {
+                    await AddBinDispatchLineAsync(request, line, requestId, managerId, scheduledAt, lot, stock, token);
+                    continue;
+                }
+
+                var softshell = request.IsSoftshell!.Value;
+                var selection = FrozenDispatchPolicy.Select(stock.Where(x => !x.Item.FrozenBinId.HasValue)
+                    .Select(x => x.Candidate), softshell, line.Quantity);
                 var ids = selection.Items.Select(x => x.Id).ToHashSet();
                 var chosen = stock.Where(x => ids.Contains(x.Item.Id)).Select(x => x.Item).ToArray();
                 var weight = decimal.Round(chosen.Sum(x => x.WeightGram) / 1000m, 3, MidpointRounding.AwayFromZero);
@@ -98,7 +111,7 @@ public partial class FrozenStorageService
             ? new Dictionary<Guid, string>()
             : (await _uow.Users.FindAsync(user => staffIds.Contains(user.Id), ct))
                 .ToDictionary(user => user.Id, user => user.FullName);
-        var cancelledLotIds = transactions.Where(x => x.Status == FrozenStorageTransactionStatus.Cancelled)
+        var cancelledLotIds = transactions.Where(x => x.Status == FrozenStorageTransactionStatus.Cancelled || x.DispatchBinId.HasValue)
             .Select(x => x.FrozenLotId).Distinct().ToArray();
         var cancelledLotCodes = cancelledLotIds.Length == 0
             ? new Dictionary<Guid, string>()
@@ -110,7 +123,7 @@ public partial class FrozenStorageService
             {
                 var first = group.First();
                 return new FrozenDispatchDto(group.Key, areaId, first.AssignedStaffId!.Value,
-                    first.DispatchIsSoftshell!.Value, first.Status.ToString(),
+                    first.DispatchIsSoftshell == true, first.Status.ToString(),
                     group.Select(x => new FrozenDispatchLineDto(x.Id, x.FrozenLotId,
                         items[x.Id].FirstOrDefault()?.LotCode ?? cancelledLotCodes.GetValueOrDefault(x.FrozenLotId) ?? string.Empty,
                         x.ActualQuantity ?? x.RequestedQuantity,
@@ -119,14 +132,14 @@ public partial class FrozenStorageService
                             items[x.Id].All(item => !string.IsNullOrWhiteSpace(item.InboundStorageLocation)), items[x.Id]
                             .Select(item => new FrozenDispatchItemDto(
                                 item.CrabCode, item.BarcodeValue, item.InboundStorageLocation, item.WeightGram))
-                            .ToArray(), x.TransactionCode)).ToArray(), first.CreatedAt,
+                            .ToArray(), x.TransactionCode, x.DispatchBinId, x.StorageLocation, x.DispatchIsSoftshell, x.DispatchGrade)).ToArray(), first.CreatedAt,
                     staffNames.GetValueOrDefault(first.AssignedStaffId!.Value), first.CancellationReason,
                     first.Status == FrozenStorageTransactionStatus.Completed ? group.Max(x => x.PerformedAt) : null,
                     first.Status == FrozenStorageTransactionStatus.Cancelled ? group.Max(x => x.CancelledAt) : null,
                     first.DispatchScheduledAt, ReadDispatchScheduleHistory(first).Select(change => change with
                     {
                         ChangedByName = staffNames.GetValueOrDefault(change.ChangedByUserId)
-                    }).ToArray());
+                    }).ToArray(), group.Select(x => x.DispatchIsSoftshell).Distinct().Count() > 1);
             }).ToArray();
         return ApiResponse<IReadOnlyList<FrozenDispatchDto>>.Ok(result);
     }
@@ -162,6 +175,9 @@ public partial class FrozenStorageService
                     reserved.Any(x => x.Candidate.IsSoftshell != line.DispatchIsSoftshell))
                     throw AppException.Conflict("Danh sách cua đã giữ không còn đầy đủ.");
 
+                if (line.DispatchBinId.HasValue && reserved.Any(row => !MatchesBinLine(row.Item, row.Candidate, line)))
+                    throw AppException.Conflict("Barcode đã giữ không còn thuộc đúng ngăn, loại hoặc size.");
+
                 var held = reserved.Select(x => x.Candidate).ToArray();
                 var current = stock.Select(x => x.Candidate).ToArray();
                 if (check.GroupChecked && line.DispatchWholeTypeGroup && (stock.Length != lot.Quantity ||
@@ -177,8 +193,11 @@ public partial class FrozenStorageService
                 FrozenDispatchPolicy.ValidateConfirmation(held, line.DispatchWholeTypeGroup,
                     check.GroupChecked, check.Barcodes ?? [], currentAtPositions);
 
+                var actualWeight = line.DispatchBinId.HasValue
+                    ? decimal.Round(reserved.Sum(x => x.Item.WeightGram) / 1000m, 3, MidpointRounding.AwayFromZero)
+                    : line.RequestedWeightKg;
                 var quantity = lot.Quantity - line.RequestedQuantity;
-                var weight = lot.WeightKg - line.RequestedWeightKg;
+                var weight = lot.WeightKg - actualWeight;
                 if (quantity < 0 || weight < 0 || (quantity == 0) != (weight == 0))
                     throw AppException.Conflict("Sổ kho không khớp với số cua đã giữ.");
 
@@ -186,7 +205,7 @@ public partial class FrozenStorageService
                 {
                     FrozenLotId = lot.Id, FrozenStorageTransactionId = line.Id, FarmingAreaId = first.FarmingAreaId,
                     QuantityBefore = lot.Quantity, QuantityAfter = quantity, QuantityDelta = -line.RequestedQuantity,
-                    WeightBeforeKg = lot.WeightKg, WeightAfterKg = weight, WeightDeltaKg = -line.RequestedWeightKg,
+                    WeightBeforeKg = lot.WeightKg, WeightAfterKg = weight, WeightDeltaKg = -actualWeight,
                     PerformedByUserId = actor
                 }, token);
                 lot.Quantity = quantity;
@@ -203,7 +222,7 @@ public partial class FrozenStorageService
 
                 line.Status = FrozenStorageTransactionStatus.Completed;
                 line.ActualQuantity = line.RequestedQuantity;
-                line.ActualWeightKg = line.RequestedWeightKg;
+                line.ActualWeightKg = actualWeight;
                 line.PerformedByUserId = actor;
                 line.PerformedAt = now;
                 line.ConcurrencyVersion++;
@@ -215,6 +234,87 @@ public partial class FrozenStorageService
                 DispatchCompleted, "Đã giao hàng và cập nhật tồn kho.", token);
             await SaveInventoryChangesAsync(token);
             return ApiResponse.Ok("Đã xác nhận xuất kho.");
+        }, ct);
+
+    private static bool MatchesBinLine(FrozenCrabItem item, FrozenDispatchPolicy.Candidate candidate,
+        FrozenStorageTransaction line) => item.FrozenBinId == line.DispatchBinId &&
+        item.FrozenLotId == line.FrozenLotId && item.Grade == line.DispatchGrade &&
+        candidate.IsSoftshell == line.DispatchIsSoftshell && item.StockState == "Available";
+
+    private async Task AddBinDispatchLineAsync(AssignFrozenDispatchRequest request, AssignFrozenDispatchLine line,
+        Guid id, Guid actor, DateTimeOffset at, FrozenLot lot,
+        (FrozenCrabItem Item, FrozenDispatchPolicy.Candidate Candidate)[] stock, CancellationToken ct)
+    {
+        var bin = await _uow.FrozenBins.GetByIdAsync(line.BinId!.Value, ct)
+            ?? throw AppException.NotFound("Ngăn đông");
+        var cabinet = await _uow.FrozenCabinets.GetByIdAsync(bin.CabinetId, ct);
+        if (cabinet?.FarmingAreaId != request.FarmingAreaId)
+            throw AppException.Forbidden("Ngăn không thuộc khu này.");
+        var grade = line.Grade!.Trim().ToUpperInvariant();
+        if (grade != bin.Grade) throw AppException.BadRequest("Size không khớp cấu hình ngăn.");
+        var reservations = await _uow.FrozenStorageTransactions.FindAsync(x =>
+            x.DispatchBinId == bin.Id && x.FrozenLotId == lot.Id && x.DispatchIsSoftshell == line.IsSoftshell &&
+            x.DispatchGrade == grade && x.Status == FrozenStorageTransactionStatus.Approved, ct);
+        var available = stock.Count(x => x.Item.FrozenBinId == bin.Id && x.Item.Grade == grade &&
+            x.Candidate.IsSoftshell == line.IsSoftshell);
+        if (line.Quantity > available - reservations.Sum(x => x.RequestedQuantity))
+            throw AppException.Conflict("Ngăn không còn đủ cua khả dụng đúng loại và size.");
+
+        // Giữ số lượng khi giao. Chỉ gắn cua cụ thể sau khi quét barcode.
+        await _uow.FrozenStorageTransactions.AddAsync(new FrozenStorageTransaction
+        {
+            TransactionCode = NewTransactionCode(FrozenStorageTransactionType.Outbound),
+            Type = FrozenStorageTransactionType.Outbound, Status = FrozenStorageTransactionStatus.Approved,
+            FarmingAreaId = request.FarmingAreaId, FrozenLotId = lot.Id,
+            DispatchRequestId = id, DispatchScheduledAt = at, AssignedStaffId = request.StaffId,
+            DispatchBinId = bin.Id, DispatchGrade = grade, DispatchIsSoftshell = line.IsSoftshell,
+            StorageLocation = BinLabel(cabinet.Name, bin.Name),
+            RequestedQuantity = line.Quantity, ApprovedQuantity = line.Quantity,
+            CreatedByUserId = actor, ApprovedByUserId = actor, ApprovedAt = DateTime.UtcNow
+        }, ct);
+        lot.ConcurrencyVersion++;
+        _uow.FrozenLots.Update(lot);
+    }
+
+    public Task<ApiResponse> ScanDispatchAsync(Guid id, ScanFrozenDispatchRequest request, CancellationToken ct) =>
+        _uow.ExecuteSerializableAsync(async token =>
+        {
+            var line = await _uow.FrozenStorageTransactions.GetByIdAsync(request.TransactionId, token)
+                ?? throw AppException.NotFound("Dòng yêu cầu xuất");
+            if (line.DispatchRequestId != id || !line.DispatchBinId.HasValue)
+                throw AppException.NotFound("Dòng xuất theo ngăn");
+            await _areas.EnsureAsync(line.FarmingAreaId, manage: false, token);
+            if (line.AssignedStaffId != _currentUser.UserId)
+                throw AppException.Forbidden("Chỉ người xử lý được giao mới có thể quét.");
+            if (line.Status != FrozenStorageTransactionStatus.Approved)
+                throw AppException.Conflict("Yêu cầu không còn chờ giao.");
+
+            await LoadDispatchLotAsync(line.FrozenLotId, line.FarmingAreaId, token);
+            var barcode = request.Barcode?.Trim();
+            if (string.IsNullOrEmpty(barcode)) throw AppException.BadRequest("Cần barcode cua.");
+            var stock = await LoadDispatchStockAsync(line.FrozenLotId, token);
+            var row = stock.FirstOrDefault(x => x.Item.BarcodeValue == barcode);
+            if (row.Item is null || !MatchesBinLine(row.Item, row.Candidate, line))
+                throw AppException.BadRequest("Barcode không khớp lô, ngăn, loại hoặc size đang xuất.");
+            if (request.Remove)
+            {
+                if (row.Item.OutboundTransactionId != line.Id) return ApiResponse.Ok();
+                row.Item.OutboundTransactionId = null;
+            }
+            else
+            {
+                if (row.Item.OutboundTransactionId == line.Id) return ApiResponse.Ok();
+                if (row.Item.OutboundTransactionId.HasValue)
+                    throw AppException.Conflict("Cua đã được quét cho yêu cầu khác.");
+                if (stock.Count(x => x.Item.OutboundTransactionId == line.Id) >= line.RequestedQuantity)
+                    throw AppException.Conflict("Dòng này đã quét đủ số lượng.");
+                row.Item.OutboundTransactionId = line.Id;
+            }
+            line.ConcurrencyVersion++;
+            _uow.FrozenStorageTransactions.Update(line);
+            _uow.FrozenCrabItems.Update(row.Item);
+            await SaveInventoryChangesAsync(token);
+            return ApiResponse.Ok();
         }, ct);
 
     public Task<ApiResponse> CancelDispatchAsync(Guid id, CancelFrozenDispatchRequest request, CancellationToken ct)

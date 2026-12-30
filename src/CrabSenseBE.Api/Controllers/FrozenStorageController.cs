@@ -24,6 +24,34 @@ public class FrozenStorageController : ControllerBase
         _service = service;
     }
 
+    [HttpGet("~/api/frozen-cabinets")]
+    public async Task<IActionResult> Cabinets([FromQuery] Guid farmingAreaId, CancellationToken ct)
+        => Ok(await _service.GetCabinetsAsync(farmingAreaId, ct));
+
+    [HttpPost("~/api/frozen-cabinets")]
+    [HttpPut("~/api/frozen-cabinets/{id:guid}")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> SaveCabinet([FromQuery] Guid farmingAreaId, Guid? id,
+        SaveFrozenCabinet request, CancellationToken ct)
+        => Ok(await _service.SaveCabinetAsync(farmingAreaId, id, request, ct));
+
+    [HttpPost("~/api/frozen-cabinets/{cabinetId:guid}/bins")]
+    [HttpPut("~/api/frozen-cabinets/{cabinetId:guid}/bins/{id:guid}")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> SaveBin([FromQuery] Guid farmingAreaId, Guid cabinetId, Guid? id,
+        SaveFrozenBin request, CancellationToken ct)
+        => Ok(await _service.SaveBinAsync(farmingAreaId, cabinetId, id, request, ct));
+
+    [HttpPost("~/api/frozen-storage-transactions/release-placement")]
+    [Authorize(Roles = AppRoles.FarmStaff)]
+    public async Task<IActionResult> ReleasePlacement(ReleaseFrozenPlacementRequest request, CancellationToken ct)
+        => Ok(await _service.ReleasePlacementAsync(request, ct));
+
+    [HttpPost("~/api/frozen-dispatches/{id:guid}/scan")]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
+    public async Task<IActionResult> ScanDispatch(Guid id, ScanFrozenDispatchRequest request, CancellationToken ct)
+        => Ok(await _service.ScanDispatchAsync(id, request, ct));
+
     [HttpPost("~/api/frozen-dispatches")]
     [Authorize(Roles = AppRoles.FarmManager)]
     public async Task<IActionResult> AssignDispatch(AssignFrozenDispatchRequest request, CancellationToken ct)

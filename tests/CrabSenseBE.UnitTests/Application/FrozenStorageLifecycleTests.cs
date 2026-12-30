@@ -52,6 +52,21 @@ public sealed class FrozenStorageLifecycleTests
 
         var uow = new Mock<IUnitOfWork>();
         uow.Setup(unit => unit.FrozenLots).Returns(lots.Object);
+        var cabinets = new Mock<IRepository<FrozenCabinet>>();
+        cabinets.Setup(repo => repo.FindAsync(It.IsAny<Expression<Func<FrozenCabinet, bool>>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<FrozenCabinet>());
+        uow.Setup(unit => unit.FrozenCabinets).Returns(cabinets.Object);
+        var bins = new Mock<IRepository<FrozenBin>>();
+        bins.Setup(repo => repo.FindAsync(It.IsAny<Expression<Func<FrozenBin, bool>>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<FrozenBin>());
+        uow.Setup(unit => unit.FrozenBins).Returns(bins.Object);
+        var items = new Mock<IRepository<FrozenCrabItem>>();
+        items.Setup(repo => repo.FindAsync(It.IsAny<Expression<Func<FrozenCrabItem, bool>>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<FrozenCrabItem>());
+        uow.Setup(unit => unit.FrozenCrabItems).Returns(items.Object);
+        var areas = new Mock<IRepository<FarmingArea>>();
+        areas.Setup(repo => repo.Query()).Returns(Array.Empty<FarmingArea>().AsQueryable());
+        uow.Setup(unit => unit.FarmingAreas).Returns(areas.Object);
         uow.Setup(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(1);
 

@@ -131,6 +131,12 @@ public IRepository<CrabLotStockingSummary>
     private IRepository<CrabMortalityRecord>? _crabMortalityRecords;
     public IRepository<CrabMortalityRecord> CrabMortalityRecords =>
     _crabMortalityRecords ??= new GenericRepository<CrabMortalityRecord>(_context);
+    private IRepository<FrozenCabinet>? _frozenCabinets;
+    private IRepository<FrozenBin>? _frozenBins;
+    public IRepository<FrozenCabinet> FrozenCabinets =>
+        _frozenCabinets ??= new GenericRepository<FrozenCabinet>(_context);
+    public IRepository<FrozenBin> FrozenBins =>
+        _frozenBins ??= new GenericRepository<FrozenBin>(_context);
     private IRepository<FrozenCrabItem>? _frozenCrabItems;
 
     public IRepository<FrozenCrabItem> FrozenCrabItems =>

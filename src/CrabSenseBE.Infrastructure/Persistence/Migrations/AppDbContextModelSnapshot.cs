@@ -3800,6 +3800,79 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.ToTable("FeedingEvents", "be");
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.FrozenBin", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("CabinetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Capacity")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Grade")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Priority")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CabinetId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("FrozenBins", "be");
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.FrozenCabinet", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("FarmingAreaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Priority")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FarmingAreaId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("FrozenCabinets", "be");
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.FrozenCrabItem", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3827,6 +3900,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime>("ExpiryDate")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("FrozenBinId")
+                        .HasColumnType("uuid");
 
                     b.Property<DateTime>("FrozenDate")
                         .HasColumnType("timestamp with time zone");
@@ -3867,6 +3943,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(16)")
                         .HasDefaultValue("Unverified");
 
+                    b.Property<DateTime?>("StockedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -3880,6 +3959,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.HasIndex("CrabId");
+
+                    b.HasIndex("FrozenBinId");
 
                     b.HasIndex("FrozenLotId");
 
@@ -4125,6 +4206,12 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("CreatedByUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("DispatchBinId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DispatchGrade")
+                        .HasColumnType("text");
+
                     b.Property<bool?>("DispatchIsSoftshell")
                         .HasColumnType("boolean");
 
@@ -4206,6 +4293,8 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasColumnType("numeric(12,3)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DispatchBinId");
 
                     b.HasIndex("FrozenLotId");
 
@@ -8955,6 +9044,24 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.FrozenBin", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.FrozenCabinet", null)
+                        .WithMany()
+                        .HasForeignKey("CabinetId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.FrozenCabinet", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.FarmingArea", null)
+                        .WithMany()
+                        .HasForeignKey("FarmingAreaId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.FrozenCrabItem", b =>
                 {
                     b.HasOne("CrabSenseBE.Domain.Entities.Crab", "Crab")
@@ -8962,6 +9069,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .HasForeignKey("CrabId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.FrozenBin", null)
+                        .WithMany()
+                        .HasForeignKey("FrozenBinId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("CrabSenseBE.Domain.Entities.FrozenLot", "FrozenLot")
                         .WithMany()
@@ -9045,6 +9157,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.FrozenStorageTransaction", b =>
                 {
+                    b.HasOne("CrabSenseBE.Domain.Entities.FrozenBin", null)
+                        .WithMany()
+                        .HasForeignKey("DispatchBinId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("CrabSenseBE.Domain.Entities.FarmingArea", "FarmingArea")
                         .WithMany()
                         .HasForeignKey("FarmingAreaId")
