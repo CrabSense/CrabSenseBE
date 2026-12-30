@@ -121,13 +121,13 @@ public sealed class KiosksController : ControllerBase
             }
             if (scope is null)
                 throw AppException.Forbidden("Lệnh ghép không hợp lệ.");
-            return await _kiosks.BindPreparedDeviceAsync(scope, request.Mac, ct, request.ReuseOwnerId);
+            return await _kiosks.BindPreparedDeviceAsync(scope, request.Mac, ct, request.ReuseOwnerId, request.ReplaceTargetMac);
         });
 
     private static ITimeLimitedDataProtector DeviceBindingProtector(IDataProtectionProvider protection) =>
         protection.CreateProtector("CrabSense.DeviceBinding.v1").ToTimeLimitedDataProtector();
 
-    public sealed record BindPreparedDeviceRequest(string Ticket, string? Mac, Guid? ReuseOwnerId = null);
+    public sealed record BindPreparedDeviceRequest(string Ticket, string? Mac, Guid? ReuseOwnerId = null, string? ReplaceTargetMac = null);
 
     [HttpPost("{id:guid}/rail-registration-ticket")]
     [Authorize(Roles = AppRoles.FarmManageWithPlatform)]
