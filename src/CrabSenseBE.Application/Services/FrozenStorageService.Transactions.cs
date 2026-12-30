@@ -20,7 +20,8 @@ public partial class FrozenStorageService
     {
         // Dùng cùng kiểm tra quyền theo khu như khi xử lý giao dịch.
         var transaction = await GetTransactionAsync(id, ct);
-        return ApiResponse<FrozenStorageTransactionDto>.Ok(MapTransaction(transaction));
+        var rows = await MapTransactionsWithInboundDeadlineAsync([transaction], ct);
+        return ApiResponse<FrozenStorageTransactionDto>.Ok(rows[0]);
     }
 
     public async Task<ApiResponse<IEnumerable<FrozenStorageTransactionDto>>> GetTransactionsAsync(
@@ -47,16 +48,45 @@ public partial class FrozenStorageService
                     x.Status == FrozenStorageTransactionStatus.Approved) == open);
             var rows = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
                 .Skip(offset).Take(filter.PageSize).ToListAsync(ct);
-            return ApiResponse<IEnumerable<FrozenStorageTransactionDto>>.Ok(rows.Select(MapTransaction).ToList());
+            return ApiResponse<IEnumerable<FrozenStorageTransactionDto>>.Ok(
+                await MapTransactionsWithInboundDeadlineAsync(rows, ct));
         }
         var transactions = (await _uow.FrozenStorageTransactions.GetAllAsync(ct))
             .Where(item => item.DispatchRequestId == null ||
                 item.Status == FrozenStorageTransactionStatus.Completed)
             .Where(item => allowed is null || allowed.Contains(item.FarmingAreaId))
             .OrderByDescending(item => item.CreatedAt)
-            .Select(MapTransaction)
             .ToList();
-        return ApiResponse<IEnumerable<FrozenStorageTransactionDto>>.Ok(transactions);
+        return ApiResponse<IEnumerable<FrozenStorageTransactionDto>>.Ok(
+            await MapTransactionsWithInboundDeadlineAsync(transactions, ct));
+    }
+
+    private async Task<List<FrozenStorageTransactionDto>> MapTransactionsWithInboundDeadlineAsync(
+        IReadOnlyList<FrozenStorageTransaction> transactions, CancellationToken ct)
+    {
+        var ids = transactions.Where(row => row.Type == FrozenStorageTransactionType.Inbound)
+            .Select(row => row.HarvestVoucherId).OfType<Guid>().Distinct().ToArray();
+        if (ids.Length == 0) return transactions.Select(MapTransaction).ToList();
+
+        var vouchers = (await _uow.HarvestVouchers.FindAsync(voucher => ids.Contains(voucher.Id), ct))
+            .ToDictionary(voucher => voucher.Id);
+        var lines = (await _uow.HarvestLines.FindAsync(line => ids.Contains(line.HarvestVoucherId), ct))
+            .ToLookup(line => line.HarvestVoucherId);
+        var assignmentDeadlines = await FrozenInboundDeadline.AssignmentDeadlinesAsync(
+            _uow, lines.SelectMany(group => group), ct);
+        return transactions.Select(row =>
+        {
+            var dto = MapTransaction(row);
+            if (row.Type != FrozenStorageTransactionType.Inbound || row.HarvestVoucherId is not Guid id
+                || !vouchers.TryGetValue(id, out var voucher) || voucher.FarmingAreaId != row.FarmingAreaId)
+                return dto;
+            var deadline = FrozenInboundDeadline.Calculate(voucher, lines[id], assignmentDeadlines);
+            return dto with
+            {
+                InboundDeadlineUtc = deadline,
+                InboundSubmittedLate = FrozenInboundDeadline.IsLate(row.CreatedAt, deadline),
+            };
+        }).ToList();
     }
 
     public async Task<ApiResponse<FrozenStorageTransactionDto>> CreateTransactionAsync(

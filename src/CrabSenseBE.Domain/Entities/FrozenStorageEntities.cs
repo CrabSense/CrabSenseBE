@@ -44,6 +44,8 @@ public class FrozenLot : BaseEntity
 /// <summary>Phiếu nhập hoặc xuất kho, tách khỏi bản ghi lô đông.</summary>
 public class FrozenStorageTransaction : BaseEntity
 {
+    public DateTimeOffset? DispatchScheduledAt { get; set; }
+    public string? DispatchScheduleHistory { get; set; }
     public string TransactionCode { get; set; } = string.Empty;
     public Guid FrozenLotId { get; set; }
     public Guid? HarvestVoucherId { get; set; }

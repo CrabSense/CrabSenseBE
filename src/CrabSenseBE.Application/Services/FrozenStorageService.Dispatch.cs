@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.DTOs.FrozenStorage;
 using CrabSenseBE.Domain.Entities;
@@ -22,6 +23,8 @@ public partial class FrozenStorageService
             var managerId = _currentUser.UserId;
             await EnsureDispatchStaffAsync(managerId, request.StaffId, request.FarmingAreaId, token);
 
+            var scheduledAt = request.ScheduledAt?.ToUniversalTime() ?? DateTimeOffset.UtcNow.AddDays(1);
+            EnsureFutureDispatchSchedule(scheduledAt);
             var requestId = Guid.NewGuid();
             foreach (var line in request.Lines.OrderBy(x => x.FrozenLotId))
             {
@@ -45,6 +48,7 @@ public partial class FrozenStorageService
                     FarmingAreaId = request.FarmingAreaId,
                     FrozenLotId = lot.Id,
                     DispatchRequestId = requestId,
+                    DispatchScheduledAt = scheduledAt,
                     AssignedStaffId = request.StaffId,
                     DispatchIsSoftshell = softshell,
                     DispatchWholeTypeGroup = selection.WholeTypeGroup && stock.Length == lot.Quantity &&
@@ -68,7 +72,7 @@ public partial class FrozenStorageService
             }
 
             await AddDispatchNotificationAsync(request.StaffId, request.FarmingAreaId, requestId,
-                DispatchAssigned, "Bạn có yêu cầu xuất kho đông lạnh mới.", token);
+                DispatchAssigned, $"Bạn có yêu cầu xuất kho đông lạnh mới. Hẹn giao lúc {DispatchTimeLabel(scheduledAt)}.", token);
             await SaveInventoryChangesAsync(token);
             return ApiResponse<Guid>.Ok(requestId);
         }, ct);
@@ -87,7 +91,9 @@ public partial class FrozenStorageService
         var items = (await _uow.FrozenCrabItems.FindAsync(x =>
             x.OutboundTransactionId.HasValue && ids.Contains(x.OutboundTransactionId.Value), ct))
             .ToLookup(x => x.OutboundTransactionId);
-        var staffIds = transactions.Select(x => x.AssignedStaffId).OfType<Guid>().Distinct().ToArray();
+        var staffIds = transactions.Select(x => x.AssignedStaffId).OfType<Guid>()
+            .Concat(transactions.SelectMany(ReadDispatchScheduleHistory).Select(change => change.ChangedByUserId))
+            .Distinct().ToArray();
         var staffNames = staffIds.Length == 0
             ? new Dictionary<Guid, string>()
             : (await _uow.Users.FindAsync(user => staffIds.Contains(user.Id), ct))
@@ -116,7 +122,11 @@ public partial class FrozenStorageService
                             .ToArray(), x.TransactionCode)).ToArray(), first.CreatedAt,
                     staffNames.GetValueOrDefault(first.AssignedStaffId!.Value), first.CancellationReason,
                     first.Status == FrozenStorageTransactionStatus.Completed ? group.Max(x => x.PerformedAt) : null,
-                    first.Status == FrozenStorageTransactionStatus.Cancelled ? group.Max(x => x.CancelledAt) : null);
+                    first.Status == FrozenStorageTransactionStatus.Cancelled ? group.Max(x => x.CancelledAt) : null,
+                    first.DispatchScheduledAt, ReadDispatchScheduleHistory(first).Select(change => change with
+                    {
+                        ChangedByName = staffNames.GetValueOrDefault(change.ChangedByUserId)
+                    }).ToArray());
             }).ToArray();
         return ApiResponse<IReadOnlyList<FrozenDispatchDto>>.Ok(result);
     }
@@ -202,7 +212,7 @@ public partial class FrozenStorageService
 
             // Nếu một dòng lỗi, giao dịch hủy toàn bộ biến động và thông báo.
             await AddDispatchNotificationAsync(first.CreatedByUserId, first.FarmingAreaId, id,
-                DispatchCompleted, "Staff đã giao hàng và tồn kho đã được cập nhật.", token);
+                DispatchCompleted, "Đã giao hàng và cập nhật tồn kho.", token);
             await SaveInventoryChangesAsync(token);
             return ApiResponse.Ok("Đã xác nhận xuất kho.");
         }, ct);
@@ -284,6 +294,51 @@ public partial class FrozenStorageService
         }, ct);
     }
 
+    public Task<ApiResponse> RescheduleDispatchAsync(Guid id, RescheduleFrozenDispatchRequest request, CancellationToken ct) =>
+        _uow.ExecuteSerializableAsync(async token =>
+        {
+            var lines = await LoadDispatchForChangeAsync(id, request.ExpectedStaffId, token);
+            var first = lines[0];
+            var scheduledAt = request.ScheduledAt.ToUniversalTime();
+            if (lines.Any(line => line.DispatchScheduledAt != request.ExpectedScheduledAt))
+                throw AppException.Conflict("Giờ hẹn đã thay đổi. Hãy tải lại.");
+            EnsureFutureDispatchSchedule(scheduledAt);
+            if (scheduledAt == first.DispatchScheduledAt) return ApiResponse.Ok("Giờ hẹn chưa thay đổi.");
+
+            // Cùng một giờ hẹn cho mọi dòng lô. Không thay đổi danh sách cua đã giữ.
+            var actor = _currentUser.UserId;
+            var history = ReadDispatchScheduleHistory(first).Append(new FrozenDispatchScheduleChange(
+                first.DispatchScheduledAt, scheduledAt, actor, DateTimeOffset.UtcNow));
+            var audit = JsonSerializer.Serialize(history);
+            foreach (var line in lines)
+            {
+                line.DispatchScheduledAt = scheduledAt;
+                line.DispatchScheduleHistory = audit;
+                line.ConcurrencyVersion++;
+                _uow.FrozenStorageTransactions.Update(line);
+            }
+
+            if (request.ExpectedStaffId != actor)
+                await AddDispatchNotificationAsync(request.ExpectedStaffId, first.FarmingAreaId, id,
+                    "frozen_dispatch_rescheduled", $"Giờ hẹn giao mới: {DispatchTimeLabel(scheduledAt)}.", token);
+            await SaveInventoryChangesAsync(token);
+            return ApiResponse.Ok("Đã đổi giờ hẹn giao.");
+        }, ct);
+
+    internal static FrozenDispatchScheduleChange[] ReadDispatchScheduleHistory(FrozenStorageTransaction line) =>
+        line.DispatchScheduleHistory is { } history
+            ? JsonSerializer.Deserialize<FrozenDispatchScheduleChange[]>(history) ?? []
+            : [];
+
+    internal static string DispatchTimeLabel(DateTimeOffset at) =>
+        at.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm") + " (giờ Việt Nam)";
+
+    private static void EnsureFutureDispatchSchedule(DateTimeOffset scheduledAt)
+    {
+        if (scheduledAt <= DateTimeOffset.UtcNow)
+            throw AppException.BadRequest("Giờ hẹn giao phải ở tương lai.");
+    }
+
     private async Task<FrozenStorageTransaction[]> LoadDispatchForChangeAsync(
         Guid id, Guid expectedStaffId, CancellationToken ct)
     {
@@ -300,6 +355,8 @@ public partial class FrozenStorageService
 
     private async Task EnsureDispatchStaffAsync(Guid managerId, Guid staffId, Guid areaId, CancellationToken ct)
     {
+        if (staffId == managerId && (await _areas.CurrentUserAsync(ct)) is { IsActive: true, Role: UserRole.FarmManager })
+            return;
         var staff = await _uow.Users.GetByIdAsync(staffId, ct);
         if (staff is not { IsActive: true, Role: UserRole.FarmStaff } ||
             !await _uow.FarmStaffAssignments.AnyAsync(x => x.ManagerUserId == managerId &&

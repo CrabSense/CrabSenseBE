@@ -44,8 +44,14 @@ public class FrozenStorageController : ControllerBase
     public async Task<IActionResult> ReassignDispatch(Guid id, ReassignFrozenDispatchRequest request, CancellationToken ct)
         => Ok(await _service.ReassignDispatchAsync(id, request, ct));
 
+
+    [HttpPost("~/api/frozen-dispatches/{id:guid}/reschedule")]
+    [Authorize(Roles = AppRoles.FarmManager)]
+    public async Task<IActionResult> RescheduleDispatch(Guid id, RescheduleFrozenDispatchRequest request, CancellationToken ct)
+        => Ok(await _service.RescheduleDispatchAsync(id, request, ct));
+
     [HttpPost("~/api/frozen-dispatches/{id:guid}/confirm")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmManager + "," + AppRoles.FarmStaff)]
     public async Task<IActionResult> ConfirmDispatch(Guid id, ConfirmFrozenDispatchRequest request, CancellationToken ct)
         => Ok(await _service.ConfirmDispatchAsync(id, request, ct));
 
