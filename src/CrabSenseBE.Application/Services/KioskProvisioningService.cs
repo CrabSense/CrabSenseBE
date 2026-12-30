@@ -668,6 +668,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                     throw new RailBoardInUseException(owner.Id, true,
                         $"Mạch đang thuộc {label}. Xác nhận vô hiệu hóa hồ sơ cũ và chuyển MAC sang {device.DeviceCode}.");
                 await EnsureRailIdleAsync(owner, device, token);
+                await TransferDeviceSensorsAsync(owner, device, token);
                 owner.CredentialHash = null;
                 owner.PendingSecret = null;
                 ResetRailConnection(owner, null);
@@ -680,6 +681,35 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             await _uow.SaveChangesAsync(token);
             return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
         }, ct);
+
+    private async Task TransferDeviceSensorsAsync(Device owner, Device target, CancellationToken ct)
+    {
+        // A confirmed move of the same physical RAS controller keeps its sensor
+        // records and history. RailCam and cross-area moves have different wiring.
+        if (owner.FarmingAreaId != target.FarmingAreaId ||
+            !string.Equals(target.DeviceType, "esp32-ras", StringComparison.OrdinalIgnoreCase) ||
+            !(string.Equals(owner.DeviceType, "esp32", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(owner.DeviceType, "esp32-ras", StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        var sensors = await _uow.Sensors.FindAsync(s => s.DeviceId == owner.Id, ct);
+        foreach (var sensor in sensors)
+        {
+            if (sensor.FarmingAreaId is Guid sensorArea && sensorArea != target.FarmingAreaId)
+                throw AppException.Conflict($"Sensor {sensor.SensorCode} thuộc khu khác; kiểm tra cấu hình trước khi chuyển mạch.");
+
+            sensor.DeviceId = target.Id;
+            sensor.ControllerPortId = null;
+            sensor.BusPortId = null;
+            sensor.BusAddress = null;
+            sensor.BusRegister = null;
+            sensor.LastSeenAt = null;
+            sensor.ConfigurationVersion++;
+            sensor.AppliedConfigurationVersion = null;
+            sensor.LastConfigurationAppliedAt = null;
+            _uow.Sensors.Update(sensor);
+        }
+    }
 
     public async Task<RailBindingScope> GetAutomaticRailBindingScopeAsync(Guid kioskId, CancellationToken ct = default)
     {

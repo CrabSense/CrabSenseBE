@@ -66,6 +66,13 @@ public sealed class KioskProvisioningScopeTests
             EdgeState = "Approved", CredentialHash = "old-key", PendingSecret = "old-secret",
             KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
         };
+        var sensor = new Sensor
+        {
+            DeviceId = old.Id, FarmingAreaId = kiosk.FarmingAreaId, SensorCode = "float_1",
+            ControllerPortId = Guid.NewGuid(), LastSeenAt = DateTime.UtcNow,
+            ConfigurationVersion = 1, AppliedConfigurationVersion = 1,
+            LastConfigurationAppliedAt = DateTime.UtcNow
+        };
         var inventory = new[] { profile, old };
         var kiosks = new Mock<IRepository<FarmKiosk>>();
         kiosks.Setup(repo => repo.GetByIdAsync(kiosk.Id, It.IsAny<CancellationToken>())).ReturnsAsync(kiosk);
@@ -77,10 +84,15 @@ public sealed class KioskProvisioningScopeTests
         commands.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<EdgeCommand, bool>>>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
         var rails = new Mock<IRepository<CameraRail>>();
         rails.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CameraRail, bool>>>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        var sensors = new Mock<IRepository<Sensor>>();
+        sensors.Setup(repo => repo.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Sensor, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Sensor, bool>> filter, CancellationToken _) =>
+                new[] { sensor }.Where(filter.Compile()).ToArray());
         uow.Setup(unit => unit.FarmKiosks).Returns(kiosks.Object);
         uow.Setup(unit => unit.Devices).Returns(devices.Object);
         uow.Setup(unit => unit.EdgeCommands).Returns(commands.Object);
         uow.Setup(unit => unit.CameraRails).Returns(rails.Object);
+        uow.Setup(unit => unit.Sensors).Returns(sensors.Object);
         uow.Setup(unit => unit.ExecuteSerializableAsync(It.IsAny<Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>>>(), It.IsAny<CancellationToken>()))
             .Returns((Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>> operation, CancellationToken token) => operation(token));
 
@@ -90,6 +102,7 @@ public sealed class KioskProvisioningScopeTests
         Assert.True(prompt.CanReuse);
         Assert.Equal(old.Id, prompt.OwnerId);
         Assert.Equal("Approved", old.EdgeState);
+        Assert.Equal(old.Id, sensor.DeviceId);
 
         await service.BindPreparedDeviceAsync(scope, old.MacAddress!, reuseOwnerId: old.Id);
         Assert.Equal("Revoked", old.EdgeState);
@@ -97,6 +110,15 @@ public sealed class KioskProvisioningScopeTests
         Assert.Null(old.CredentialHash);
         Assert.Null(old.PendingSecret);
         Assert.Equal("68:FE:71:16:A5:18", profile.MacAddress);
+        Assert.Equal(oldType == "esp32" ? profile.Id : old.Id, sensor.DeviceId);
+        if (oldType == "esp32")
+        {
+            Assert.Null(sensor.ControllerPortId);
+            Assert.Null(sensor.LastSeenAt);
+            Assert.Null(sensor.AppliedConfigurationVersion);
+            Assert.Equal(2, sensor.ConfigurationVersion);
+            sensors.Verify(repo => repo.Update(sensor), Times.Once);
+        }
     }
 
     [Fact]

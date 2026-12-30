@@ -111,7 +111,8 @@ public class IotService : IIotService
             if (!fresh) return ApiResponse.Ok("Historical sensor data saved; automation not evaluated.");
             await _alerts.ClearAsync("sensor_read_error","Sensor",sensor.Id.ToString("N"),ct);
             await _alerts.EvaluateMeasurementAsync(sensor, req.Value, ct);
-            if (sensor.SensorCode.StartsWith("float_", StringComparison.Ordinal))
+            if (string.Equals(sensor.SensorType, "Float", StringComparison.OrdinalIgnoreCase)
+                || sensor.SensorCode.StartsWith("float_", StringComparison.Ordinal))
                 await EvaluateTanksAsync(
                     sensor, req.Value, measurement.MeasuredAt, ct);
             if (sensor.DeviceId is Guid deviceId)
@@ -415,7 +416,7 @@ public class IotService : IIotService
         // foreign sensor cannot leave an earlier item partially persisted.
         foreach (var item in list)
             _ = await RequireIngestOwnershipAsync(
-                item, authenticatedDeviceId, authenticatedDeviceCode, ct);
+                item, authenticatedDeviceId, authenticatedDeviceCode, ct, registerMissing: false);
 
         var results = new List<SensorDataBatchItemResult>(list.Count);
         for (var index = 0; index < list.Count; index++)
@@ -452,7 +453,8 @@ public class IotService : IIotService
         SensorDataRequest req,
         Guid authenticatedDeviceId,
         string authenticatedDeviceCode,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool registerMissing = true)
     {
         if (authenticatedDeviceId == Guid.Empty
             || string.IsNullOrWhiteSpace(authenticatedDeviceCode))
@@ -477,8 +479,52 @@ public class IotService : IIotService
 
         var sensorCode = req.SensorCode.Trim();
         var sensor = await _uow.Sensors.FirstOrDefaultAsync(
-            item => item.SensorCode == sensorCode, ct)
-            ?? throw AppException.NotFound(
+            item => item.SensorCode == sensorCode, ct);
+        if (sensor is null && RasSensorSpec(device, sensorCode) is { } spec)
+        {
+            if (!string.Equals(req.Unit?.Trim(), spec.Unit, StringComparison.OrdinalIgnoreCase))
+                throw AppException.BadRequest("Measurement unit differs from sensor unit.");
+
+            // A confirmed MAC transfer keeps the old sensor IDs, location mapping and
+            // measurements. Accept its old code only when it belongs to this device.
+            var matches = (await _uow.Sensors.FindAsync(
+                item => item.DeviceId == device.Id &&
+                    (item.SensorCode == spec.RawCode ||
+                     item.SensorCode.EndsWith("_" + spec.RawCode)), ct)).ToArray();
+            if (matches.Length > 1)
+                throw AppException.Conflict("Mạch có nhiều cảm biến cùng kênh; kiểm tra cấu hình cảm biến.");
+            sensor = matches.SingleOrDefault();
+            if (sensor is null)
+            {
+                var waterSystems = device.FarmingAreaId is Guid areaId
+                    ? (await _uow.WaterSystems.FindAsync(
+                        item => item.FarmingAreaId == areaId && item.IsActive, ct)).ToArray()
+                    : [];
+                sensor = new Sensor
+                {
+                    DeviceId = device.Id,
+                    FarmingAreaId = device.FarmingAreaId,
+                    WaterSystemId = waterSystems.Length == 1 ? waterSystems[0].Id : null,
+                    SensorCode = sensorCode,
+                    SensorType = spec.Type,
+                    Unit = spec.Unit,
+                    Name = spec.RawCode,
+                    SourceType = "esp32-ras",
+                    IsActive = true
+                };
+                if (registerMissing)
+                {
+                    await _uow.Sensors.AddAsync(sensor, ct);
+                    try { await _uow.SaveChangesAsync(ct); }
+                    catch (DbUpdateException)
+                    {
+                        throw AppException.Conflict("Cảm biến vừa được đăng ký bởi yêu cầu khác; gửi lại dữ liệu.");
+                    }
+                }
+            }
+        }
+        if (sensor is null)
+            throw AppException.NotFound(
                 $"Sensor '{sensorCode}' — register it through the technical configuration API.");
         if (sensor.DeviceId != authenticatedDeviceId)
             throw AppException.Forbidden("Sensor không thuộc thiết bị đã xác thực.");
@@ -494,6 +540,22 @@ public class IotService : IIotService
                 throw AppException.Conflict("Sensor binding is no longer present in controller inventory.");
         }
         return (device, sensor);
+    }
+
+    private static (string RawCode, string Type, string Unit)? RasSensorSpec(Device device, string sensorCode)
+    {
+        if (device.DeviceType is not ("esp32" or "esp32-ras") ||
+            !(device.DeviceCode.StartsWith("CTRL-", StringComparison.OrdinalIgnoreCase) ||
+              device.DeviceCode.StartsWith("CrabSense-", StringComparison.OrdinalIgnoreCase)) ||
+            !sensorCode.StartsWith(device.DeviceCode + "_", StringComparison.Ordinal))
+            return null;
+        var rawCode = sensorCode[(device.DeviceCode.Length + 1)..];
+        if (rawCode is "float_1" or "float_2" or "float_3" or "float_4")
+            return (rawCode, "Float", "state");
+        var meter = MeterSpec(rawCode);
+        return rawCode.StartsWith("meter_", StringComparison.Ordinal) && meter is { } spec
+            ? (rawCode, spec.Type, spec.Unit)
+            : null;
     }
 
     public async Task<ApiResponse<PagedResult<SensorDataDto>>> GetSensorDataAsync(
