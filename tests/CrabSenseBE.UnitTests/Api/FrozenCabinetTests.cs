@@ -91,9 +91,19 @@ public sealed partial class FrozenStoragePermissionTests
         Assert.Equal(("XL", 10), (Assert.Single(_bins).Grade, _bins[0].Capacity));
     }
 
-    [Fact]
-    public async Task Managed_inbound_fills_matching_bin_and_keeps_types_and_grades_separate()
+    private bool _hasHarvestTransaction;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Managed_inbound_fills_matching_bin_and_keeps_types_and_grades_separate(bool inTransaction)
     {
+        var method = typeof(CrabSenseBE.Api.Controllers.FrozenStorageController)
+            .GetMethod("ConfirmHarvestVoucherInbound")!;
+        Assert.True(Assert.Single(method.GetCustomAttributes(
+            typeof(CrabSenseBE.Api.Controllers.HarvestMutationAttribute), false)
+            .Cast<CrabSenseBE.Api.Controllers.HarvestMutationAttribute>()).Serializable);
+        _hasHarvestTransaction = inTransaction;
         _lotA.IsOpenForInbound = true;
         var cabinet = new FrozenCabinet { FarmingAreaId = AreaA, Name = "Tủ A" };
         _cabinets.Add(cabinet);
@@ -121,6 +131,7 @@ public sealed partial class FrozenStoragePermissionTests
 
         Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl, send)).Status);
         var receipt = Assert.Single(_transactions);
+        _hasHarvestTransaction = false;
         Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmManager, ManagerA,
             $"/api/frozen-storage-transactions/{receipt.Id}/approve", new { })).Status);
         Assert.Equal(4, _lotA.Quantity);
