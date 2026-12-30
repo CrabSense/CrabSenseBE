@@ -49,8 +49,13 @@ public sealed partial class CrabLotStockingService
                 ClearStockingHold(box);
                 _uow.Boxes.Update(box);
             }
-            var holdId = Guid.NewGuid();
-            var expiresAt = DateTime.UtcNow.AddMinutes(2 * request.Quantity);
+            var holdId = request.ActiveSession && previous.Count > 0
+                ? request.ReplaceHoldId!.Value
+                : Guid.NewGuid();
+            // Active forms renew the lease. This timeout only releases abandoned sessions.
+            var expiresAt = request.ActiveSession
+                ? DateTime.UtcNow.AddSeconds(75)
+                : DateTime.UtcNow.AddMinutes(2 * request.Quantity);
             foreach (var box in boxes)
             {
                 box.StockingHoldId = holdId;

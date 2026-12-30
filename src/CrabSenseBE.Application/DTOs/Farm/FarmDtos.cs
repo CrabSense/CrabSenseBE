@@ -297,7 +297,10 @@ public record FarmAvailabilityDto(
     AvailableBoxDto? SuggestedNextEmptyBox,
     IReadOnlyList<AvailableBoxDto> EmptyBoxes,
     IReadOnlyList<RowAvailabilityDto> Rows,
-    int UnavailableBoxCount = 0);
+    int UnavailableBoxCount = 0)
+{
+    public IReadOnlyList<AvailableBoxDto> ProcessingBoxes { get; init; } = [];
+}
 
 /// <summary>Box list filter. PageSize null = GET ALL.</summary>
 public record BoxFilter(
