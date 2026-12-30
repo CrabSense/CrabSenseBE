@@ -50,6 +50,7 @@ public record CrabLotDto(
     public int? StockingAreasCompleted { get; init; }
     public long? ActualReceivedQuantity { get; init; }
     public long? InspectionDeadQuantity { get; init; }
+    public int? ApprovedStockingShortfallQuantity { get; init; }
 }
 
 public record AdjustCrabLotAreaPlanRequest(uint? ExpectedLotVersion, IReadOnlyList<CrabLotAreaPlanDto> AreaPlan);

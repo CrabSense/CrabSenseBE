@@ -1186,6 +1186,8 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
         return response;
     }
 
+    response = response with { ApprovedStockingShortfallQuantity = 0 };
+
     // Count all registered crabs, independently of their
     // lifecycle status and current physical box assignment.
     var registeredQuantity =
@@ -1345,6 +1347,7 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
 
     return response with
     {
+        ApprovedStockingShortfallQuantity = reduction,
         InboundStage = InboundLotStage.Resolve(lot.Status, response.AreaPlan, stockingAssignments, acceptedInspection.TargetQuantity),
         StockingAreasTotal = InboundLotStage.RequiredAreas(response.AreaPlan, stockingAssignments, acceptedInspection.TargetQuantity).Count,
         StockingAreasCompleted = stockingAssignments.Count(assignment => assignment.Status == CrabLotStockingAssignmentStatus.Completed),

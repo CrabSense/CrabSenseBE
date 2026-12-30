@@ -414,7 +414,7 @@ public class CrabsController : ControllerBase
         => Ok(await _service.GetNextCrabCodeAsync(ct));
 
     /// <summary>
-    /// [CREATE] Upload crab photos to S3. Returns public URLs.
+    /// [CREATE] Upload registration photos to the inbound store. Returns authorized media URLs.
     /// Call this first, then POST /api/crabs with imageUrls. Or POST /api/crabs/{id}/images after create.
     /// Form field: files (multiple).
     /// </summary>
@@ -426,7 +426,8 @@ public class CrabsController : ControllerBase
         [FromForm] List<IFormFile>? files,
         IFormFile? file,
         CancellationToken ct = default)
-        => Ok(await _images.UploadAsync(ToImageFiles(files, file), crabId: null, harvestVoucherId: null, TryGetUserId(), ct));
+        => Ok(await _images.UploadAsync(ToImageFiles(files, file), crabId: null, harvestVoucherId: null,
+            TryGetUserId(), ct));
 
     /// <summary>[READ] Get crab by id</summary>
     [HttpGet("{id:guid}")]

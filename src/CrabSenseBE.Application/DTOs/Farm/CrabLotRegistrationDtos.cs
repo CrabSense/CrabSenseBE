@@ -29,7 +29,7 @@ public sealed class RegisterCrabLotCrabsRequest
 
 public sealed record HoldStockingBoxesRequest(
     uint ExpectedLotVersion, long ExpectedAssignmentVersion, int Quantity,
-    IReadOnlyList<Guid>? BoxIds = null, Guid? ReplaceHoldId = null);
+    IReadOnlyList<Guid>? BoxIds = null, Guid? ReplaceHoldId = null, bool ActiveSession = false);
 
 public sealed record StockingHeldBoxDto(
     Guid Id, string Code, Guid FarmingAreaId, Guid FarmingRowId, string Status);
