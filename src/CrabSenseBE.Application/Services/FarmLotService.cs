@@ -647,6 +647,7 @@ public Task<ApiResponse<CrabLotDto>> CreateLotAsync(
     links) with
 {
     AreaPlan = automaticPlan,
+    InboundStage = "PENDING_INSPECTION",
     RegistrationTargetQuantity = deferPlan ? null : Math.Max(0, lot.Quantity - lot.DeadOnArrival),
     RegisteredQuantity = 0,
     RemainingQuantity = deferPlan ? null : Math.Max(0, lot.Quantity - lot.DeadOnArrival)
@@ -1206,6 +1207,33 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
             ct))
         .ToList();
 
+    if (CrabLotStatuses.Normalize(lot.Status) == CrabLotStatuses.Cancelled)
+    {
+        var inspectionAssignments = await _uow.CrabLotInspectionAssignments.FindAsync(
+            assignment => assignment.CrabLotId == lot.Id, ct);
+        var inspectionIds = inspectionAssignments.Select(assignment => assignment.Id).ToArray();
+        if (inspectionIds.Length > 0)
+        {
+            var reports = await _uow.CrabLotInspectionReports.FindAsync(report =>
+                inspectionIds.Contains(report.InspectionAssignmentId) &&
+                report.Status == CrabLotInspectionReportStatus.Accepted, ct);
+            var latest = reports.OrderByDescending(report => report.CreatedAt).FirstOrDefault();
+            if (latest?.StockingQuantity == 0)
+                response = response with { InboundStage = "REJECTED" };
+        }
+        if (response.InboundStage is null)
+        {
+            var areaInspections = (await _uow.CrabLotAreaInspections.FindAsync(
+                inspection => inspection.CrabLotId == lot.Id, ct)).ToArray();
+            if (areaInspections.Any(inspection => inspection.Disposition == "RejectLot") ||
+                (areaInspections.Length > 0 && areaInspections.All(inspection =>
+                    inspection.Status == "Accepted" && inspection.AcceptedLiveQuantity == 0)))
+                response = response with { InboundStage = "REJECTED" };
+        }
+    }
+
+    response = response with { InboundStage = response.InboundStage ?? InboundLotStage.Resolve(lot.Status) };
+
     // No stocking assignment exists yet.
     if (stockingAssignments.Count == 0)
     {
@@ -1214,6 +1242,9 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
             var inspection = await new CrabLotAcceptedInspectionResolver(_uow).ResolveAsync(lot, ct);
             return response with
             {
+                InboundStage = InboundLotStage.Resolve(lot.Status, response.AreaPlan, stockingAssignments, inspection.TargetQuantity),
+                StockingAreasTotal = response.AreaPlan?.Count(area => area.Quantity > 0) ?? 0,
+                StockingAreasCompleted = 0,
                 RegistrationTargetQuantity = inspection.TargetQuantity,
                 RegisteredQuantity = registeredQuantity,
                 RemainingQuantity = inspection.TargetQuantity - registeredQuantity
@@ -1314,6 +1345,9 @@ private async Task<CrabLotDto> PopulateRegistrationProgressAsync(
 
     return response with
     {
+        InboundStage = InboundLotStage.Resolve(lot.Status, response.AreaPlan, stockingAssignments, acceptedInspection.TargetQuantity),
+        StockingAreasTotal = InboundLotStage.RequiredAreas(response.AreaPlan, stockingAssignments, acceptedInspection.TargetQuantity).Count,
+        StockingAreasCompleted = stockingAssignments.Count(assignment => assignment.Status == CrabLotStockingAssignmentStatus.Completed),
         RegistrationTargetQuantity =
             progress.TargetQuantity,
 
