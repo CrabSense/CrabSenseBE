@@ -180,6 +180,8 @@ public sealed class CrabLotStockingOperationDto
 /// </summary>
 public sealed class CrabLotStockingDetailDto
 {
+    public string? InboundStage { get; set; }
+
     public Guid CrabLotId { get; set; }
 
     public string LotCode { get; set; } = string.Empty;
@@ -228,6 +230,8 @@ public int RemainingQuantity { get; set; }
 /// </summary>
 public sealed class CrabLotStockingTaskDto
 {
+    public string? InboundStage { get; set; }
+
     public Guid AssignmentId { get; set; }
 
     public Guid CrabLotId { get; set; }

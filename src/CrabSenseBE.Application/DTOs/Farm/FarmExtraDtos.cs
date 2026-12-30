@@ -45,6 +45,9 @@ public record CrabLotDto(
     string? OtherTransportationMethod = null,
     uint? ConcurrencyVersion = null)
 {
+    public string? InboundStage { get; init; }
+    public int? StockingAreasTotal { get; init; }
+    public int? StockingAreasCompleted { get; init; }
     public long? ActualReceivedQuantity { get; init; }
     public long? InspectionDeadQuantity { get; init; }
 }

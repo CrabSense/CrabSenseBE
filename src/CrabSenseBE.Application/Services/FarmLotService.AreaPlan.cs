@@ -50,6 +50,9 @@ public partial class FarmLotService
             var placed = await LoadPlacedCountsAsync(token);
             return ApiResponse<CrabLotDto>.Ok(MapLot(lot, placed, links) with {
                 AreaPlan = areaLinks.Select(link => new CrabLotAreaPlanDto(link.FarmingAreaId, link.PlannedQuantity!.Value)).ToArray(),
+                InboundStage = afterInspection ? "PENDING_ASSIGNMENT" : "PENDING_INSPECTION",
+                StockingAreasTotal = afterInspection ? targets.Count : null,
+                StockingAreasCompleted = afterInspection ? 0 : null,
                 ConcurrencyVersion = lot.ConcurrencyVersion });
         }, ct);
     }
