@@ -49,6 +49,55 @@ public sealed class KioskProvisioningScopeTests
     }
 
     [Fact]
+    public async Task Prepared_device_binding_transfers_active_rail_board_only_after_confirmation()
+    {
+        var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
+        var kiosk = new FarmKiosk { Code = "KIOSK-011", FarmingAreaId = Guid.NewGuid() };
+        var profile = new Device
+        {
+            DeviceCode = $"CTRL-{Guid.NewGuid():D}".ToUpperInvariant(), DeviceType = "esp32-ras",
+            EdgeState = "Unprovisioned", KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
+        };
+        var old = new Device
+        {
+            DeviceCode = "RailCam-A518", DeviceType = "esp32-rail", MacAddress = "68:FE:71:16:A5:18",
+            EdgeState = "Approved", CredentialHash = "old-key", PendingSecret = "old-secret",
+            KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
+        };
+        var inventory = new[] { profile, old };
+        var kiosks = new Mock<IRepository<FarmKiosk>>();
+        kiosks.Setup(repo => repo.GetByIdAsync(kiosk.Id, It.IsAny<CancellationToken>())).ReturnsAsync(kiosk);
+        var devices = new Mock<IRepository<Device>>();
+        devices.Setup(repo => repo.GetByIdAsync(profile.Id, It.IsAny<CancellationToken>())).ReturnsAsync(profile);
+        devices.Setup(repo => repo.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Device, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Device, bool>> filter, CancellationToken _) => inventory.Where(filter.Compile()).ToArray());
+        var commands = new Mock<IRepository<EdgeCommand>>();
+        commands.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<EdgeCommand, bool>>>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        var rails = new Mock<IRepository<CameraRail>>();
+        rails.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CameraRail, bool>>>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        uow.Setup(unit => unit.FarmKiosks).Returns(kiosks.Object);
+        uow.Setup(unit => unit.Devices).Returns(devices.Object);
+        uow.Setup(unit => unit.EdgeCommands).Returns(commands.Object);
+        uow.Setup(unit => unit.CameraRails).Returns(rails.Object);
+        uow.Setup(unit => unit.ExecuteSerializableAsync(It.IsAny<Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>>>(), It.IsAny<CancellationToken>()))
+            .Returns((Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>> operation, CancellationToken token) => operation(token));
+
+        var service = new KioskProvisioningService(uow.Object, current.Object);
+        var scope = await service.GetDeviceBindingScopeAsync(profile.Id);
+        var prompt = await Assert.ThrowsAsync<RailBoardInUseException>(() => service.BindPreparedDeviceAsync(scope, old.MacAddress!));
+        Assert.True(prompt.CanReuse);
+        Assert.Equal(old.Id, prompt.OwnerId);
+        Assert.Equal("Approved", old.EdgeState);
+
+        await service.BindPreparedDeviceAsync(scope, old.MacAddress!, reuseOwnerId: old.Id);
+        Assert.Equal("Revoked", old.EdgeState);
+        Assert.Null(old.MacAddress);
+        Assert.Null(old.CredentialHash);
+        Assert.Null(old.PendingSecret);
+        Assert.Equal("68:FE:71:16:A5:18", profile.MacAddress);
+    }
+
+    [Fact]
     public async Task Prepared_rail_binding_preserves_the_profile_and_cannot_be_retargeted()
     {
         var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
