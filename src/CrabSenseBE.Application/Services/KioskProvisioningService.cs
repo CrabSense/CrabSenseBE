@@ -191,7 +191,22 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                         peer.LastSeenAt = now;
                         peer.Status = DeviceStatus.Online;
                     }
-                    else peer.Status = DeviceStatus.Offline;
+                    else
+                    {
+                        // One authenticated loss per last successful heartbeat, even on repeated reports.
+                        if (peer.LastSeenAt is DateTime seen)
+                        {
+                            var key = $"wb-loss:{seen.Ticks}";
+                            if (!await _uow.ControllerEvents.AnyAsync(e => e.DeviceId == peer.Id && e.EventKey == key, ct))
+                                await _uow.ControllerEvents.AddAsync(new ControllerEvent
+                                {
+                                    DeviceId = peer.Id, EventKey = key, Kind = DeviceConnectionPolicy.PeerLoss,
+                                    InventoryRevision = peer.CapabilityVersion, CreatedAt = now,
+                                    Summary = "Kiosk reported WaterBench peer disconnected"
+                                }, ct);
+                        }
+                        peer.Status = DeviceStatus.Offline;
+                    }
                 }
             }
         }

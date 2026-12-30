@@ -163,6 +163,7 @@ public sealed class WaterBenchControlSyncController(AppDbContext db, IKioskProvi
         var snapshot = await db.WaterBenchControlSnapshots.SingleOrDefaultAsync(x => x.StationId == station.Id, ct);
         if (snapshot is not null && request.ObservedAt.UtcDateTime < snapshot.ObservedAt)
             throw AppException.Conflict("An older Kiosk snapshot cannot replace the current observation.");
+        var previous = snapshot == null ? null : WaterBenchTelemetry.Read(station, snapshot, snapshot.ReceivedAt).Reading;
         if (snapshot is null)
         {
             snapshot = new WaterBenchControlSnapshot { StationId = station.Id };
@@ -175,6 +176,7 @@ public sealed class WaterBenchControlSyncController(AppDbContext db, IKioskProvi
         snapshot.ReceivedAt = now;
         snapshot.StatusJson = request.Status.GetRawText();
         snapshot.ScheduleJson = request.Schedule.GetRawText();
+        await WaterBenchTelemetry.RecordAsync(db, kiosk.FarmingAreaId, station, snapshot, now, ct, previous);
         var outcomeIds = (request.Outcomes ?? []).Select(x => x.RequestId).ToArray();
         var outcomes = await db.WaterBenchOperatorCommands.Where(x => x.StationId == station.Id && outcomeIds.Contains(x.RequestId)).ToListAsync(ct);
         if (outcomes.Count != outcomeIds.Length) throw AppException.Conflict("Outcome does not belong to this station.");

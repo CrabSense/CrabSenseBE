@@ -116,7 +116,13 @@ internal static class RasEquipmentSignals
             if (!r.ValidPort || r.ObservationConfigVersion != r.CapabilityVersion)
                 return reading with { State = "config_changed" };
             if (r.Status != DeviceStatus.Online || r.EdgeState == "Offline")
-                return reading with { State = "offline" };
+                return reading with
+                {
+                    State = "offline",
+                    // Display the last real observation without restoring a live on/off state.
+                    ReportedAt = r.On.HasValue && r.Seen is DateTime observed && observed <= now + tolerance
+                        ? observed : null
+                };
             if (!r.On.HasValue || r.Seen is not DateTime at || at > now + tolerance)
                 return reading with { State = "unknown" };
             var remaining = ttl - (now - at);

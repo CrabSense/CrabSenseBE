@@ -230,8 +230,8 @@ public class BoxOverviewService : IBoxOverviewService
             Healthy: null,
             Warning: null,
             Critical: null,
-            Offline: scopeAreaId.HasValue && header.Devices.TotalCount > 0
-                ? items.Count(i => i.Devices.TotalCount > 0 && !i.Devices.IsOnline) : null,
+            Offline: scopeAreaId.HasValue && header.Devices.IsOffline.HasValue
+                ? items.Count(i => i.Devices.IsOffline == true) : null,
             WithAiRecommendation: null);
 
         return ApiResponse<BoxesOverviewResponseDto>.Ok(new BoxesOverviewResponseDto(
@@ -271,20 +271,18 @@ public class BoxOverviewService : IBoxOverviewService
 
         var latestBySensor = await _uow.WaterMeasurements.LatestBySensorAsync(
             locations.Where(p => requiredAreas.Contains(p.Value.AreaId)).Select(p => p.Key), ct);
+        var inventory = (await new FarmDeviceInventory(_uow, requiredAreas, DateTime.UtcNow)
+            .ReadAsync(ct)).ToLookup(x => x.AreaId);
         foreach (var area in requiredAreas)
         {
             var sensors = allSensors.Where(s => locations.GetValueOrDefault(s.Id)?.AreaId == area).ToList();
-            // Explicit area/row configuration only; conflicting or unassigned devices
-            // never inherit the global inventory through an empty association.
-            var devices = allDevices.Values.Where(d =>
-                (d.FarmingAreaId == area || (d.FarmingAreaId is null && d.FarmingRowId is Guid rowId
-                    && rowMap.GetValueOrDefault(rowId)?.FarmingAreaId == area))
-                && (d.FarmingRowId is null || rowMap.GetValueOrDefault(d.FarmingRowId.Value)?.FarmingAreaId == area))
-                .ToList();
             // Use the captured area; do not reassign old alerts if a sensor moved.
             var alerts = activeAlerts.Where(a => a.FarmingAreaId == area).ToList();
             var water = BuildWaterSnapshot(sensors, latestBySensor, locations, area);
-            var deviceSnap = BuildDeviceSnapshot(devices);
+            var counts = FarmDeviceInventory.Counts(inventory[area]);
+            var deviceSnap = new BoxDeviceSnapshotDto(counts.OnlineDevices > 0, counts.OnlineDevices,
+                counts.TotalDevices, counts.OfflineDevices, counts.UnknownDevices,
+                counts.MaintenanceDevices, counts.ErrorDevices);
             result[area] = new AreaIoT(water, deviceSnap, alerts);
         }
         return result;
@@ -333,14 +331,6 @@ public class BoxOverviewService : IBoxOverviewService
         var stamps = unique.Values.Select(m => m.MeasuredAt).Distinct().ToList();
         return new BoxWaterSnapshotDto(Value("temperature"), Value("ph"), Value("do"),
             stamps.Count == 1 ? stamps[0] : null, alarms);
-    }
-
-    private static BoxDeviceSnapshotDto BuildDeviceSnapshot(List<Device> devices)
-    {
-        if (devices.Count == 0)
-            return new BoxDeviceSnapshotDto(false, 0, 0);
-        var online = devices.Count(d => d.Status == DeviceStatus.Online);
-        return new BoxDeviceSnapshotDto(online > 0, online, devices.Count);
     }
 
     private static DateTime? LatestRecordedUpdate(DateTime now, params DateTime?[] timestamps)

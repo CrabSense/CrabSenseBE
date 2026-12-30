@@ -567,7 +567,19 @@ public sealed class KioskProvisioningScopeTests
         uow.Setup(x=>x.FarmingAreas).Returns(areas.Object);
         uow.Setup(x=>x.Devices).Returns(devices.Object);
         var service=new KioskProvisioningService(uow.Object,Mock.Of<ICurrentUserService>());
-        await service.TouchAsync(key,null,waterBench:new("111111111111","222222222222",masterOnline,slaveOnline));
+        var history = new List<ControllerEvent>();
+        var events = new Mock<IRepository<ControllerEvent>>();
+        events.Setup(x => x.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<ControllerEvent,bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<ControllerEvent,bool>> match, CancellationToken _) => history.Any(match.Compile()));
+        events.Setup(x => x.AddAsync(It.IsAny<ControllerEvent>(), It.IsAny<CancellationToken>()))
+            .Callback<ControllerEvent,CancellationToken>((entry, _) => history.Add(entry)).Returns(Task.CompletedTask);
+        uow.Setup(x => x.ControllerEvents).Returns(events.Object);
+        for (var n = 0; n < 2; n++)
+            await service.TouchAsync(key,null,waterBench:new("111111111111","222222222222",masterOnline,slaveOnline));
+        Assert.Equal((masterOnline ? 0 : 1) + (slaveOnline ? 0 : 1), history.Count);
+        Assert.All(history, entry => Assert.Equal(DeviceConnectionPolicy.PeerLoss, entry.Kind));
+        Assert.Equal(!masterOnline, history.Any(x => x.DeviceId == master.Id));
+        Assert.Equal(!slaveOnline, history.Any(x => x.DeviceId == slave.Id));
         Assert.Equal(masterOnline?DeviceStatus.Online:DeviceStatus.Offline,master.Status);
         Assert.Equal(slaveOnline?DeviceStatus.Online:DeviceStatus.Offline,slave.Status);
         Assert.Equal(masterOnline,master.LastSeenAt>old);

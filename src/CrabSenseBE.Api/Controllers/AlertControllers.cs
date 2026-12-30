@@ -155,6 +155,7 @@ public class AlertThresholdsController : ControllerBase
 
 [ApiController]
 [Route("api/notifications")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Authorize]
 [Tags("11. Notifications")]
 [Produces("application/json")]
@@ -189,30 +190,33 @@ public class NotificationsController : ControllerBase
         [FromQuery] bool includeMolting = false,
         CancellationToken ct = default,
         [FromQuery] bool activeMoltingOnly = false, [FromQuery] int? page = null,
-        [FromQuery] int? pageSize = null, [FromQuery] bool oldestFirst = false)
+        [FromQuery] int? pageSize = null, [FromQuery] bool oldestFirst = false,
+        [FromQuery] Guid? farmingAreaId = null)
         => Ok(page.HasValue || pageSize.HasValue || oldestFirst
             ? await _service.GetPageAsync(_currentUser.UserId, unreadOnly, includeMolting, activeMoltingOnly,
-                page ?? 1, pageSize ?? 50, oldestFirst, ct)
-            : await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting, activeMoltingOnly));
+                page ?? 1, pageSize ?? 50, oldestFirst, ct, farmingAreaId)
+            : await _service.GetByUserAsync(_currentUser.UserId, unreadOnly, ct, includeMolting, activeMoltingOnly, farmingAreaId));
 
     /// <summary>[READ] Unread notification count of the current user</summary>
     [HttpGet("unread/count")]
-    public async Task<IActionResult> UnreadCount(CancellationToken ct)
-        => Ok(await _service.GetUnreadCountAsync(_currentUser.UserId, ct));
+    public async Task<IActionResult> UnreadCount(CancellationToken ct, [FromQuery] Guid? farmingAreaId = null)
+        => Ok(await _service.GetUnreadCountAsync(_currentUser.UserId, ct, farmingAreaId));
 
     /// <summary>[UPDATE] Mark every notification of the current user as read</summary>
     [HttpPatch("read-all")]
     public async Task<IActionResult> MarkAllRead(
-        [FromQuery] bool includeMolting = false, CancellationToken ct = default)
-        => Ok(await _service.MarkAllReadAsync(_currentUser.UserId, ct, includeMolting));
+        [FromQuery] bool includeMolting = false, CancellationToken ct = default,
+        [FromQuery] Guid? farmingAreaId = null)
+        => Ok(await _service.MarkAllReadAsync(_currentUser.UserId, ct, includeMolting, farmingAreaId));
 
     /// <summary>[UPDATE] Mark notification as read (chỉ notification của chính mình hoặc SystemAdmin)</summary>
     [HttpPatch("{id:guid}/read")]
     public async Task<IActionResult> MarkRead(
-        Guid id, [FromQuery] bool includeMolting = false, CancellationToken ct = default)
+        Guid id, [FromQuery] bool includeMolting = false, CancellationToken ct = default,
+        [FromQuery] Guid? farmingAreaId = null)
         => Ok(await _service.MarkReadAsync(
             id, _currentUser.UserId,
-            User.IsInRole(AppRoles.SystemAdministrator), ct, includeMolting));
+            User.IsInRole(AppRoles.SystemAdministrator), ct, includeMolting, farmingAreaId));
 
     /// <summary>[UPDATE] Manager rejects an AI molting alert as a false positive.</summary>
     [HttpPost("{id:guid}/reject-molting")]

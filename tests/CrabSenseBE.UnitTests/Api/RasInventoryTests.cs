@@ -46,6 +46,10 @@ public sealed partial class RasInventoryTests : IAsyncLifetime
         uow.SetupGet(u => u.WaterFlows).Returns(repo.WaterFlows);
         uow.SetupGet(u => u.RasEquipment).Returns(repo.RasEquipment);
         uow.SetupGet(u => u.Devices).Returns(repo.Devices);
+        uow.SetupGet(u => u.FarmingRows).Returns(repo.FarmingRows);
+        uow.SetupGet(u => u.DeviceMonitoringPolicies).Returns(repo.DeviceMonitoringPolicies);
+        uow.SetupGet(u => u.ControllerEvents).Returns(repo.ControllerEvents);
+        uow.SetupGet(u => u.Alerts).Returns(repo.Alerts);
         uow.SetupGet(u => u.CameraRails).Returns(repo.CameraRails);
         uow.SetupGet(u => u.ControllerPorts).Returns(repo.ControllerPorts);
         uow.SetupGet(u => u.Sensors).Returns(repo.Sensors);

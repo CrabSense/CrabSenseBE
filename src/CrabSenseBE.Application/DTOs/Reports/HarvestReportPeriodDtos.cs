@@ -20,6 +20,8 @@ public enum HarvestReportPeriod
 /// </summary>
 public sealed record HarvestReportFilterDto
 {
+    public bool FarmCalendar { get; init; }
+
     /// <summary>
     /// Ngày bắt đầu. Được tính từ 00:00:00.
     /// </summary>

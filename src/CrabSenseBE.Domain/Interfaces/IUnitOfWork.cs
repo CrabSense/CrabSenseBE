@@ -52,6 +52,8 @@ public interface IUnitOfWork : IDisposable
     IRepository<WaterFlow> WaterFlows { get; }
     IRepository<Sensor> Sensors { get; }
     IRepository<Device> Devices { get; }
+    IRepository<DeviceMonitoringPolicy> DeviceMonitoringPolicies { get; }
+    IRepository<DeviceConnectionEvent> DeviceConnectionEvents { get; }
     IRepository<ControllerPort> ControllerPorts { get; }
     IRepository<ControllerEvent> ControllerEvents { get; }
     IRepository<WaterMeasurement> WaterMeasurements { get; }
@@ -106,6 +108,7 @@ public interface IUnitOfWork : IDisposable
     IRepository<FarmManagerAssignment> FarmManagerAssignments { get; }
     IRepository<FarmStaffAssignment> FarmStaffAssignments { get; }
     IRepository<FarmKiosk> FarmKiosks { get; }
+    IRepository<WaterBenchStation> WaterBenchStations { get; }
     IRepository<KioskProvisioningCode> KioskProvisioningCodes { get; }
     IRepository<KioskCredential> KioskCredentials { get; }
 
