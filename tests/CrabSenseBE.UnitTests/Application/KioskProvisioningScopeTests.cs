@@ -48,8 +48,10 @@ public sealed class KioskProvisioningScopeTests
         Assert.Equal("Unprovisioned", profile.EdgeState);
     }
 
-    [Fact]
-    public async Task Prepared_device_binding_transfers_active_rail_board_only_after_confirmation()
+    [Theory]
+    [InlineData("RailCam-A518", "esp32-rail")]
+    [InlineData("CrabSense-A518", "esp32")]
+    public async Task Prepared_device_binding_transfers_existing_board_only_after_confirmation(string oldCode, string oldType)
     {
         var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
         var kiosk = new FarmKiosk { Code = "KIOSK-011", FarmingAreaId = Guid.NewGuid() };
@@ -60,7 +62,7 @@ public sealed class KioskProvisioningScopeTests
         };
         var old = new Device
         {
-            DeviceCode = "RailCam-A518", DeviceType = "esp32-rail", MacAddress = "68:FE:71:16:A5:18",
+            DeviceCode = oldCode, DeviceType = oldType, MacAddress = "68:FE:71:16:A5:18",
             EdgeState = "Approved", CredentialHash = "old-key", PendingSecret = "old-secret",
             KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
         };

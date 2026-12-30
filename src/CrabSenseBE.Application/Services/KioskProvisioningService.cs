@@ -655,6 +655,8 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             if (owner is not null && owner.Id != device.Id)
             {
                 var reusableController = owner.DeviceType?.StartsWith("esp32-", StringComparison.OrdinalIgnoreCase) == true
+                    || (string.Equals(owner.DeviceType, "esp32", StringComparison.OrdinalIgnoreCase) &&
+                        owner.DeviceCode.StartsWith("CrabSense-", StringComparison.OrdinalIgnoreCase))
                     || (owner.DeviceType is null && owner.DeviceCode.StartsWith("CrabSense-", StringComparison.OrdinalIgnoreCase));
                 if (!reusableController || CameraConfiguration.IsCamera(owner))
                     throw AppException.Conflict($"MAC đang thuộc {owner.DeviceCode} ({owner.DeviceType ?? "chưa khai báo loại"}). Kiểm tra hồ sơ này trước khi dùng mạch.");
