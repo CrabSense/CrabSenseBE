@@ -6,6 +6,7 @@ namespace CrabSenseBE.Domain.Interfaces;
 /// <summary>Unit of Work pattern — wraps all repositories + SaveChanges</summary>
 public interface IUnitOfWork : IDisposable
 {
+    bool HasSerializableTransaction => false;
     IRepository<AppUser> Users { get; }
     IRepository<FarmingArea> FarmingAreas { get; }
     IRepository<FarmingRow> FarmingRows { get; }

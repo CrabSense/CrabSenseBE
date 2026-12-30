@@ -302,11 +302,13 @@ public partial class FrozenStorageService
         return png.ToArray();
     }
 
-    public async Task<ApiResponse<FrozenStorageTransactionDto>>
-ConfirmHarvestVoucherInboundAsync(
-    ConfirmHarvestVoucherInboundRequest request,
-    CancellationToken ct = default) =>
-        await _uow.ExecuteSerializableAsync(token => ConfirmVoucherPlacementAsync(request, token), ct);
+    public Task<ApiResponse<FrozenStorageTransactionDto>> ConfirmHarvestVoucherInboundAsync(
+        ConfirmHarvestVoucherInboundRequest request, CancellationToken ct = default) =>
+        // Dùng chung giao dịch của HarvestMutation để giữ khóa đến khi kiểm tra quyền lần cuối.
+        // Khi gọi riêng từ dịch vụ, vẫn phải bảo vệ sức chứa bằng giao dịch Serializable.
+        _uow.HasSerializableTransaction
+            ? ConfirmVoucherPlacementAsync(request, ct)
+            : _uow.ExecuteSerializableAsync(token => ConfirmVoucherPlacementAsync(request, token), ct);
 
     private async Task<ApiResponse<FrozenStorageTransactionDto>> ConfirmVoucherPlacementAsync(
         ConfirmHarvestVoucherInboundRequest request, CancellationToken ct)

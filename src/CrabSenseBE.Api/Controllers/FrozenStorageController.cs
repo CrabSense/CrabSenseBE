@@ -311,7 +311,7 @@ public class FrozenStorageController : ControllerBase
     /// </summary>
     [HttpPost("~/api/frozen-storage-transactions/confirm-harvest-voucher")]
     [Authorize(Roles = AppRoles.FarmStaff)]
-    [HarvestMutation]
+    [HarvestMutation(Serializable = true)]
     public async Task<IActionResult> ConfirmHarvestVoucherInbound(
         [FromBody] ConfirmHarvestVoucherInboundRequest request,
         CancellationToken ct)

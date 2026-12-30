@@ -16,6 +16,8 @@ namespace CrabSenseBE.Api.Controllers;
 public sealed class HarvestMutationAttribute
     : Attribute, IAsyncActionFilter
 {
+    public bool Serializable { get; set; }
+
     public async Task OnActionExecutionAsync(
         ActionExecutingContext context,
         ActionExecutionDelegate next)
@@ -35,7 +37,9 @@ public sealed class HarvestMutationAttribute
         ct.ThrowIfCancellationRequested();
 
         await using var tx =
-            await db.Database.BeginTransactionAsync(ct);
+            Serializable
+                ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct)
+                : await db.Database.BeginTransactionAsync(ct);
 
         // Preserve the existing Harvest lock.
         await db.Database.ExecuteSqlRawAsync(

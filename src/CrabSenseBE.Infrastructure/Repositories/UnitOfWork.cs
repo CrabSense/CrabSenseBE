@@ -12,6 +12,9 @@ namespace CrabSenseBE.Infrastructure.Repositories;
 public class UnitOfWork : IUnitOfWork
 {
     private readonly AppDbContext _context;
+    public bool HasSerializableTransaction =>
+        _context.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel
+            == System.Data.IsolationLevel.Serializable;
     // A failed transaction cleanup makes the current
     // unit of work unsafe for further transactional use.
     private bool _transactionCleanupFailed;
