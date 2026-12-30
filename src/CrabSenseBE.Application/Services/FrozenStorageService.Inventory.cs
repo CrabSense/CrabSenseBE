@@ -419,7 +419,9 @@ public partial class FrozenStorageService
 
         foreach (var item in pendingItems)
         {
-            item.InboundStorageLocation = locations?.ForType(typeByLine[item.HarvestLineId]);
+            if (!item.FrozenBinId.HasValue)
+                item.InboundStorageLocation = locations?.ForType(typeByLine[item.HarvestLineId]);
+            item.StockedAt = transaction.CreatedAt;
             ConfirmFrozenItem(item, lot, DateTime.UtcNow);
             _uow.FrozenCrabItems.Update(item);
         }

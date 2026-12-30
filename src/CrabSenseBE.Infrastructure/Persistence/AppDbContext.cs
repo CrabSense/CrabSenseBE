@@ -2114,6 +2114,23 @@ modelBuilder.Entity<CrabBoxAllocation>()
             .HasForeignKey(s => s.RasComponentId)
             .OnDelete(DeleteBehavior.SetNull);
 
+        modelBuilder.Entity<FrozenCabinet>(entity =>
+        {
+            entity.ToTable("FrozenCabinets", "be");
+            entity.HasIndex(x => new { x.FarmingAreaId, x.Name }).IsUnique();
+            entity.HasOne<FarmingArea>().WithMany().HasForeignKey(x => x.FarmingAreaId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<FrozenBin>(entity =>
+        {
+            entity.ToTable("FrozenBins", "be");
+            entity.HasIndex(x => new { x.CabinetId, x.Name }).IsUnique();
+            entity.HasOne<FrozenCabinet>().WithMany().HasForeignKey(x => x.CabinetId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<FrozenStorageTransaction>()
+            .HasOne<FrozenBin>().WithMany().HasForeignKey(x => x.DispatchBinId).OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<FrozenCrabItem>()
+            .HasOne<FrozenBin>().WithMany().HasForeignKey(x => x.FrozenBinId).OnDelete(DeleteBehavior.Restrict);
+
         modelBuilder.Entity<FrozenCrabItem>(entity =>
 {
     // Barcode phải duy nhất vì mỗi sản phẩm cua có một mã riêng.

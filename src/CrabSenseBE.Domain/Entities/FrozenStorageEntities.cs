@@ -55,6 +55,8 @@ public class FrozenStorageTransaction : BaseEntity
         = FrozenStorageTransactionStatus.PendingApproval;
     public int RequestedQuantity { get; set; }
     public Guid? DispatchRequestId { get; set; }
+    public Guid? DispatchBinId { get; set; }
+    public string? DispatchGrade { get; set; }
     public Guid? AssignedStaffId { get; set; }
     public bool? DispatchIsSoftshell { get; set; }
     public bool DispatchWholeTypeGroup { get; set; }
@@ -156,6 +158,8 @@ public class FrozenCrabItem : BaseEntity
     /// <summary>Size cua: S, M hoặc L.</summary>
     public string Grade { get; set; } = string.Empty;
 
+    public Guid? FrozenBinId { get; set; }
+    public DateTime? StockedAt { get; set; }
     public string StockState { get; set; } = "Unverified";
     // Vị trí thực tế đã chốt trên phiếu nhập của con cua.
     public string? InboundStorageLocation { get; set; }

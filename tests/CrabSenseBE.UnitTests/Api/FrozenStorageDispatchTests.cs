@@ -284,41 +284,21 @@ public sealed partial class FrozenStoragePermissionTests
     }
 
     [Theory]
-    [InlineData(" ngăn  1 ", HttpStatusCode.BadRequest)]
-    [InlineData(null, HttpStatusCode.BadRequest)]
-    [InlineData("Ngăn 2", HttpStatusCode.OK)]
-    public async Task Mixed_inbound_requires_separate_positions_and_approval_records_each_crab(
-        string? meatLocation, HttpStatusCode expected)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task New_inbound_without_cabinets_is_blocked_even_with_manual_location(bool preparePlacement)
     {
         _lotA.IsOpenForInbound = true;
         var voucher = new HarvestVoucher { FarmingAreaId = AreaA, Status = HarvestStatus.Completed };
         _vouchers.Add(voucher);
-        var soft = AddCrab(_lotA, true, null, voucher.Id);
-        var meat = AddCrab(_lotA, false, null, voucher.Id);
-
-        var submitted = await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl, new
+        var crab = AddCrab(_lotA, true, null, voucher.Id);
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl, new
         {
-            harvestVoucherId = voucher.Id, frozenLotId = LotA,
-            softshellStorageLocation = "Ngăn 1", hardshellStorageLocation = meatLocation
-        });
-        Assert.Equal(expected, submitted.Status);
+            harvestVoucherId = voucher.Id, frozenLotId = LotA, softshellStorageLocation = "Ngăn 1", preparePlacement
+        })).Status);
+        Assert.Empty(_transactions);
+        Assert.Null(crab.FrozenBinId);
         Assert.Equal(0, _lotA.Quantity);
-        Assert.All(_items, x => Assert.Null(x.InboundStorageLocation));
-        if (expected != HttpStatusCode.OK)
-        {
-            Assert.Empty(_transactions);
-            return;
-        }
-
-        var transaction = Assert.Single(_transactions);
-        Assert.Equal("Ngăn 1", transaction.SoftshellStorageLocation);
-        Assert.Equal("Ngăn 2", transaction.HardshellStorageLocation);
-        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmManager, ManagerA,
-            $"/api/frozen-storage-transactions/{transaction.Id}/approve", new { })).Status);
-        Assert.Equal((2, 0.4m), (_lotA.Quantity, _lotA.WeightKg));
-        Assert.Equal("Ngăn 1", soft.InboundStorageLocation);
-        Assert.Equal("Ngăn 2", meat.InboundStorageLocation);
-        Assert.All(_items, x => Assert.Equal("Available", x.StockState));
     }
 
     [Fact]
@@ -331,7 +311,13 @@ public sealed partial class FrozenStoragePermissionTests
             FarmingAreaId = AreaA, Status = HarvestStatus.Completed, HarvestDate = harvest
         };
         _vouchers.Add(voucher);
-        AddCrab(_lotA, true, null, voucher.Id);
+        var crab = AddCrab(_lotA, true, null, voucher.Id);
+        crab.Grade = "XL";
+        var cabinet = new FrozenCabinet { FarmingAreaId = AreaA, Name = "Tủ A" };
+        _cabinets.Add(cabinet);
+        _bins.Add(new FrozenBin { CabinetId = cabinet.Id, Name = "A1", Grade = "XL", Capacity = 1 });
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA,
+            ConfirmInboundUrl, new { harvestVoucherId = voucher.Id, frozenLotId = LotA, preparePlacement = true })).Status);
         Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA,
             ConfirmInboundUrl, new
             {
@@ -355,11 +341,12 @@ public sealed partial class FrozenStoragePermissionTests
         var voucher = new HarvestVoucher { FarmingAreaId = AreaA, Status = HarvestStatus.Completed };
         _vouchers.Add(voucher);
         var pending = AddCrab(_lotA, true, null, voucher.Id);
-        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA,
-            ConfirmInboundUrl, new
-            {
-                harvestVoucherId = voucher.Id, frozenLotId = LotA, softshellStorageLocation = "Tủ A"
-            })).Status);
+        _transactions.Add(new FrozenStorageTransaction
+        {
+            HarvestVoucherId = voucher.Id, FrozenLotId = LotA, FarmingAreaId = AreaA,
+            Type = FrozenStorageTransactionType.Inbound, CreatedByUserId = StaffA,
+            RequestedQuantity = 1, RequestedWeightKg = 0.2m, SoftshellStorageLocation = "Tủ A"
+        });
 
         // Vị trí được một phiếu khác sử dụng sau khi Staff gửi yêu cầu.
         AddStock(_lotA, false, " tủ a ");
