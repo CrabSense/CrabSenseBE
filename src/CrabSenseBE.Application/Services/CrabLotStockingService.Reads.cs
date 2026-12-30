@@ -74,6 +74,7 @@ var response =
     MapStockingDetails(
         context,
         progress);
+        response.InboundStage = await ReadInboundStageAsync(context, ct);
 
         if (context.Assignment.Status == CrabLotStockingAssignmentStatus.Completed)
         {
@@ -215,6 +216,7 @@ var response =
         if (candidates.GroupBy(c => (c.CrabLotId, c.FarmingAreaId)).Any(g => g.Count() != 1))
             throw AppException.Conflict("Duplicate stocking assignment for the same area.");
 
+        var stages = new Dictionary<Guid, string?>();
         var tasks =
             new List<CrabLotStockingTaskDto>(
                 candidates.Count);
@@ -273,10 +275,14 @@ var response =
                     context,
                     ct);
 
-            tasks.Add(
-                MapStockingTask(
-                    context,
-                    progress));
+            var task = MapStockingTask(context, progress);
+            if (!stages.TryGetValue(context.Lot.Id, out var stage))
+            {
+                stage = await ReadInboundStageAsync(context, ct);
+                stages.Add(context.Lot.Id, stage);
+            }
+            task.InboundStage = stage;
+            tasks.Add(task);
         }
 
         ct.ThrowIfCancellationRequested();
@@ -397,6 +403,18 @@ private async Task<CrabLotRegistrationProgress>
     /// contexts, or historical inspection evidence
     /// are exposed to the caller.
     /// </summary>
+    private async Task<string?> ReadInboundStageAsync(
+        AuthorizedCrabLotStockingReadContext context, CancellationToken ct)
+    {
+        var assignments = await _uow.CrabLotStockingAssignments.FindAsync(
+            assignment => assignment.CrabLotId == context.Lot.Id, ct);
+        var links = await _uow.CrabLotAreas.FindAsync(area => area.CrabLotId == context.Lot.Id, ct);
+        var plan = links.Where(area => area.PlannedQuantity > 0)
+            .Select(area => new CrabLotAreaPlanDto(area.FarmingAreaId, area.PlannedQuantity!.Value)).ToArray();
+        return InboundLotStage.Resolve(context.Lot.Status, plan, assignments,
+            context.AcceptedInspection.TargetQuantity);
+    }
+
     private static CrabLotStockingDetailDto
     MapStockingDetails(
         AuthorizedCrabLotStockingReadContext context,
