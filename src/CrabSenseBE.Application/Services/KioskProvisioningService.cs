@@ -669,20 +669,20 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                 throw AppException.Conflict("Hồ sơ đã giữ MAC của mạch khác. Thu hồi hồ sơ trước khi đổi mạch.");
             if (owner is not null && owner.Id != device.Id)
             {
-                if ((owner.DeviceType != "esp32-ras" && !(owner.DeviceType is null && owner.DeviceCode.StartsWith("CrabSense-", StringComparison.OrdinalIgnoreCase)))
-                    || CameraConfiguration.IsCamera(owner))
-                    throw AppException.Conflict("MAC đã thuộc thiết bị khác loại. Chọn mạch khác.");
+                var reusableController = owner.DeviceType?.StartsWith("esp32-", StringComparison.OrdinalIgnoreCase) == true
+                    || (owner.DeviceType is null && owner.DeviceCode.StartsWith("CrabSense-", StringComparison.OrdinalIgnoreCase));
+                if (!reusableController || CameraConfiguration.IsCamera(owner))
+                    throw AppException.Conflict($"MAC đang thuộc {owner.DeviceCode} ({owner.DeviceType ?? "chưa khai báo loại"}). Kiểm tra hồ sơ này trước khi dùng mạch.");
                 var crossesArea = owner.FarmingAreaId != kiosk.FarmingAreaId;
                 if (crossesArea && !scope.AllowCrossAreaReuse)
                     throw AppException.Conflict("Mạch thuộc khu khác. Cần quản trị hệ thống cấp lệnh ghép mới.");
                 var label = string.IsNullOrWhiteSpace(owner.Name) ? owner.DeviceCode : $"{owner.Name} ({owner.DeviceCode})";
-                if (owner.EdgeState is not ("Rejected" or "Revoked") || owner.CredentialHash is not null || owner.PendingSecret is not null)
-                    throw new RailBoardInUseException(owner.Id, false,
-                        $"Mạch đang thuộc {label}. Thu hồi Controller đó trên Web trước khi dùng lại mạch.");
                 if (reuseOwnerId != owner.Id)
                     throw new RailBoardInUseException(owner.Id, true,
-                        $"Controller {label} đã thu hồi. Xác nhận chuyển MAC sang hồ sơ {device.DeviceCode}.");
+                        $"Mạch đang thuộc {label}. Xác nhận vô hiệu hóa hồ sơ cũ và chuyển MAC sang {device.DeviceCode}.");
                 await EnsureRailIdleAsync(owner, device, token);
+                owner.CredentialHash = null;
+                owner.PendingSecret = null;
                 ResetRailConnection(owner, null);
                 owner.EdgeState = "Revoked";
             }
