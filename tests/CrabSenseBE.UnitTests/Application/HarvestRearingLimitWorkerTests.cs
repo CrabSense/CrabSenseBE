@@ -50,7 +50,7 @@ public sealed class HarvestRearingLimitWorkerTests
     }
 
     [Fact]
-    public async Task Scan_SkipsCrabThatAlreadyHasAnOpenAssignment()
+    public async Task Scan_SkipsOrphanedAssignmentLine()
     {
         var fixture = new Fixture();
         fixture.Lines.Add(new HarvestAssignmentLine
@@ -63,13 +63,46 @@ public sealed class HarvestRearingLimitWorkerTests
         Assert.Empty(fixture.Notifications);
     }
 
+    [Theory]
+    [InlineData(HarvestAssignmentStatus.Assigned, HarvestAssignmentLineStatus.Assigned)]
+    [InlineData(HarvestAssignmentStatus.InProgress, HarvestAssignmentLineStatus.InProgress)]
+    public async Task Scan_RemindsAboutAssignedCrabOncePerDayUntilHarvested(
+        HarvestAssignmentStatus status, HarvestAssignmentLineStatus lineStatus)
+    {
+        var fixture = new Fixture();
+        var assignment = new HarvestAssignment { FarmingAreaId = fixture.AreaId, Status = status };
+        fixture.Assignments.Add(assignment);
+        var line = new HarvestAssignmentLine
+        {
+            CrabId = fixture.CrabId, HarvestAssignmentId = assignment.Id, Status = lineStatus
+        };
+        fixture.Lines.Add(line);
+
+        await fixture.ScanAsync(DueAt);
+        var first = Assert.Single(fixture.Notifications);
+        Assert.Contains("1 cua đã giao nhưng chưa thu hoạch xong", first.Body);
+        first.IsRead = true;
+        await fixture.ScanAsync(DueAt.AddMinutes(5));
+        Assert.Single(fixture.Notifications);
+
+        await fixture.ScanAsync(DueAt.AddDays(1));
+        Assert.Equal(2, fixture.Notifications.Count);
+        assignment.Status = HarvestAssignmentStatus.Completed;
+        line.Status = HarvestAssignmentLineStatus.Harvested;
+        fixture.Crab.Status = CrabStatus.Harvested;
+        await fixture.ScanAsync(DueAt.AddDays(2));
+        Assert.Equal(2, fixture.Notifications.Count);
+    }
+
     private sealed class Fixture
     {
         internal Guid ManagerId { get; } = Guid.NewGuid();
         internal Guid AreaId { get; } = Guid.NewGuid();
         internal Guid CrabId { get; } = Guid.NewGuid();
+        internal Crab Crab { get; }
         internal List<Notification> Notifications { get; } = [];
         internal List<HarvestAssignmentLine> Lines { get; } = [];
+        internal List<HarvestAssignment> Assignments { get; } = [];
         private readonly Mock<IUnitOfWork> _uow = new();
 
         internal Fixture()
@@ -85,15 +118,14 @@ public sealed class HarvestRearingLimitWorkerTests
             _uow.SetupGet(u => u.Boxes).Returns(Repo<Box>([
                 new() { Id = boxId, FarmingRowId = rowId, Code = "BOX-TEST" }
             ]));
-            _uow.SetupGet(u => u.Crabs).Returns(Repo<Crab>([
-                new()
+            Crab = new Crab
                 {
                     Id = CrabId, BoxId = boxId, Code = "CRAB-TEST",
                     Status = CrabStatus.Alive,
                     StockedAt = DueAt.AddDays(-45),
                     MoltedAt = DueAt.AddDays(-15)
-                }
-            ]));
+                };
+            _uow.SetupGet(u => u.Crabs).Returns(Repo<Crab>([Crab]));
             _uow.SetupGet(u => u.Users).Returns(Repo<AppUser>([
                 new() { Id = ManagerId, Role = UserRole.FarmManager, IsActive = true }
             ]));
@@ -102,6 +134,7 @@ public sealed class HarvestRearingLimitWorkerTests
                     new() { FarmingAreaId = AreaId, ManagerUserId = ManagerId }
                 ]));
             _uow.SetupGet(u => u.HarvestAssignmentLines).Returns(Repo(Lines));
+            _uow.SetupGet(u => u.HarvestAssignments).Returns(Repo(Assignments));
             _uow.SetupGet(u => u.Notifications).Returns(Repo(Notifications));
             _uow.Setup(u => u.ExecuteSerializableAsync(
                     It.IsAny<Func<CancellationToken, Task<bool>>>(), It.IsAny<CancellationToken>()))

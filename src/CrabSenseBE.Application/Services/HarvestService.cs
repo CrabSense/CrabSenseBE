@@ -113,6 +113,8 @@ public partial class HarvestService : IHarvestService
         var areaNames = await LoadAreaNamesAsync(
             vouchers.Select(v => v.FarmingAreaId),
             ct);
+        var inboundDeadlines = await FrozenInboundDeadline.AssignmentDeadlinesAsync(
+            _uow, vouchers.SelectMany(voucher => linesByVoucher.GetValueOrDefault(voucher.Id) ?? []), ct);
 
         var result = vouchers
             .Select(voucher =>
@@ -126,7 +128,13 @@ public partial class HarvestService : IHarvestService
                 return MapVoucher(
                     voucher,
                     voucherLines,
-                    areaNames.GetValueOrDefault(voucher.FarmingAreaId ?? Guid.Empty));
+                    areaNames.GetValueOrDefault(voucher.FarmingAreaId ?? Guid.Empty))
+                    with
+                    {
+                        InboundDeadlineUtc = voucher.Status == HarvestStatus.Completed
+                            ? FrozenInboundDeadline.Calculate(voucher, voucherLines, inboundDeadlines)
+                            : null
+                    };
             })
             .ToList();
 

@@ -294,7 +294,12 @@ public sealed partial class FrozenStoragePermissionTests : IAsyncLifetime
             .ReturnsAsync((System.Linq.Expressions.Expression<Func<FrozenLot, bool>> predicate, CancellationToken _) =>
                 new[] { _lotA, lotB }.Where(predicate.Compile()).ToList());
         uow.Setup(x => x.FrozenLots).Returns(lotRepo.Object);
-        uow.Setup(x => x.HarvestVouchers).Returns(Repo(_vouchers, item => item.Id).Object);
+        var voucherRepo = Repo(_vouchers, item => item.Id);
+        voucherRepo.Setup(r => r.FindAsync(It.IsAny<Expression<Func<HarvestVoucher, bool>>>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Expression<Func<HarvestVoucher, bool>> predicate, CancellationToken _) =>
+                _vouchers.Where(predicate.Compile()).ToList());
+        uow.Setup(x => x.HarvestVouchers).Returns(voucherRepo.Object);
         uow.Setup(x => x.FrozenStorageTransactions).Returns(transactionRepo.Object);
         var itemRepo = Repo(_items, item => item.Id);
         itemRepo.Setup(r => r.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<FrozenCrabItem, bool>>>(), It.IsAny<CancellationToken>()))

@@ -4131,6 +4131,12 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("DispatchRequestId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("DispatchScheduleHistory")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("DispatchScheduledAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<bool>("DispatchWholeTypeGroup")
                         .HasColumnType("boolean");
 

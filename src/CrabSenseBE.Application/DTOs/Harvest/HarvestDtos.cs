@@ -41,7 +41,8 @@ public record HarvestVoucherDto(
     string? ExecutionShortfallReason = null,
     Guid? AdjustmentRequestedByUserId = null,
     DateTime? AdjustmentRequestedAt = null,
-    string? AdjustmentReason = null
+    string? AdjustmentReason = null,
+    DateTime? InboundDeadlineUtc = null
 );
 
 public record HarvestVoucherDetailDto(
