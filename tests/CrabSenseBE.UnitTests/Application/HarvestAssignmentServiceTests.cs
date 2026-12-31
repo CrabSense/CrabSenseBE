@@ -48,7 +48,7 @@ public sealed class HarvestAssignmentServiceTests
         if (rearingLimit)
         {
             await fixture.Service.CreateAssignmentAsync(request);
-            Assert.Null(Assert.Single(Assert.Single(tasks).Lines).MoltDeadlineUtc);
+            Assert.Equal(now.UtcDateTime.AddHours(3), Assert.Single(Assert.Single(tasks).Lines).MoltDeadlineUtc);
             return;
         }
 
