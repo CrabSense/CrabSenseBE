@@ -163,6 +163,8 @@ public sealed partial class HarvestAssignmentService : IHarvestAssignmentService
                     throw AppException.Conflict($"Cua {crab.Code} chưa đủ 45 ngày nuôi.");
                 if (request.MoltCrabIds?.Count > 0)
                     throw AppException.BadRequest("Không trộn cua đến hạn nuôi với lựa chọn từ cảnh báo lột.");
+                // Luồng 45 ngày dùng chung hạn thu hoạch và nhập kho, tính từ lúc giao việc.
+                deadline = assignment.CreatedAt.AddHours(3);
             }
             else
             {
