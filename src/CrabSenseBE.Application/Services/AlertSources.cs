@@ -11,7 +11,8 @@ namespace CrabSenseBE.Application.Services;
 // Lookups are batched by source type. Never expose device credentials or a new area's data.
 internal sealed record AlertSource(string Kind, Guid? AreaId, string? Label = null,
     DateTime? LastSeenAt = null, string? Board = null, Guid? RowId = null,
-    Guid? VerifiedId = null, string? Status = null, string? Reason = null, bool? StationLinked = null)
+    Guid? VerifiedId = null, string? Status = null, string? Reason = null, bool? StationLinked = null,
+    Guid? BoxId = null)
 {
     public bool NeedsVerification => Kind == "verify";
 
@@ -152,7 +153,7 @@ internal sealed record AlertSource(string Kind, Guid? AreaId, string? Label = nu
         device.DeviceCode.StartsWith("waterbench-master-", StringComparison.OrdinalIgnoreCase) ? "Master" :
         device.DeviceCode.StartsWith("waterbench-slave-", StringComparison.OrdinalIgnoreCase) ? "Slave" : null;
 
-    private sealed record Equipment(Guid Id, Guid? AreaId, string Code, Guid? RowId);
+    private sealed record Equipment(Guid Id, Guid? AreaId, string Code, Guid? RowId, Guid? BoxId = null);
 
     private static async Task ResolveEquipmentAsync(IUnitOfWork uow, Alert[] alerts,
         Dictionary<Guid, AlertSource> result, CancellationToken ct)
@@ -171,24 +172,24 @@ internal sealed record AlertSource(string Kind, Guid? AreaId, string? Label = nu
                 "RasComponent" => from c in uow.RasComponents.Query()
                                   join w in uow.WaterSystems.Query() on c.WaterSystemId equals w.Id
                                   where ids.Contains(c.Id)
-                                  select new Equipment(c.Id, w.FarmingAreaId, c.Code, null),
+                                  select new Equipment(c.Id, w.FarmingAreaId, c.Code, null, null),
                 "Box" => from b in uow.Boxes.Query()
                          join row in uow.FarmingRows.Query() on b.FarmingRowId equals row.Id
                          where ids.Contains(b.Id)
-                         select new Equipment(b.Id, row.FarmingAreaId, b.Code, row.Id),
+                         select new Equipment(b.Id, row.FarmingAreaId, b.Code, row.Id, b.Id),
                 "MediaAsset" => from m in uow.MediaAssets.Query()
                                 join b in uow.Boxes.Query() on m.BoxId equals (Guid?)b.Id
                                 join row in uow.FarmingRows.Query() on b.FarmingRowId equals row.Id
                                 where ids.Contains(m.Id)
-                                select new Equipment(m.Id, row.FarmingAreaId, b.Code, row.Id),
+                                select new Equipment(m.Id, row.FarmingAreaId, b.Code, row.Id, b.Id),
                 _ => uow.CameraRails.Query().Where(r => ids.Contains(r.Id) && r.IsEnabled)
-                    .Select(r => new Equipment(r.Id, r.FarmingAreaId, r.Code, r.FarmingRowId))
+                    .Select(r => new Equipment(r.Id, r.FarmingAreaId, r.Code, r.FarmingRowId, null))
             };
             var byId = (await query.ReadListAsync(ct)).ToDictionary(e => e.Id);
             foreach (var a in group)
                 result[a.Id] = a.SourceType == group.Key && byId.TryGetValue(IdOf(a), out var source)
                     && source.AreaId.HasValue && source.AreaId == a.FarmingAreaId
-                    ? new(Category(a), source.AreaId, source.Code, RowId: source.RowId, VerifiedId: source.Id)
+                    ? new(Category(a), source.AreaId, source.Code, RowId: source.RowId, VerifiedId: source.Id, BoxId: source.BoxId)
                     : new("verify", a.FarmingAreaId);
         }
     }

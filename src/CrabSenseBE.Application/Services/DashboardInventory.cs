@@ -34,8 +34,9 @@ internal sealed partial class DashboardCards
             ReasonCode = b.Occupied || b.Available ? null : b.BlockReason
         });
 
-    private async Task<DashboardCardPageDto> InventoryPageAsync(string card, int page, string? state,
-        DashboardCardFilters filters, string? search, CancellationToken ct)
+    internal async Task<DashboardCardPageDto> InventoryPageAsync(string card, int page, string? state,
+        DashboardCardFilters filters, string? search, CancellationToken ct, Guid[]? matchingBoxes = null,
+        bool reviewOnly = false)
     {
         if (filters.CrabLotId == Guid.Empty ||
             filters.Reason is not (null or "maintenance" or "held" or "inactiveArea" or "inactiveRow" or "notReady"))
@@ -87,6 +88,16 @@ internal sealed partial class DashboardCards
 
         if (filters.RowId is Guid rowId) query = query.Where(x => x.RowId == rowId);
         if (filters.ItemId is Guid itemId) query = query.Where(x => x.Id == itemId);
+        if (matchingBoxes != null) query = query.Where(x => matchingBoxes.Contains(x.Id));
+        if (reviewOnly)
+        {
+            // Apply the very same reconciliation as the drawer before counting/paging.
+            // Only occupied boxes can have a current resident, pending death or open assignment.
+            var candidates = await query.Where(x => x.State == "occupied").ReadListAsync(ct);
+            await AttachOccupantsAsync(candidates, card, ct);
+            var flagged = candidates.Where(x => x.ReviewReason != null).Select(x => x.Id).ToArray();
+            query = query.Where(x => flagged.Contains(x.Id));
+        }
         // Facets cover every matching page, before filtering by state.
         var groups = await query.GroupBy(x => new { x.State, ReasonCode = card == "boxes" ? x.ReasonCode : null })
             .Select(g => new { g.Key.State, g.Key.ReasonCode, Count = g.Count() }).ReadListAsync(ct);
@@ -157,6 +168,14 @@ internal sealed partial class DashboardCards
                     (crab != null && box.Status?.Trim().ToLowerInvariant() is "empty" or "maintenance")
                     ? "boxMismatch" : null;
         }
+    }
+
+    internal async Task<DashboardCardRowDto> BoxAsync(Guid id, CancellationToken ct)
+    {
+        var items = await InventoryRows("boxes").Where(x => x.Id == id).ReadListAsync(ct);
+        var box = items.SingleOrDefault() ?? throw AppException.NotFound("Box");
+        await AttachOccupantsAsync(items, "boxes", ct);
+        return box;
     }
 
     internal async Task<InventoryDetailDto> InventoryDetailAsync(string card, Guid itemId,

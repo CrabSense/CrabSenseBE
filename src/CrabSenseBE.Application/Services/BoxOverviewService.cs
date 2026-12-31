@@ -73,7 +73,7 @@ public class BoxOverviewService : IBoxOverviewService
             requiredAreas.Add(headerArea);
         var areaIoT = await LoadAreaIoTAsync(requiredAreas, rowMap, ct);
         var empty = new AreaIoT(new BoxWaterSnapshotDto(null, null, null, null, []),
-            new BoxDeviceSnapshotDto(false, 0, 0), []);
+            new BoxDeviceSnapshotDto(false, 0, 0), Array.Empty<Alert>().ToLookup(_ => (Guid?)null));
         var header = scopeAreaId is Guid aid ? areaIoT.GetValueOrDefault(aid, empty) : empty;
         var farmName = scopeAreaId is Guid namedArea && areas.TryGetValue(namedArea, out var areaEntity)
             ? areaEntity.Name : "Trang trại";
@@ -155,7 +155,7 @@ public class BoxOverviewService : IBoxOverviewService
             var io = areaIoT.GetValueOrDefault(areaId, empty);
             var water = io.Water;
             var deviceSnap = io.Devices;
-            var alerts = io.Alerts;
+            var alerts = io.Alerts[box.Id];
             // No verified assessment or model provenance is available on this route.
             // Preserve operational status, crab condition and scoped alerts separately.
             const string healthStatus = "unknown";
@@ -164,9 +164,8 @@ public class BoxOverviewService : IBoxOverviewService
             layoutIndex.TryGetValue(box.Id, out var layout);
             layout ??= new BoxMapLayoutDto(0.5, 0.5, 0, 0);
 
-            var alertCount = CountRelevantAlerts(box, alerts);
+            var alertCount = alerts.Count();
             var latestAlert = alerts
-                .Where(a => IsAlertRelevant(box, a))
                 .OrderByDescending(a => a.CreatedAt)
                 .FirstOrDefault();
 
@@ -245,7 +244,7 @@ public class BoxOverviewService : IBoxOverviewService
     }
 
     private sealed record AreaIoT(BoxWaterSnapshotDto Water, BoxDeviceSnapshotDto Devices,
-        List<Alert> Alerts);
+        ILookup<Guid?, Alert> Alerts);
 
     private async Task<Dictionary<Guid, AreaIoT>> LoadAreaIoTAsync(
         HashSet<Guid> requiredAreas, Dictionary<Guid, FarmingRow> rowMap, CancellationToken ct)
@@ -257,7 +256,12 @@ public class BoxOverviewService : IBoxOverviewService
         var allDevices = (await _uow.Devices.GetAllAsync(ct)).ToDictionary(d => d.Id);
         var systems = (await _uow.WaterSystems.GetAllAsync(ct)).ToDictionary(w => w.Id);
         var components = (await _uow.RasComponents.GetAllAsync(ct)).ToDictionary(c => c.Id);
-        var activeAlerts = (await _uow.Alerts.FindAsync(a => a.Status == AlertStatus.Active, ct)).ToList();
+        var areaIds = requiredAreas.ToArray();
+        var activeAlerts = await AlertService.Open(_uow.Alerts.Query())
+            .Where(a => a.FarmingAreaId.HasValue && areaIds.Contains(a.FarmingAreaId.Value) &&
+                        (a.IncidentType == "rail_capture_failed" || a.IncidentType == "rail_ai_failed"))
+            .ReadListAsync(ct);
+        var verified = await AlertSource.ResolveAsync(_uow, activeAlerts, ct);
         var locations = new Dictionary<Guid, SensorHistoryLocation>();
         foreach (var sensor in allSensors)
         {
@@ -277,7 +281,7 @@ public class BoxOverviewService : IBoxOverviewService
         {
             var sensors = allSensors.Where(s => locations.GetValueOrDefault(s.Id)?.AreaId == area).ToList();
             // Use the captured area; do not reassign old alerts if a sensor moved.
-            var alerts = activeAlerts.Where(a => a.FarmingAreaId == area).ToList();
+            var alerts = activeAlerts.Where(a => a.FarmingAreaId == area).ToLookup(a => verified[a.Id].BoxId);
             var water = BuildWaterSnapshot(sensors, latestBySensor, locations, area);
             var counts = FarmDeviceInventory.Counts(inventory[area]);
             var deviceSnap = new BoxDeviceSnapshotDto(counts.OnlineDevices > 0, counts.OnlineDevices,
@@ -407,16 +411,6 @@ public class BoxOverviewService : IBoxOverviewService
         }
         return result;
     }
-
-    private static bool MentionsBox(Box box, Alert alert) =>
-        !string.IsNullOrWhiteSpace(alert.Message) &&
-        !string.IsNullOrWhiteSpace(box.Code) &&
-        alert.Message.Contains(box.Code, StringComparison.OrdinalIgnoreCase);
-
-    private static int CountRelevantAlerts(Box box, List<Alert> alerts) =>
-        alerts.Count(a => MentionsBox(box, a));
-
-    private static bool IsAlertRelevant(Box box, Alert alert) => MentionsBox(box, alert);
 
     private static bool IsLiveCrab(Crab c) =>
         c.Status is CrabStatus.Alive or CrabStatus.Molting or CrabStatus.Quarantined

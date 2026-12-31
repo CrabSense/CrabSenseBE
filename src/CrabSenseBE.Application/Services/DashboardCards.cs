@@ -351,7 +351,7 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
         };
     }
 
-    private static DashboardAlertGroupDto[] GroupAlerts(IEnumerable<Alert> alerts,
+    internal static DashboardAlertGroupDto[] GroupAlerts(IEnumerable<Alert> alerts,
         IReadOnlyDictionary<Guid, AlertSource> sources, UserRole? role)
     {
         // Counts cover every open incident, independent of the bounded dashboard preview.
