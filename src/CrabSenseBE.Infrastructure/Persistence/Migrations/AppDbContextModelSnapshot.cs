@@ -7605,6 +7605,69 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchFieldReading", b =>
+                {
+                    b.Property<Guid>("StationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AreaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("MinuteUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Boot")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("MeasuredAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Peer")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<decimal?>("Ph")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("PhStatus")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTime>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("ReferenceAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Sequence")
+                        .HasColumnType("bigint");
+
+                    b.Property<decimal?>("TdsPpm")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("TdsStatus")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<decimal?>("TemperatureC")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("TemperatureStatus")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.HasKey("StationId", "AreaId", "MinuteUtc");
+
+                    b.ToTable("WaterBenchFieldReadings", "be", t =>
+                        {
+                            t.HasCheckConstraint("CK_WaterBenchFieldReading_Range", "\"TemperatureC\" BETWEEN -10 AND 60 AND \"Ph\" BETWEEN 0 AND 14 AND (\"TdsPpm\" IS NULL OR (\"TemperatureC\" IS NOT NULL AND \"TemperatureC\" BETWEEN 0 AND 50 AND \"TdsPpm\" BETWEEN 0 AND 1000))");
+                        });
+                });
+
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchOperatorCommand", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9843,6 +9906,15 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchEvidence", b =>
+                {
+                    b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null)
+                        .WithMany()
+                        .HasForeignKey("StationId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("CrabSenseBE.Domain.Entities.WaterBenchFieldReading", b =>
                 {
                     b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null)
                         .WithMany()

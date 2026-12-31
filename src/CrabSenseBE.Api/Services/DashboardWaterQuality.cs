@@ -28,14 +28,24 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
         var station = stations.Count == 1 ? stations[0] : null;
         var snapshot = station == null ? null : await db.WaterBenchControlSnapshots.AsNoTracking()
             .SingleOrDefaultAsync(s => s.StationId == station.Id, ct);
+        var field = station == null ? null : await db.Set<WaterBenchFieldReading>().AsNoTracking()
+            .Where(p => p.StationId == station.Id && p.AreaId == area && p.Peer == station.SlaveHardwareId)
+            .OrderByDescending(p => p.MinuteUtc).FirstOrDefaultAsync(ct);
         var now = DateTime.UtcNow;
         var from = now.AddHours(-hours);
         var state = station == null ? new BenchState(stations.Count == 0 ? "not_configured" : "ambiguous")
             : WaterBenchTelemetry.Read(station, snapshot, now);
+        // Prefer valid production telemetry. Never blend instruments, use the same source for all three charts.
+        var useField = field != null && state.Reading?.HasValue != true &&
+            (snapshot == null || field.ReceivedAt > snapshot.ReceivedAt);
+        if (useField) state = FieldState(field!, now);
+        var receivedAt = useField ? field!.ReceivedAt : snapshot?.ReceivedAt;
         var thresholds = await db.AlertThresholds.AsNoTracking()
             .Where(t => t.FarmingAreaId == area && t.IsActive && t.WaterSystemId == null)
             .ToListAsync(ct);
-        var history = station == null ? [] : await HistoryAsync(area, station.Id, from, now, hours, ct);
+        var history = station == null ? [] : useField
+            ? await FieldHistoryAsync(field!, from, hours, ct)
+            : await HistoryAsync(area, station.Id, from, now, hours, ct);
         var metrics = new List<DashboardWaterMetric>();
         // Keep an area's existing RAS source when no WaterBench is configured. Never splice
         // readings from different instruments into one line or mix areas/rows.
@@ -60,7 +70,7 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
             var status = state.Status;
             var connection = state.Status == "stale" ? "unverified" : state.Status;
             var until = state.FreshUntil;
-            var received = snapshot?.ReceivedAt;
+            var received = receivedAt;
             string? reason = null;
             DateTime? currentAt = null, lastValid = null;
             Sensor? sensor = null;
@@ -71,7 +81,7 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
                 if (state.Reading?.Value(kind) is decimal current)
                 {
                     currentAt = state.Reading.At;
-                    points.Add(new(currentAt.Value, current, current, current));
+                    if (!useField) points.Add(new(currentAt.Value, current, current, current));
                     status = "live";
                 }
                 else if (status == "connected")
@@ -79,8 +89,9 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
                     status = "invalid";
                     reason = state.Error(kind);
                 }
-                lastValid = points.Max(p => (DateTime?)p.At) ??
-                    await LastBenchReadingAsync(area, station.Id, kind, from, ct);
+                lastValid = points.Max(p => (DateTime?)p.At);
+                if (!lastValid.HasValue && !useField)
+                    lastValid = await LastBenchReadingAsync(area, station.Id, kind, from, ct);
             }
             else if (stations.Count == 0)
             {
@@ -119,11 +130,13 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
                 }
                 else reason = matches.Length == 0 ? "no_sensor" : "ambiguous";
             }
-            var limits = station == null && sensor == null ? new WaterLimits(null, null, "missing", null)
+            var limits = useField ? new WaterLimits(null, null, "reference_only", null)
+                : station == null && sensor == null ? new WaterLimits(null, null, "missing", null)
                 : AreaWaterPolicy.Limits(kind, thresholds, sensor);
             metrics.Add(Summarize(kind, unit, stations.Count == 0 ? "ras" : "waterbench",
                 status, currentAt, limits.Lower, limits.Upper, from, now, points) with
             {
+                IsFieldEstimate = useField, ReferenceAtUtc = useField ? field!.ReferenceAt : null,
                 SourceId = station?.Id ?? sensor?.Id, SensorCode = sensor?.SensorCode,
                 ConnectionStatus = connection, ReasonCode = status == "live" ? null : reason ?? status,
                 FreshUntilUtc = until, LastValidMeasuredAt = lastValid, LastReceivedAt = received,
@@ -131,7 +144,34 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
             });
         }
         var samples = await DashboardWaterSamples.LatestAsync(db, station?.Id, now, ct);
-        return new(area, range, from, now, state.Status, snapshot?.ReceivedAt, state.FreshUntil, metrics, samples);
+        return new(area, range, from, now, state.Status, receivedAt, state.FreshUntil, metrics, samples);
+    }
+
+    internal static BenchState FieldState(WaterBenchFieldReading field, DateTime now)
+    {
+        var until = field.MeasuredAt.AddSeconds(15);
+        if (field.MeasuredAt > now || field.ReceivedAt > now || until <= now)
+            return new("stale");
+        return new("connected", new(field.MeasuredAt, field.TemperatureC, field.Ph, field.TdsPpm), until,
+            field.TemperatureStatus, field.PhStatus, field.TdsStatus);
+    }
+
+    private async Task<BenchReading[]> FieldHistoryAsync(WaterBenchFieldReading latest, DateTime from,
+        int hours, CancellationToken ct)
+    {
+        // Only completed minutes are stable. Exclude earlier calibrations and other Slaves.
+        var key = ("bench-field", latest.AreaId, latest.StationId, latest.Peer, latest.ReferenceAt, latest.MinuteUtc, hours);
+        if (!cache.TryGetValue(key, out BenchReading[]? rows) || rows == null)
+        {
+            rows = await db.Set<WaterBenchFieldReading>().AsNoTracking().Where(p =>
+                p.StationId == latest.StationId && p.AreaId == latest.AreaId && p.Peer == latest.Peer &&
+                p.ReferenceAt == latest.ReferenceAt && p.MinuteUtc < latest.MinuteUtc && p.MeasuredAt >= from)
+                .Select(p => new BenchReading(p.MeasuredAt, p.TemperatureC, p.Ph, p.TdsPpm)).ToArrayAsync(ct);
+            cache.Set(key, rows, TimeSpan.FromMinutes(1));
+        }
+        // The latest point also remains in history when it ceases to be live.
+        return rows.Append(new BenchReading(latest.MeasuredAt, latest.TemperatureC, latest.Ph, latest.TdsPpm))
+            .Where(p => p.At >= from).ToArray();
     }
 
     private async Task<BenchReading[]> HistoryAsync(Guid area, Guid station, DateTime from,

@@ -38,8 +38,7 @@ public partial class DashboardService : IDashboardService
                 "Tham số lô cua hoặc khoảng thời gian KPI không hợp lệ.");
         }
 
-        var areaIds = await _areas.SelectionAsync(farmingAreaId, ct);
-        var role = (await _areas.CurrentUserAsync(ct))?.Role;
+        var (role, areaIds) = await _areas.DashboardSelectionAsync(farmingAreaId, ct, adminOnly: false);
         var kpiSummary = !includeKpi ? null : (await _kpi.CalculateAsync(
             areaIds, periodStartUtc?.UtcDateTime, periodEndUtc?.UtcDateTime, crabLotId,
             ct, includeFrozenInventory: true)).Summary;

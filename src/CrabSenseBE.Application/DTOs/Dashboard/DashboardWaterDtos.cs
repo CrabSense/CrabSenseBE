@@ -21,6 +21,8 @@ public sealed record DashboardWaterMetric(string Kind, string Unit, string Sourc
     decimal? Current, DateTime? MeasuredAt, decimal? Change, decimal? Minimum, decimal? Maximum,
     decimal? Lower, decimal? Upper, IReadOnlyList<DashboardWaterPoint> Points)
 {
+    public bool IsFieldEstimate { get; init; }
+    public DateTime? ReferenceAtUtc { get; init; }
     public Guid? SourceId { get; init; }
     public string? SensorCode { get; init; }
     public string ConnectionStatus { get; init; } = "unknown";
@@ -30,7 +32,7 @@ public sealed record DashboardWaterMetric(string Kind, string Unit, string Sourc
     public DateTime? FreshUntilUtc { get; init; }
     public string ThresholdStatus { get; init; } = "missing";
     public string? ThresholdSource { get; init; }
-    public string Assessment => Current == null || ThresholdStatus != "configured" ? "unknown"
+    public string Assessment => IsFieldEstimate || Current == null || ThresholdStatus != "configured" ? "unknown"
         : Current < Lower ? "below" : Current > Upper ? "above" : "within";
     public IReadOnlyList<Guid> RelatedAlertIds { get; init; } = [];
     public int RelatedAlertCount => RelatedAlertIds.Count;

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using CrabSenseBE.Application.Common;
@@ -184,12 +185,17 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             {
                 foreach (var peer in peers)
                 {
-                    var online = peer.DeviceCode == masterCode
-                        ? waterBench.MasterOnline ?? true : waterBench.SlaveOnline ?? true;
-                    if (online)
+                    var isMaster = peer.DeviceCode == masterCode;
+                    var online = isMaster ? waterBench.MasterOnline : waterBench.SlaveOnline;
+                    if (online != false)
                     {
                         peer.LastSeenAt = now;
                         peer.Status = DeviceStatus.Online;
+                        // Legacy paired heartbeats can refresh liveness, but only an explicit
+                        // online report may replace the last known address for this peer.
+                        var ip = isMaster ? waterBench.MasterIpAddress : waterBench.SlaveIpAddress;
+                        if (online == true && ip != peer.IpAddress && IsWaterBenchLanIp(ip))
+                            peer.IpAddress = ip;
                     }
                     else
                     {
@@ -272,6 +278,15 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
 
     private static bool IsWaterBenchHardwareId(string? value) =>
         value is { Length: 12 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static bool IsWaterBenchLanIp(string? value)
+    {
+        // Match the Kiosk controller registry's canonical private IPv4 addresses.
+        if (value is not { Length: >= 7 and <= 15 } || !IPAddress.TryParse(value, out var address)
+            || address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
+            || address.ToString() != value) return false;
+        return address.GetAddressBytes() is [10, ..] or [172, >= 16 and <= 31, ..] or [192, 168, ..];
+    }
 
     public async Task<ApiResponse<KioskSessionDto>> GetSessionAsync(
         string secret,

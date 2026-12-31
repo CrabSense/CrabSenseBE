@@ -45,6 +45,7 @@ public static class AreaWaterPolicy
     // The same incident verifier as the Dashboard alert drawer checks current links and captured area.
     public static async Task<DashboardWaterDto> WithAlertsAsync(IUnitOfWork uow, DashboardWaterDto water, CancellationToken ct)
     {
+        if (water.Metrics.Any(m => m.IsFieldEstimate)) return water;
         var ids = water.Metrics.Select(m => m.SourceId).OfType<Guid>().Distinct().ToArray();
         if (ids.Length == 0) return water;
         var bench = water.Metrics[0].Source == "waterbench";

@@ -302,6 +302,23 @@ public class BoxDetailServiceAddCrabTests
             CreatedAt = createdAt ?? DateTime.UtcNow
         };
 
+    [Theory]
+    [InlineData(CrabStatus.Alive)]
+    [InlineData(CrabStatus.Molting)]
+    [InlineData(CrabStatus.Quarantined)]
+    [InlineData(CrabStatus.PendingDeath)]
+    public async Task AddCrab_RejectsSecondCrabEvenIfBoxFlagAndAllocationAreMissing(CrabStatus status)
+    {
+        var boxId = Guid.NewGuid();
+        var service = Create(boxId);
+        _table.Add(new Crab { BoxId = boxId, Status = status, Code = "resident" });
+        var act = () => service.AddCrabAsync(boxId, Minimal());
+        var error = await act.Should().ThrowAsync<CrabSenseBE.Application.Common.AppException>();
+        error.Which.StatusCode.Should().Be(409);
+        _table.Should().ContainSingle();
+        _saveCalls.Should().Be(0);
+    }
+
     [Fact]
     public async Task AddCrab_OpenLot_Succeeds()
     {

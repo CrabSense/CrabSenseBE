@@ -44,8 +44,13 @@ internal sealed class DashboardAreaStatus(IUnitOfWork uow, HashSet<Guid> allowed
         if (selectedId.HasValue && !allowed.Contains(selectedId.Value)) throw AppException.Forbidden();
         HashSet<Guid> scope = selectedId is Guid id ? [id] : allowed;
         var ids = scope.ToArray();
-        var areas = (await uow.FarmingAreas.Query().AsNoTracking().Where(a => ids.Contains(a.Id))
-            .Select(a => new { a.Id, a.Code, a.Name, a.Status, a.IsActive }).ReadListAsync(ct))
+        // UNION ALL keeps empty areas and suspended rows without a second trip.
+        var structure = await uow.FarmingAreas.Query().AsNoTracking().Where(a => ids.Contains(a.Id))
+            .Select(a => new { a.Id, Parent = (Guid?)null, a.Code, a.Name, a.Status, a.IsActive })
+            .Concat(uow.FarmingRows.Query().AsNoTracking().Where(r => ids.Contains(r.FarmingAreaId))
+                .Select(r => new { r.Id, Parent = (Guid?)r.FarmingAreaId, r.Code, r.Name, r.Status, r.IsActive }))
+            .ReadListAsync(ct);
+        var areas = structure.Where(a => a.Parent == null)
             .ToDictionary(a => a.Id, a => new Item
             {
                 AreaId = a.Id, AreaCode = a.Code, AreaName = a.Name, Status = a.Status.ToString(),
@@ -56,11 +61,9 @@ internal sealed class DashboardAreaStatus(IUnitOfWork uow, HashSet<Guid> allowed
 
         // Build from physical rows first so empty and suspended rows remain visible.
         var rows = new Dictionary<Guid, Item>();
-        var physical = await uow.FarmingRows.Query().AsNoTracking().Where(r => ids.Contains(r.FarmingAreaId))
-            .Select(r => new { r.Id, r.FarmingAreaId, r.Code, r.Name, r.Status, r.IsActive }).ReadListAsync(ct);
-        foreach (var row in physical)
+        foreach (var row in structure.Where(r => r.Parent.HasValue))
         {
-            if (!areas.TryGetValue(row.FarmingAreaId, out var parent)) continue;
+            if (!areas.TryGetValue(row.Parent!.Value, out var parent)) continue;
             parent.RowCount++;
             rows[row.Id] = new Item
             {
@@ -80,27 +83,24 @@ internal sealed class DashboardAreaStatus(IUnitOfWork uow, HashSet<Guid> allowed
         }
 
         var cards = new DashboardCards(uow, scope, now);
-        var capacity = await cards.Boxes().GroupBy(b => new { b.AreaId, b.RowId }).Select(g => new
+        var counts = await cards.Boxes().GroupBy(b => new { b.AreaId, b.RowId }).Select(g => new
         {
-            g.Key.AreaId, g.Key.RowId, Total = g.Count(), Occupied = g.Count(b => b.Occupied),
-            Ready = g.Count(b => b.Available), Maintenance = g.Count(b => b.Maintenance)
-        }).ReadListAsync(ct);
-        foreach (var b in capacity)
-        foreach (var item in Targets(b.AreaId, b.RowId))
+            g.Key.AreaId, Row = (Guid?)g.Key.RowId, Total = g.Count(), Occupied = g.Count(b => b.Occupied),
+            Ready = g.Count(b => b.Available), Maintenance = g.Count(b => b.Maintenance), Living = 0, Molted = 0
+        }).Concat(cards.Living().GroupBy(c => new { c.AreaId, c.RowId }).Select(g => new
+        {
+            g.Key.AreaId, Row = (Guid?)g.Key.RowId, Total = 0, Occupied = 0, Ready = 0, Maintenance = 0,
+            Living = g.Count(), Molted = g.Count(c => c.State == "molted")
+        })).ReadListAsync(ct);
+        foreach (var b in counts)
+        foreach (var item in Targets(b.AreaId, b.Row))
         {
             item.TotalBoxes += b.Total;
             item.OccupiedBoxes += b.Occupied;
             item.AvailableBoxes += b.Ready;
             item.MaintenanceBoxes += b.Maintenance;
-        }
-
-        var living = await cards.Living().GroupBy(c => new { c.AreaId, c.RowId, c.State })
-            .Select(g => new { g.Key.AreaId, g.Key.RowId, g.Key.State, Count = g.Count() }).ReadListAsync(ct);
-        foreach (var c in living)
-        foreach (var item in Targets(c.AreaId, c.RowId))
-        {
-            item.LivingCrabs += c.Count;
-            if (c.State == "molted") item.MoltedCrabs += c.Count;
+            item.LivingCrabs += b.Living;
+            item.MoltedCrabs += b.Molted;
         }
 
         var devices = await new FarmDeviceInventory(uow, scope, now).ReadAsync(ct, details: detail);

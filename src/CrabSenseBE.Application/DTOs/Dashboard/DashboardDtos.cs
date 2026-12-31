@@ -27,6 +27,7 @@ public record DashboardOverviewDto(
     public int? UnmoltedCrabs => LivingCrabs - MoltedCrabs;
     public int? OccupiedBoxes { get; init; }
     public int? AvailableBoxes { get; init; }
+    public int? UnavailableBoxes => TotalBoxes - OccupiedBoxes - AvailableBoxes;
     public double? OccupancyRate => TotalBoxes is > 0 && OccupiedBoxes is int n ? Math.Round(n * 100d / TotalBoxes.Value, 1) : null;
     public int? CriticalAlerts { get; init; }
     public int? AcknowledgeableAlerts { get; init; }
@@ -206,6 +207,9 @@ public sealed record DeviceCountsDto(int TotalDevices, int OnlineDevices, int Of
 public sealed class DashboardCardFilters
 {
     public Guid? ItemId { get; init; }
+    public Guid? CrabLotId { get; init; }
+    public string? Condition { get; init; }
+    public string? Reason { get; init; }
     public int PageSize { get; init; } = 25;
     public Guid? RowId { get; init; }
     public string? Search { get; init; }
@@ -224,10 +228,23 @@ public sealed record DashboardCardPageDto(
     public int TotalCount { get; init; }
     public IReadOnlyDictionary<string, int>? StateCounts { get; init; }
     public IReadOnlyList<DashboardRowOptionDto>? RowOptions { get; init; }
+    public IReadOnlyList<InventoryLotDto>? LotOptions { get; init; }
+    public IReadOnlyDictionary<string, int>? ReasonCounts { get; init; }
 }
+
+public sealed record InventoryLotDto(Guid Id, string Code);
+public sealed record InventoryCrabDto(Guid Id, string Code, string? LotCode, DateTime StockedAt,
+    decimal? InitialWeightGram, decimal? WeightGram, string Status, string Condition, bool Molted);
+public sealed record InventoryAssignmentDto(string BoxCode, string CrabCode, DateTime StartTime, DateTime? EndTime);
+public sealed record InventoryDetailDto(Guid? FarmingAreaId, string ScopeVersion, DateTime AsOfUtc,
+    DashboardCardRowDto Item, IReadOnlyList<InventoryAssignmentDto> History, bool HasMoreHistory);
 
 public sealed class DashboardCardRowDto
 {
+    public Guid? BoxId { get; init; }
+    public int? BoxCapacity { get; init; }
+    public InventoryCrabDto? CurrentCrab { get; set; }
+    public string? ReviewReason { get; set; }
     public string? DeviceName { get; init; }
     public string? DeviceKind { get; init; }
     public string? ReasonCode { get; init; }

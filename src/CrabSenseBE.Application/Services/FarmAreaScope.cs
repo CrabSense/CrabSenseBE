@@ -164,6 +164,45 @@ public sealed class FarmAreaScope
         }
     }
 
+    // A dashboard read needs the current role and its assignments together.
+    // Read them in one statement, including administrators with no assignments.
+    // Never reuse assignments across requests or rely on the area's URL parameter.
+    public async Task<(UserRole? Role, HashSet<Guid>? Areas)> DashboardSelectionAsync(
+        Guid? requested, CancellationToken ct, bool adminOnly = true)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (_currentUser != null)
+        {
+            if (!_currentUser.IsAuthenticated || _currentUser.UserId == Guid.Empty)
+                throw AppException.Unauthorized("Authentication is required.");
+            var users = _uow.Users.Query();
+            if (users?.Provider is Microsoft.EntityFrameworkCore.Query.IAsyncQueryProvider)
+            {
+                var userId = _currentUser.UserId;
+                var actor = await users.Where(u => u.Id == userId && u.IsActive)
+                    .Select(u => new
+                    {
+                        u.Role,
+                        Areas = u.ManagedAreas.Where(a => a.Id != Guid.Empty && a.Administrators.Count == 1
+                            && (!requested.HasValue || a.Id == requested.Value)).Select(a => a.Id).ToList()
+                    }).SingleOrDefaultAsync(ct) ?? throw AppException.Unauthorized("Invalid account.");
+                if (actor.Role == UserRole.FarmAdministrator)
+                {
+                    if (requested == Guid.Empty) throw AppException.BadRequest("A valid farming area identifier is required.");
+                    var assigned = actor.Areas.ToHashSet();
+                    if (requested.HasValue && !assigned.Contains(requested.Value)) throw AppException.Forbidden();
+                    return (actor.Role, assigned);
+                }
+                if (adminOnly) throw AppException.Forbidden();
+            }
+        }
+
+        // Non-administrators have different area ownership rules.
+        var user = await CurrentUserAsync(ct);
+        if (adminOnly && user?.Role != UserRole.FarmAdministrator) throw AppException.Forbidden();
+        return (user?.Role, await SelectionAsync(requested, ct));
+    }
+
     public async Task<AppUser?> CurrentUserAsync(
         CancellationToken ct)
     {

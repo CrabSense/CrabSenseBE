@@ -12,23 +12,52 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CrabSenseBE.Api.Controllers;
 
+public sealed record WaterBenchFieldDisplay(DateTimeOffset ReferenceAt, decimal? TemperatureC, string TemperatureStatus,
+    decimal? Ph, string PhStatus, decimal? TdsPpm, string TdsStatus);
+
 public sealed record SensorDiagnosticRequest(int Schema,Guid StationId,string Peer,long Boot,long Sequence,int AgeMs,
-    DateTimeOffset ObservedAt,int? PhPinMv,int? TdsPinMv,int? RtdRaw,int? RtdFault,bool Calibrated);
+    DateTimeOffset ObservedAt,int? PhPinMv,int? TdsPinMv,int? RtdRaw,int? RtdFault,bool Calibrated,
+    string? MasterHardwareId = null, WaterBenchFieldDisplay? FieldComparison = null);
 
 internal static class SensorDiagnosticPolicy
 {
     internal static bool Valid(SensorDiagnosticRequest r,DateTime now)=>
-        r.Schema==1&&!r.Calibrated&&r.StationId!=Guid.Empty&&WaterBenchConfiguration.HardwareId(r.Peer)&&
-        r.Boot is >0 and <=uint.MaxValue&&r.Sequence is >0 and <=uint.MaxValue&&r.AgeMs is >=0 and <5000&&
+        (r.Schema == 1 ? r.FieldComparison == null : r.Schema == 2 && ValidDisplay(r)) &&
+        !r.Calibrated&&r.StationId!=Guid.Empty&&WaterBenchConfiguration.HardwareId(r.Peer)&&
+        r.Boot is >0 and <=uint.MaxValue&&r.Sequence is >0 and <=uint.MaxValue&&r.AgeMs is >=0 and <3000&&
         r.PhPinMv is null or >=0 and <3000&&r.TdsPinMv is null or >=0 and <3000&&
         ((r.RtdRaw is null&&r.RtdFault is null)||(r.RtdRaw is >=0 and <=32767&&r.RtdFault is >=0 and <=255))&&
         r.ObservedAt.UtcDateTime<=now.AddMilliseconds(500)&&
         (now-r.ObservedAt.UtcDateTime).TotalMilliseconds+r.AgeMs<5000;
-    internal static object View(WaterBenchSensorDiagnostic? row,DateTime now)
+    private static bool ValidDisplay(SensorDiagnosticRequest r)
+    {
+        if (r.FieldComparison is not { } f || r.MasterHardwareId is null ||
+            !WaterBenchConfiguration.HardwareId(r.MasterHardwareId) || r.MasterHardwareId == r.Peer ||
+            f.ReferenceAt == default || f.ReferenceAt > r.ObservedAt) return false;
+        var temperatureOk = f.TemperatureC.HasValue
+            ? f.TemperatureC is >= -10 and <= 60 && r.RtdRaw is > 0 and < 32767 && r.RtdFault == 0 &&
+              f.TemperatureStatus == "single_point_unverified"
+            : f.TemperatureStatus is "no_valid_temperature" or "out_of_range";
+        var phOk = f.Ph.HasValue
+            ? f.Ph is >= 0 and <= 14 && r.PhPinMv > 0 && f.PhStatus == "single_point_nominal_slope"
+            : f.PhStatus is "no_sample" or "out_of_range";
+        var tdsOk = f.TdsPpm.HasValue
+            ? f.TdsPpm is >= 0 and <= 1000 && r.TdsPinMv > 0 && f.TemperatureC is >= 0 and <= 50 &&
+              f.TdsStatus == "single_point_unverified"
+            : f.TdsStatus is "no_sample" or "check_input_voltage" or "adc_scale_required" or
+              "invalid_factor" or "valid_temperature_required" or "out_of_range";
+        return temperatureOk && phOk && tdsOk;
+    }
+
+    internal static object View(WaterBenchSensorDiagnostic? row,DateTime now,WaterBenchFieldReading? field=null)
     {
         double age=row is null?double.MaxValue:row.AgeMs+Math.Max(0,(now-row.ObservedAt).TotalMilliseconds);
         bool fresh=row is not null&&age<5000;
-        return new{schema=1,source="slave_adc1",quality="uncalibrated_diagnostic",calibrated=false,
+        var display=fresh && field != null && field.StationId == row!.StationId &&
+            field.Boot == row.Boot && field.Sequence == row.Sequence
+            ? new WaterBenchFieldDisplay(field.ReferenceAt,field.TemperatureC,field.TemperatureStatus,
+                field.Ph,field.PhStatus,field.TdsPpm,field.TdsStatus) : null;
+        return new{schema=display == null ? 1 : 2,fieldComparison=display,source="slave_adc1",quality="uncalibrated_diagnostic",calibrated=false,
             fresh,observedAt=row?.ObservedAt,receivedAt=row?.ReceivedAt,boot=row?.Boot,sequence=row?.Sequence,
             ageMs=fresh?(int?)Math.Ceiling(age):null,
             phPinMv=fresh?row?.PhPinMv:null,tdsPinMv=fresh?row?.TdsPinMv:null,
@@ -54,7 +83,8 @@ public sealed class WaterBenchEdgeSensorDiagnosticController(AppDbContext db,IKi
         await WaterBenchConfiguration.LockArea(db,kiosk.FarmingAreaId,ct);
         var station=await db.WaterBenchStations.AsNoTracking().SingleOrDefaultAsync(x=>x.KioskId==id&&x.RevokedAt==null,ct)
             ??throw AppException.NotFound("Active WaterBench station");
-        if(station.Id!=request.StationId||station.SlaveHardwareId!=request.Peer)
+        if(station.Id!=request.StationId||station.SlaveHardwareId!=request.Peer||
+           (request.Schema==2 && station.MasterHardwareId!=request.MasterHardwareId))
             throw AppException.BadRequest("Diagnostic station or peer mismatch.");
         var now=DateTime.UtcNow;
         if(!SensorDiagnosticPolicy.Valid(request,now))throw AppException.BadRequest("Invalid or stale raw diagnostic.");
@@ -76,6 +106,25 @@ public sealed class WaterBenchEdgeSensorDiagnosticController(AppDbContext db,IKi
         }
         row.Sequence=request.Sequence;row.AgeMs=request.AgeMs;row.ObservedAt=request.ObservedAt.UtcDateTime;
         row.ReceivedAt=now;row.PhPinMv=request.PhPinMv;row.TdsPinMv=request.TdsPinMv;row.RtdRaw=request.RtdRaw;row.RtdFault=request.RtdFault;
+        if (request.FieldComparison is { } display)
+        {
+            var measured = row.ObservedAt.AddMilliseconds(-row.AgeMs);
+            var minute = measured.AddTicks(-(measured.Ticks % TimeSpan.TicksPerMinute));
+            var fields = db.Set<WaterBenchFieldReading>();
+            var point = await fields.FindAsync(new object[] { station.Id, kiosk.FarmingAreaId, minute },ct);
+            if (point is null)
+            {
+                point = new() { StationId=station.Id, AreaId=kiosk.FarmingAreaId, MinuteUtc=minute };
+                fields.Add(point);
+            }
+            if (point.MeasuredAt > measured) throw AppException.Conflict("Out-of-order sample.");
+            point.MeasuredAt=measured; point.ReceivedAt=now; point.Peer=request.Peer;
+            point.ReferenceAt=display.ReferenceAt.UtcDateTime;
+            point.Boot=request.Boot; point.Sequence=request.Sequence;
+            point.TemperatureC=display.TemperatureC; point.TemperatureStatus=display.TemperatureStatus;
+            point.Ph=display.Ph; point.PhStatus=display.PhStatus;
+            point.TdsPpm=display.TdsPpm; point.TdsStatus=display.TdsStatus;
+        }
         await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
         return Ok(ApiResponse<object>.Ok(new{duplicate=false,request.Boot,request.Sequence}));
     }
@@ -91,9 +140,15 @@ public sealed class WaterBenchSensorDiagnosticController(AppDbContext db,IUnitOf
     {
         await new FarmAreaScope(uow,user).EnsureAsync(areaId,false,ct);
         var station=await WaterBenchConfiguration.Active(db,areaId).AsNoTracking().SingleOrDefaultAsync(ct);
-        var row=station is null?null:await db.WaterBenchSensorDiagnostics.AsNoTracking().Where(x=>x.StationId==station.Id)
-            .OrderByDescending(x=>x.ReceivedAt).ThenByDescending(x=>x.Boot).FirstOrDefaultAsync(ct);
+        // Fetch both channels in one statement so a concurrent upload cannot split their sequences.
+        var pair = station == null ? null : await (
+            from row in db.WaterBenchSensorDiagnostics.AsNoTracking().Where(x => x.StationId == station.Id)
+                .OrderByDescending(x => x.ReceivedAt).ThenByDescending(x => x.Boot).Take(1)
+            from field in db.Set<WaterBenchFieldReading>().AsNoTracking()
+                .Where(x => x.StationId == station.Id && x.AreaId == areaId && x.Peer == station.SlaveHardwareId)
+                .OrderByDescending(x => x.MinuteUtc).Take(1).DefaultIfEmpty()
+            select new { row, field }).FirstOrDefaultAsync(ct);
         Response.Headers.CacheControl="no-store";
-        return Ok(ApiResponse<object>.Ok(SensorDiagnosticPolicy.View(row,DateTime.UtcNow)));
+        return Ok(ApiResponse<object>.Ok(SensorDiagnosticPolicy.View(pair?.row,DateTime.UtcNow,pair?.field)));
     }
 }

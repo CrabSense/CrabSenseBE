@@ -14,6 +14,41 @@ namespace CrabSenseBE.UnitTests.Api;
 
 public sealed class DashboardWaterTests
 {
+    [Fact]
+    public async Task FieldReadingsAreScopedAndNeverCountAsVerifiedThresholds()
+    {
+        await using var db = Database();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var area = Guid.NewGuid();
+        var kiosk = new FarmKiosk { FarmingAreaId = area };
+        var station = Station(kiosk.Id);
+        var now = DateTime.UtcNow.AddSeconds(-1);
+        WaterBenchFieldReading Field(DateTime at, decimal ph) => new()
+        {
+            AreaId=area, StationId=station.Id, Peer=station.SlaveHardwareId, ReferenceAt=now.AddHours(-1),
+            MeasuredAt=at, ReceivedAt=at, MinuteUtc=at.AddTicks(-(at.Ticks%TimeSpan.TicksPerMinute)),
+            Ph=ph, TdsPpm=23.1m, TemperatureC=29.8m
+        };
+        var latest = Field(now,7.45m);
+        db.AddRange(kiosk, station, latest, Field(now.AddMinutes(-1),7.4m),
+            new AlertThreshold { FarmingAreaId=area, SensorType="pH", MinValue=8, MaxValue=9 });
+        await db.SaveChangesAsync();
+        var reader = new DashboardWaterQuality(db,cache);
+        var result = await reader.ReadAsync(area,"1h",default);
+        Assert.Equal(3,result.ValidMetricCount);
+        Assert.Null(result.OutOfRangeCount);
+        Assert.All(result.Metrics, m=>Assert.True(m.IsFieldEstimate));
+        Assert.Equal(7.45m,result.Metrics[1].Current);
+        Assert.Equal(2,result.Metrics[1].Points.Count);
+        Assert.Equal("stale",DashboardWaterQuality.FieldState(latest,now.AddSeconds(15)).Status);
+        Assert.Equal(0,(await reader.ReadAsync(Guid.NewGuid(),"1h",default)).ValidMetricCount);
+        latest.MeasuredAt=now.AddSeconds(-20);
+        await db.SaveChangesAsync();
+        var expired=await reader.ReadAsync(area,"1h",default);
+        Assert.All(expired.Metrics,m=>Assert.Null(m.Current));
+        Assert.NotEmpty(expired.Metrics[0].Points);
+    }
+
     private static AppDbContext Database() => new(new DbContextOptionsBuilder<AppDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
     private static WaterBenchStation Station(Guid kiosk) => new()

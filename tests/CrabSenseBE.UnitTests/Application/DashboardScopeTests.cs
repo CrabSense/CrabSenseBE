@@ -19,13 +19,15 @@ namespace CrabSenseBE.UnitTests.Application;
 public sealed class DashboardScopeTests
 {
     [Theory]
-    [InlineData(true, 499)]
-    [InlineData(false, 500)]
-    public async Task Only_client_aborts_are_treated_as_cancelled_before_the_controller(bool aborted, int status)
+    [InlineData("/api/dashboard/area-scope", true, 499)]
+    [InlineData("/api/dashboard/area-scope", false, 500)]
+    [InlineData("/api/notifications/unread/count", true, 499)]
+    [InlineData("/api/notifications/unread/count", false, 500)]
+    public async Task Only_client_aborts_are_treated_as_cancelled_before_the_controller(string path, bool aborted, int status)
     {
         var context = new DefaultHttpContext { RequestAborted = new CancellationToken(aborted) };
         context.Request.Method = HttpMethods.Get;
-        context.Request.Path = "/api/dashboard/area-scope";
+        context.Request.Path = path;
         var middleware = new ExceptionMiddleware(_ => throw new OperationCanceledException(),
             NullLogger<ExceptionMiddleware>.Instance);
         await middleware.InvokeAsync(context);
@@ -74,10 +76,19 @@ public sealed class DashboardScopeTests
         Assert.Equal(scope.ScopeVersion, boxes.ScopeVersion);
         Assert.Equal(scope.TotalBoxes, boxes.TotalCount);
         Assert.DoesNotContain(boxes.RowOptions!, r => r.AreaId == hidden.Id);
+        var selected = boxes.Items.First();
+        var detail = (await service.GetInventoryDetailAsync("boxes", selected.Id, null)).Data!;
+        Assert.Equal(scope.ScopeVersion, detail.ScopeVersion);
+        Assert.Equal(selected.Id, detail.Item.Id);
+        await Assert.ThrowsAsync<AppException>(() => service.GetInventoryDetailAsync("boxes", selected.Id, hidden.Id));
+        await Assert.ThrowsAsync<AppException>(() => service.GetInventoryDetailAsync("other", selected.Id, null));
         await Assert.ThrowsAsync<AppException>(() => service.GetCardAsync("boxes", hidden.Id, 1));
         var staff = new AppUser { Role = UserRole.FarmStaff, IsActive = true };
         db.Add(staff);
         await db.SaveChangesAsync();
+        var detailDenied = await Assert.ThrowsAsync<AppException>(() =>
+            Dashboard(db, staff).GetInventoryDetailAsync("boxes", selected.Id, null));
+        Assert.Equal(403, detailDenied.StatusCode);
         var denied = await Assert.ThrowsAsync<AppException>(() => Dashboard(db, staff).GetCardAsync("boxes", null, 1));
         Assert.Equal(403, denied.StatusCode);
         Assert.Equal(scope.ScopeVersion, (await service.GetAreaStatusAsync(null, 1, 6)).Data!.ScopeVersion);

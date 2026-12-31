@@ -48,7 +48,8 @@ public record KioskSessionDto(
 public sealed record KioskRailPeer(string DeviceCode, string Mac, DateTimeOffset ReceivedAt);
 
 public sealed record KioskWaterBenchPeers(string MasterHardwareId, string SlaveHardwareId,
-    bool? MasterOnline = null, bool? SlaveOnline = null);
+    bool? MasterOnline = null, bool? SlaveOnline = null,
+    string? MasterIpAddress = null, string? SlaveIpAddress = null);
 
 public record KioskResetDto(int KiosksRemoved, int ControllersUnlinked);
 

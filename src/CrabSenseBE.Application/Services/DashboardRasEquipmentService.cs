@@ -25,11 +25,7 @@ public sealed class DashboardRasEquipmentService(IUnitOfWork uow, ICurrentUserSe
     public async Task<DashboardRasEquipmentDto> ReadAsync(Guid areaId, CancellationToken ct)
     {
         var scope = new FarmAreaScope(uow, user);
-        if ((await scope.CurrentUserAsync(ct))?.Role != UserRole.FarmAdministrator)
-            throw AppException.Forbidden();
-        if (areaId == Guid.Empty)
-            throw AppException.BadRequest("Chọn một khu nuôi để xem thiết bị RAS.");
-        await scope.EnsureAsync(areaId, manage: true, ct);
+        await scope.DashboardSelectionAsync(areaId, ct);
 
         var systems = uow.WaterSystems.Query().Where(w => w.FarmingAreaId == areaId &&
             w.IsActive && w.Type != null && w.Type.ToUpper() == "RAS");

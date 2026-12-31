@@ -42,6 +42,7 @@ builder.Host.UseSerilog();
 // ─── Application + Infrastructure DI ───────────────────────────────────────
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor, DashboardReadInterceptor>();
 builder.Services.AddSingleton<WaterBenchTwinFeed>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddApplication(builder.Configuration);
@@ -257,6 +258,7 @@ if (builder.Configuration.GetValue("Https:Redirect", false))
     app.UseHttpsRedirection();
 app.UseRouting();
 
+app.UseMiddleware<DashboardReadMiddleware>();
 app.UseAuthentication();
 
 app.UseMiddleware<AuthorizationCoordinationMiddleware>();

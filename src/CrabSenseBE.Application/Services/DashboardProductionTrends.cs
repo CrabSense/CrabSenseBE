@@ -79,17 +79,15 @@ internal sealed partial class DashboardProductionTrends(IUnitOfWork uow, HashSet
         var days = window.Days();
         var cards = new DashboardCards(uow, areaId is Guid id ? [id] : allowed, now);
         // Deduplicate each event type per crab per local day, before rolling up to months.
-        foreach (var kind in new[] { "molting", "mortality" })
+        var counts = await cards.TaggedRows("molting", window.FromUtc)
+            .Concat(cards.TaggedRows("mortality", window.FromUtc))
+            .GroupBy(e => new { e.Kind, Date = e.Row.OccurredAt!.Value.AddHours(7).Date })
+            .Select(g => new { g.Key.Date, g.Key.Kind, Count = g.Select(e => e.Row.Id).Distinct().Count() })
+            .ReadListAsync(ct);
+        foreach (var count in counts)
         {
-            var counts = await cards.ProductionRows(kind, window.FromUtc)
-                .GroupBy(e => e.OccurredAt!.Value.AddHours(7).Date)
-                .Select(g => new { Date = g.Key, Count = g.Select(e => e.Id).Distinct().Count() })
-                .ReadListAsync(ct);
-            foreach (var count in counts)
-            {
-                if (kind == "molting") days[count.Date].Molted = count.Count;
-                else days[count.Date].Deaths = count.Count;
-            }
+            if (count.Kind == "molting") days[count.Date].Molted = count.Count;
+            else days[count.Date].Deaths = count.Count;
         }
 
         var harvests = await cards.ProductionRows("harvest", window.FromUtc)

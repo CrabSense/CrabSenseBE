@@ -62,12 +62,15 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
                };
     }
 
-    internal IQueryable<DashboardCardRowDto> Living()
+    internal IQueryable<DashboardCardRowDto> Living() =>
+        CrabsInBoxes().Where(c => c.State != "inactive");
+
+    private IQueryable<DashboardCardRowDto> CrabsInBoxes()
     {
         var molts = uow.MoltingRecords.Query();
         return from crab in uow.Crabs.Query().AsNoTracking()
                join box in Boxes() on crab.BoxId equals box.Id
-               where crab.StockedAt <= now && (crab.Status == CrabStatus.Alive ||
+               let living = crab.StockedAt <= now && (crab.Status == CrabStatus.Alive ||
                     crab.Status == CrabStatus.Molting || crab.Status == CrabStatus.Quarantined)
                // A legacy timestamp must never resurrect a voided record.
                let molted = molts.Any(m => m.CrabId == crab.Id && !m.IsVoided &&
@@ -76,10 +79,10 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
                        !molts.Any(m => m.CrabId == crab.Id))
                select new DashboardCardRowDto
                {
-                   Id = crab.Id, Code = crab.Code, AreaId = box.AreaId, RowId = box.RowId, BoxCode = box.Code,
+                   Id = crab.Id, Code = crab.Code, AreaId = box.AreaId, RowId = box.RowId, BoxId = box.Id, BoxCode = box.Code,
                    RowCode = box.RowCode, RowName = box.RowName, TierNumber = box.TierNumber,
                    ColumnNumber = box.ColumnNumber, LotId = crab.CrabLotId,
-                   State = molted ? "molted" : "unmolted"
+                   State = !living ? "inactive" : molted ? "molted" : "unmolted"
                };
     }
 
@@ -115,21 +118,21 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
                               ? c.InitialBoxAllocationId == a.Id
                               : !allocations.Any(prev => prev.CrabId == a.CrabId && prev.StartTime < a.StartTime)
                           select new ProductionEvent { EventId = a.Id, CrabId = a.CrabId, BoxId = a.BoxId,
-                              At = a.StartTime, Weight = c.InitialWeightGram },
+                              At = a.StartTime, Weight = c.InitialWeightGram, Source = null, Cause = null },
             "molting" => uow.MoltingRecords.Query()
                 .Where(m => !m.IsVoided && m.Result.ToLower() == "success")
                 .Select(m => new ProductionEvent { EventId = m.Id, CrabId = m.CrabId, BoxId = m.BoxId,
-                    At = m.CompletedAt ?? m.MoltTime, Source = m.Source }),
+                    At = m.CompletedAt ?? m.MoltTime, Source = m.Source, Weight = null, Cause = null }),
             "harvest" => uow.CrabHarvestHistories.Query()
                 .Select(h => new ProductionEvent
                 {
                     EventId = h.Id, CrabId = h.CrabId, BoxId = h.HarvestLine == null ? null : h.HarvestLine.BoxId,
-                    At = h.HarvestedAt, Weight = h.WeightGram
+                    At = h.HarvestedAt, Weight = h.WeightGram, Source = null, Cause = null
                 }),
             "mortality" => uow.CrabMortalityRecords.Query()
                 .Where(d => d.ConfirmationStatus == "Confirmed")
                 .Select(d => new ProductionEvent { EventId = d.Id, CrabId = d.CrabId, BoxId = d.BoxId,
-                    At = d.MortalityDate, Weight = d.WeightGram, Cause = d.Cause }),
+                    At = d.MortalityDate, Weight = d.WeightGram, Cause = d.Cause, Source = null }),
             _ => throw AppException.BadRequest("Thẻ tổng quan không hợp lệ.")
         };
     }
@@ -160,6 +163,16 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
         return events;
     }
 
+    internal sealed class TaggedRow
+    {
+        public required string Kind { get; init; }
+        public required DashboardCardRowDto Row { get; init; }
+    }
+
+    // Each branch retains the same scoped event-time join as its detail page.
+    internal IQueryable<TaggedRow> TaggedRows(string kind, DateTime since) =>
+        ProductionRows(kind, since).Select(row => new TaggedRow { Kind = kind, Row = row });
+
     public async Task<DashboardCardPageDto> PageAsync(string card, int page, CancellationToken ct,
         string? state = null, DashboardCardFilters? filters = null)
     {
@@ -170,7 +183,9 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
             throw AppException.BadRequest("Phân trang không hợp lệ.");
         if (search?.Length > 80 || filters.RowId == Guid.Empty || filters.ItemId == Guid.Empty ||
             (filters.ItemId.HasValue && card is not ("boxes" or "crabs")) ||
-            (filters.RowId.HasValue && card is not ("boxes" or "devices")) ||
+            (filters.RowId.HasValue && card is not ("boxes" or "devices" or "crabs")) ||
+            ((filters.CrabLotId.HasValue || filters.Condition != null) && card != "crabs") ||
+            (filters.Reason != null && card != "boxes") ||
             (filters.Sort != null && (card is not ("boxes" or "crabs") || filters.Sort is not ("asc" or "desc"))))
             throw AppException.BadRequest("Bộ lọc không hợp lệ.");
         var validState = card switch
@@ -203,58 +218,20 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
                 { DeviceTotals = FarmDeviceInventory.Counts(all), PageSize = size, TotalCount = filtered.Count };
         }
 
-        List<DashboardRowOptionDto>? options = null;
-        if (card == "boxes")
-        {
-            // Derive choices from the whole authorized inventory, never just the current page.
-            options = await Boxes().Select(b => new { b.RowId, b.AreaId, b.RowCode, b.RowName })
-                .Distinct().OrderBy(r => r.RowCode).ThenBy(r => r.RowId)
-                .Select(r => new DashboardRowOptionDto(r.RowId, r.AreaId, r.RowCode, r.RowName)).ReadListAsync(ct);
-            if (filters.RowId is Guid requested && !options.Any(r => r.Id == requested))
-                throw AppException.BadRequest("Dãy không thuộc phạm vi đã chọn hoặc không còn hộp.");
-        }
-        var query = card switch
-        {
-            "crabs" => Living(),
-            "boxes" => Boxes().Select(b => new DashboardCardRowDto
-            {
-                Id = b.Id, Code = b.Code, AreaId = b.AreaId, RowId = b.RowId, RowCode = b.RowCode,
-                RowName = b.RowName, TierNumber = b.TierNumber, ColumnNumber = b.ColumnNumber,
-                State = b.Occupied ? "occupied" : b.Available ? "available" : "unavailable",
-                ReasonCode = b.Occupied || b.Available ? null : b.BlockReason
-            }),
-            _ => Today(card)
-        };
-        if (filters.RowId is Guid rowId) query = query.Where(x => x.RowId == rowId);
-        if (filters.ItemId is Guid itemId) query = query.Where(x => x.Id == itemId);
-        if (!string.IsNullOrEmpty(search)) query = query.Where(x => x.Code.ToLower().Contains(search));
-
-        int total;
-        Dictionary<string, int>? counts = null;
-        List<DashboardCardRowDto> items;
         if (card is "crabs" or "boxes")
-        {
-            // State tiles reflect the same search and row, before the state filter.
-            counts = (await query.GroupBy(x => x.State)
-                .Select(g => new { State = g.Key, Count = g.Count() }).ReadListAsync(ct))
-                .ToDictionary(x => x.State!, x => x.Count);
-            total = state == null ? counts.Values.Sum() : counts.GetValueOrDefault(state);
-            if (state != null) query = query.Where(x => x.State == state);
-            var sorted = filters.Sort == "desc" ? query.OrderByDescending(x => x.Code) : query.OrderBy(x => x.Code);
-            items = await sorted.ThenBy(x => x.Id).Skip(offset).Take(size).ReadListAsync(ct);
-        }
-        else
-        {
-            // A crab is counted once per Vietnam day, even with multiple successful records.
-            total = (await query.GroupBy(_ => 1).Select(g => g.Select(x => x.Id).Distinct().Count())
-                .ReadListAsync(ct)).SingleOrDefault();
-            items = await query.GroupBy(e => e.Id)
-                .OrderByDescending(g => g.Max(e => e.OccurredAt)).ThenBy(g => g.Key)
-                .Skip(offset).Take(size)
-                .Select(g => g.OrderByDescending(e => e.OccurredAt).ThenBy(e => e.BoxCode).ThenBy(e => e.EventId).First())
-                .ReadListAsync(ct);
-        }
-        if (card != "boxes" && items.Count > 0)
+            return await InventoryPageAsync(card, page, state, filters, search, ct);
+
+        var query = Today(card);
+        if (!string.IsNullOrEmpty(search)) query = query.Where(x => x.Code.ToLower().Contains(search));
+        // A crab is counted once per Vietnam day, even with multiple successful records.
+        var total = (await query.GroupBy(_ => 1).Select(g => g.Select(x => x.Id).Distinct().Count())
+            .ReadListAsync(ct)).SingleOrDefault();
+        var items = await query.GroupBy(e => e.Id)
+            .OrderByDescending(g => g.Max(e => e.OccurredAt)).ThenBy(g => g.Key)
+            .Skip(offset).Take(size)
+            .Select(g => g.OrderByDescending(e => e.OccurredAt).ThenBy(e => e.BoxCode).ThenBy(e => e.EventId).First())
+            .ReadListAsync(ct);
+        if (items.Count > 0)
         {
             var lotIds = items.Select(row => row.LotId).Distinct().ToArray();
             var codes = (await uow.CrabLots.Query().Where(l => lotIds.Contains(l.Id))
@@ -263,7 +240,7 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
                 if (row.LotId is Guid id) row.LotCode = codes.GetValueOrDefault(id);
         }
         return new(items, page, total > offset + size, now)
-            { PageSize = size, TotalCount = total, StateCounts = counts, RowOptions = options };
+            { PageSize = size, TotalCount = total };
     }
 
     internal IQueryable<Alert> OpenAlerts(UserRole? role) =>
@@ -300,22 +277,34 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
             }
         }
 
-        var capacity = await Read("boxes", async () =>
-            (await Boxes().GroupBy(_ => 1).Select(g => new
-            {
-                Total = g.Count(), Active = g.Count(b => b.Active),
-                Occupied = g.Count(b => b.Occupied), Available = g.Count(b => b.Available)
-            }).ReadListAsync(ct)).SingleOrDefault() ?? new { Total = 0, Active = 0, Occupied = 0, Available = 0 });
-        var crabs = await Read("crabs", async () =>
+        // On a transient batch failure fall back to separately guarded reads. Do not
+        // mark a sibling card unavailable, or convert a failed query to a zero.
+        async Task<T?> Batch<T>(Func<Task<T>> load) where T : class
         {
-            var total = (await (from crab in uow.Crabs.Query()
-                               join box in Boxes() on crab.BoxId equals box.Id
-                               select crab.Id).GroupBy(_ => 1).Select(g => g.Count()).ReadListAsync(ct)).SingleOrDefault();
-            var living = await Living().GroupBy(c => c.State)
-                .Select(g => new { State = g.Key, Count = g.Count() }).ReadListAsync(ct);
-            return new { Total = total, Living = living.Sum(c => c.Count),
-                Molted = living.Where(c => c.State == "molted").Sum(c => c.Count) };
+            try { return await load(); }
+            catch (Exception error) when (allowPartial && !ct.IsCancellationRequested &&
+                error is TimeoutException or System.Data.Common.DbException { IsTransient: true })
+            {
+                return null;
+            }
+        }
+
+        var boxesQuery = Boxes().GroupBy(_ => 1).Select(g => new
+        {
+            IsBox = true, Total = g.Count(), Active = g.Count(b => b.Active), Living = 0, Molted = 0,
+            Occupied = g.Count(b => b.Occupied), Available = g.Count(b => b.Available)
         });
+        var crabsQuery = CrabsInBoxes().GroupBy(_ => 1).Select(g => new
+        {
+            IsBox = false, Total = g.Count(), Active = 0, Living = g.Count(c => c.State != "inactive"),
+            Molted = g.Count(c => c.State == "molted"), Occupied = 0, Available = 0
+        });
+        var inventory = await Batch(() => boxesQuery.Concat(crabsQuery).ReadListAsync(ct));
+        var zero = new { IsBox = false, Total = 0, Active = 0, Living = 0, Molted = 0, Occupied = 0, Available = 0 };
+        var capacity = await Read("boxes", async () =>
+            (inventory ?? await boxesQuery.ReadListAsync(ct)).SingleOrDefault(r => r.IsBox) ?? zero);
+        var crabs = await Read("crabs", async () =>
+            (inventory ?? await crabsQuery.ReadListAsync(ct)).SingleOrDefault(r => !r.IsBox) ?? zero);
         var equipment = await Read("devices", async () => FarmDeviceInventory.Counts(await _inventory.ReadAsync(ct)));
         var incidents = await Read("alerts", async () =>
         {
@@ -326,10 +315,11 @@ internal sealed partial class DashboardCards(IUnitOfWork uow, HashSet<Guid>? are
         var admin = role == UserRole.FarmAdministrator && areas != null;
         var reviews = admin ? await Read("moltingReview", () =>
             new DashboardMoltingReviews(uow, areas!, now).ReadAsync(1, 5, ct, incidents?.Alerts)) : null;
-        var stocked = await Read("stocking", () => DailySummaryAsync("stocking", ct));
-        var molted = await Read("molting", () => DailySummaryAsync("molting", ct));
-        var dead = await Read("mortality", () => DailySummaryAsync("mortality", ct));
-        var harvest = await Read("harvest", () => DailySummaryAsync("harvest", ct));
+        var today = await Batch(() => TodayBatchAsync(ct));
+        var stocked = await Read("stocking", () => DailySummaryAsync("stocking", ct, today));
+        var molted = await Read("molting", () => DailySummaryAsync("molting", ct, today));
+        var dead = await Read("mortality", () => DailySummaryAsync("mortality", ct, today));
+        var harvest = await Read("harvest", () => DailySummaryAsync("harvest", ct, today));
         ct.ThrowIfCancellationRequested();
         if (!anySuccess) throw new TimeoutException("Dashboard unavailable.");
         return new DashboardOverviewDto(capacity?.Total, crabs?.Total, capacity?.Active,

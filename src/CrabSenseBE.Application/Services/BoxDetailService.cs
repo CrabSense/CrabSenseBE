@@ -72,7 +72,7 @@ public class BoxDetailService : IBoxDetailService
             PondId: box.FarmingRowId,
             Location: new BoxLocationDto(0, 0, area?.Name ?? row?.Name ?? box.Code),
             CurrentCrabCount: alive.Count,
-            Capacity: row?.Capacity > 0 ? row.Capacity : Math.Max(alive.Count, 1),
+            Capacity: CrabRegistrationRules.BoxCapacity,
             Species: "",
             AverageWeight: Math.Round(avgWeight, 1),
             CreatedAt: box.CreatedAt,

@@ -91,18 +91,18 @@ internal sealed partial class DashboardProductionKpis(IUnitOfWork uow, HashSet<G
         var ids = byCrab.Select(g => g.Key).ToArray();
 
         // Load just the two windows once. Earlier successful molts can qualify a harvest in either window.
-        async Task<List<DashboardCardRowDto>> Events(string kind, DateTime since)
-        {
-            if (ids.Length == 0) return [];
-            // Late harvest observations can cross midnight. They can trigger a review but cannot
-            // count as a successful pre-harvest molt or an event of the earlier period.
-            var limit = kind == "molting" ? now : cutoff;
-            return await cards.ProductionRows(kind, since)
-                .Where(e => ids.Contains(e.Id) && e.OccurredAt < limit).ReadListAsync(ct);
-        }
-        var molts = (await Events("molting", DateTime.MinValue)).ToLookup(e => e.Id);
-        var deaths = (await Events("mortality", earliest)).ToLookup(e => e.Id);
-        var harvests = (await Events("harvest", earliest)).ToLookup(e => e.Id);
+        // Keep the wider molt window for late observations. Bound each branch before combining.
+        var events = ids.Length == 0 ? [] : await cards.TaggedRows("molting", DateTime.MinValue)
+            .Where(e => ids.Contains(e.Row.Id) && e.Row.OccurredAt < now)
+            .Concat(cards.TaggedRows("mortality", earliest)
+                .Where(e => ids.Contains(e.Row.Id) && e.Row.OccurredAt < cutoff))
+            .Concat(cards.TaggedRows("harvest", earliest)
+                .Where(e => ids.Contains(e.Row.Id) && e.Row.OccurredAt < cutoff))
+            .ReadListAsync(ct);
+        var byKind = events.ToLookup(e => e.Kind, e => e.Row);
+        var molts = byKind["molting"].ToLookup(e => e.Id);
+        var deaths = byKind["mortality"].ToLookup(e => e.Id);
+        var harvests = byKind["harvest"].ToLookup(e => e.Id);
         List<Change> changes = ids.Length == 0 ? [] : await uow.CrabStatusHistories.Query()
             .Where(h => ids.Contains(h.CrabId))
             .Select(h => new Change(h.CrabId, h.ChangedAt, h.OldStatus, h.NewStatus, h.Id)).ReadListAsync(ct);

@@ -64,9 +64,25 @@ internal sealed partial class DashboardCards
             weighed == 0 ? null : decimal.Round(grams / weighed, 2, MidpointRounding.AwayFromZero));
     }
 
-    private async Task<ProductionTodaySummaryDto> DailySummaryAsync(string kind, CancellationToken ct)
+    // Same one-crab-per-day rule as the drawer. The four branches run as one UNION ALL.
+    private async Task<ILookup<string, DashboardCardRowDto>> TodayBatchAsync(CancellationToken ct)
     {
-        var rows = await DayRowsAsync(kind, ct);
+        // Keep the two branches with typed source/cause columns first. PostgreSQL
+        // otherwise infers text for a leading pair of untyped NULLs in a UNION.
+        var events = await TaggedRows("molting", _start)
+            .Concat(TaggedRows("mortality", _start))
+            .Concat(TaggedRows("stocking", _start))
+            .Concat(TaggedRows("harvest", _start))
+            .GroupBy(e => new { e.Kind, e.Row.Id })
+            .Select(g => g.OrderByDescending(e => e.Row.OccurredAt).ThenBy(e => e.Row.BoxCode)
+                .ThenBy(e => e.Row.EventId).First()).ReadListAsync(ct);
+        return events.ToLookup(e => e.Kind, e => e.Row);
+    }
+
+    private async Task<ProductionTodaySummaryDto> DailySummaryAsync(string kind, CancellationToken ct,
+        ILookup<string, DashboardCardRowDto>? batch)
+    {
+        var rows = batch == null ? await DayRowsAsync(kind, ct) : batch[kind].ToList();
         // No history, people or options queries during polling unless required by the card.
         Dictionary<Guid, Pair> pairs = kind == "molting" ? await PairsAsync(kind, rows, ct) : [];
         Dictionary<Guid, ProductionVoucherDto> vouchers = kind == "harvest"

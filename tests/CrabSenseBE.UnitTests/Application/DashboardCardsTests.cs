@@ -111,7 +111,71 @@ public sealed class DashboardCardsTests
             await Assert.ThrowsAsync<AppException>(() => cards.PageAsync("boxes", 1, default, filters: invalid));
         await Assert.ThrowsAsync<AppException>(() => cards.PageAsync("boxes", 1, default, "online"));
         await Assert.ThrowsAsync<AppException>(() => cards.PageAsync("stocking", 1, default, "available"));
-        await Assert.ThrowsAsync<AppException>(() => cards.PageAsync("crabs", 1, default, filters: filter));
+        Assert.Empty((await cards.PageAsync("crabs", 1, default, filters: filter)).Items);
+        await Assert.ThrowsAsync<AppException>(() => cards.PageAsync("crabs", 1, default, filters: new() { RowId = hidden.Id }));
+    }
+
+    [Fact]
+    public async Task Inventory_pairs_current_crabs_with_boxes_and_scopes_their_history_and_filters()
+    {
+        await using var db = Create();
+        var (area, row, box) = AddArea(db, "BOX-14");
+        var (_, _, hidden) = AddArea(db, "PRIVATE");
+        box.IsOccupied = true;
+        box.Status = "active";
+        var lot = new CrabLot { LotCode = "LOT-TEST" };
+        var crab = new Crab { BoxId = box.Id, Code = "CRAB-14", CrabLotId = lot.Id,
+            WeightGram = 200, InitialWeightGram = 180, Condition = CrabCondition.Weak, StockedAt = Midnight };
+        db.AddRange(lot, crab,
+            new CrabBoxAllocation { BoxId = hidden.Id, CrabId = crab.Id, StartTime = Midnight, EndTime = Midnight.AddMinutes(2) },
+            new CrabBoxAllocation { BoxId = box.Id, CrabId = crab.Id, StartTime = Midnight.AddMinutes(2) },
+            new Box { FarmingRowId = row.Id, Code = "HELD", Status = "empty", StockingHoldExpiresAt = Now.AddMinutes(3) });
+        await db.SaveChangesAsync();
+        var cards = new DashboardCards(new UnitOfWork(db), [area.Id], Now);
+        var filter = new DashboardCardFilters { RowId = row.Id, Search = "box-14", CrabLotId = lot.Id, Condition = "Weak" };
+        var list = await cards.PageAsync("crabs", 1, default, "unmolted", filter);
+        Assert.Equal(lot.Id, Assert.Single(list.LotOptions!).Id);
+        Assert.Equal(box.Id, Assert.Single(list.Items).BoxId);
+        Assert.Single((await cards.PageAsync("crabs", 1, default, filters: new() { Search = "test" })).Items);
+        Assert.Empty((await cards.PageAsync("crabs", 1, default, filters: new() { Condition = "Normal" })).Items);
+        var boxes = await cards.PageAsync("boxes", 1, default, filters: new() { Search = "crab-14" });
+        var match = Assert.Single(boxes.Items);
+        Assert.Null(match.ReviewReason);
+        Assert.Equal(1, match.BoxCapacity);
+        Assert.Equal(crab.Id, match.CurrentCrab!.Id);
+        Assert.Equal(200, match.CurrentCrab.WeightGram);
+        var held = await cards.PageAsync("boxes", 1, default, filters: new() { Reason = "held" });
+        Assert.Equal(1, held.ReasonCounts!["held"]);
+        Assert.Equal("HELD", Assert.Single(held.Items).Code);
+        var detail = await cards.InventoryDetailAsync("crabs", crab.Id, null, "scope", default);
+        Assert.Equal("BOX-14", Assert.Single(detail.History).BoxCode);
+        Assert.Equal(match.CurrentCrab, detail.Item.CurrentCrab);
+        await Assert.ThrowsAsync<AppException>(() => cards.InventoryDetailAsync("boxes", hidden.Id, null, "scope", default));
+        await Assert.ThrowsAsync<AppException>(() => cards.PageAsync("boxes", 1, default, filters: new() { Condition = "Normal" }));
+        await Assert.ThrowsAsync<AppException>(() => cards.PageAsync("crabs", 1, default, filters: new() { CrabLotId = Guid.NewGuid() }));
+    }
+
+    [Fact]
+    public async Task Conflicting_occupancy_is_explained_without_assigning_a_random_crab_or_freeing_a_box()
+    {
+        await using var db = Create();
+        var (area, row, box) = AddArea(db, "occupied");
+        box.IsOccupied = true;
+        box.Status = "active";
+        var pending = new Box { FarmingRowId = row.Id, Code = "pending", Status = "active" };
+        var flag = new Box { FarmingRowId = row.Id, Code = "flag", IsOccupied = true };
+        db.AddRange(pending, flag, new Crab { BoxId = pending.Id, Status = CrabStatus.PendingDeath, StockedAt = Midnight },
+            new Crab { BoxId = box.Id, Code = "first", StockedAt = Midnight },
+            new Crab { BoxId = box.Id, Code = "second", StockedAt = Midnight });
+        await db.SaveChangesAsync();
+        var cards = new DashboardCards(new UnitOfWork(db), [area.Id], Now);
+        var boxes = await cards.PageAsync("boxes", 1, default);
+        Assert.Equal(3, boxes.StateCounts!["occupied"]);
+        Assert.All(boxes.Items, item => Assert.Null(item.CurrentCrab));
+        Assert.Equal("duplicate", boxes.Items.Single(i => i.Id == box.Id).ReviewReason);
+        Assert.Equal("pendingDeath", boxes.Items.Single(i => i.Id == pending.Id).ReviewReason);
+        Assert.Equal("boxMismatch", boxes.Items.Single(i => i.Id == flag.Id).ReviewReason);
+        Assert.Equal(2, (await cards.PageAsync("crabs", 1, default)).TotalCount);
     }
 
     [Fact]

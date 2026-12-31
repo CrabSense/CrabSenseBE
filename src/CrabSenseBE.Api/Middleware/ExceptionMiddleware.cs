@@ -23,8 +23,7 @@ public class ExceptionMiddleware
             await _next(context);
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested
-            && HttpMethods.IsGet(context.Request.Method)
-            && context.Request.Path.StartsWithSegments("/api/dashboard"))
+            && DashboardReadMiddleware.Matches(context.Request))
         {
             // An area switch can cancel a read during authorization, before the controller runs.
             if (!context.Response.HasStarted)

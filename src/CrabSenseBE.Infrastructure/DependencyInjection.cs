@@ -14,8 +14,9 @@ public static class DependencyInjection
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration config)
     {
         // EF Core + PostgreSQL
-        services.AddDbContext<AppDbContext>(options =>
-            options.UseNpgsql(
+        services.AddDbContext<AppDbContext>((provider, options) =>
+            options.AddInterceptors(provider.GetServices<Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor>())
+            .UseNpgsql(
                 config.GetConnectionString("DefaultConnection"),
                 npgsql =>
                 {

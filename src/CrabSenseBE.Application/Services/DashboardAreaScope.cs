@@ -19,9 +19,8 @@ public partial class DashboardService
 
     private async Task<HashSet<Guid>> AdminSelectionAsync(Guid? areaId, CancellationToken ct)
     {
-        if ((await _areas.CurrentUserAsync(ct))?.Role != UserRole.FarmAdministrator)
-            throw AppException.Forbidden();
-        return await _areas.SelectionAsync(areaId, ct) ?? throw AppException.Forbidden();
+        var (_, assigned) = await _areas.DashboardSelectionAsync(areaId, ct);
+        return assigned ?? throw AppException.Forbidden();
     }
 
     public async Task<ApiResponse<DashboardAreaScopeDto>> GetAreaScopeAsync(CancellationToken ct = default)

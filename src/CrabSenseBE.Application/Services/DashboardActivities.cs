@@ -50,18 +50,28 @@ internal sealed partial class DashboardActivities(IUnitOfWork uow, HashSet<Guid>
         var after = Cursor.Parse(cursor, category);
         HashSet<Guid> scope = areaId is Guid id ? [id] : allowed;
         var areaIds = scope.ToArray();
-        var areas = (await uow.FarmingAreas.Query().Where(a => areaIds.Contains(a.Id))
-            .Select(a => new { a.Id, a.Code }).ReadListAsync(ct)).ToDictionary(a => a.Id, a => a.Code);
+        var cards = new DashboardCards(uow, scope, now);
+        var includeBoxes = category is "care" or "all";
+        var locations = cards.Boxes();
+        var layout = await uow.FarmingAreas.Query().Where(a => areaIds.Contains(a.Id))
+            .Select(a => new
+            {
+                a.Id, a.Code,
+                Boxes = locations.Where(b => includeBoxes && b.AreaId == a.Id)
+                    .Select(b => new CareBox(b.Id, b.AreaId, b.Code, b.RowCode)).ToList()
+            }).ReadListAsync(ct);
+        var areas = layout.ToDictionary(a => a.Id, a => a.Code);
         if (areas.Count == 0) return new(areaId, category, [], null) { AsOfUtc = now, Range = range, Search = search };
 
-        var cards = new DashboardCards(uow, scope, now);
         var items = new List<DashboardActivityDto>();
+        IQueryable<Event>? production = null;
         foreach (var kind in Categories.Where(k => category == "all" || k == category))
         {
             var order = string.CompareOrdinal(kind, after?.Category);
             if (kind == "care")
             {
-                items.AddRange(await CareAsync(cards, areas, after, order, limit + 1, from, term, eventId, ct));
+                var boxes = layout.SelectMany(a => a.Boxes).ToDictionary(b => b.Id);
+                items.AddRange(await CareAsync(cards, areas, boxes, after, order, limit + 1, from, term, eventId, ct));
                 continue;
             }
 
@@ -72,10 +82,19 @@ internal sealed partial class DashboardActivities(IUnitOfWork uow, HashSet<Guid>
             if (after != null)
                 query = query.Where(e => e.At < after.At || e.At == after.At &&
                     (order > 0 || order == 0 && e.Id.CompareTo(after.Id) < 0));
-            var rows = await query.OrderByDescending(e => e.At).ThenByDescending(e => e.Id)
-                .Take(limit + 1).ReadListAsync(ct);
+            // Keep each source's keyset and limit before merging like-shaped projections.
+            var top = query.OrderByDescending(e => e.At).ThenByDescending(e => e.Id).Take(limit + 1);
+            if (kind is "stocking" or "molting" or "mortality")
+                production = production == null ? top : production.Concat(top);
+            else
+                Append(await top.ReadListAsync(ct));
+        }
+        if (production != null) Append(await production.ReadListAsync(ct));
+
+        void Append(IEnumerable<Event> rows)
+        {
             foreach (var row in rows)
-                items.Add(new(row.Id, kind, row.At, [areas[row.AreaId]], row.Box == null ? [] : [row.Box],
+                items.Add(new(row.Id, row.Kind, row.At, [areas[row.AreaId]], row.Box == null ? [] : [row.Box],
                     row.Crab, row.Lot, row.Voucher, row.Count, row.Weight, DeviceCode: row.Device,
                     ConnectionStatus: row.Status)
                 {
@@ -114,6 +133,7 @@ internal sealed partial class DashboardActivities(IUnitOfWork uow, HashSet<Guid>
 
     private sealed class Event
     {
+        public required string Kind { get; init; }
         public Guid Id { get; init; }
         public Guid AreaId { get; init; }
         public DateTime At { get; init; }
@@ -145,7 +165,7 @@ internal sealed partial class DashboardActivities(IUnitOfWork uow, HashSet<Guid>
                          && areaIds.Contains(v.FarmingAreaId.Value)
                    let at = v.ExecutionCompletedAt ?? v.ConfirmedAt ?? v.HarvestDate
                    where at <= now
-                   select new Event { Id = v.Id, AreaId = v.FarmingAreaId!.Value, At = at,
+                   select new Event { Kind = kind, Id = v.Id, AreaId = v.FarmingAreaId!.Value, At = at,
                        Voucher = v.VoucherCode, Count = v.TotalQuantity, Weight = v.TotalWeightKg };
 
         // Limit to real connection transitions of devices in the same dashboard scope.
@@ -156,7 +176,7 @@ internal sealed partial class DashboardActivities(IUnitOfWork uow, HashSet<Guid>
                          && e.FarmingAreaId == d.AreaId && e.OccurredAt <= now
                          && (e.PreviousStatus == "Online" && e.NewStatus == "Offline"
                              || e.PreviousStatus == "Offline" && e.NewStatus == "Online")
-                   select new Event { Id = e.Id, AreaId = d.AreaId, At = e.OccurredAt,
+                   select new Event { Kind = kind, Id = e.Id, AreaId = d.AreaId, At = e.OccurredAt,
                        Device = d.Code, DeviceId = d.Id, DeviceName = d.DeviceName, DeviceKind = e.SourceType,
                        ReasonCode = e.ReasonCode, PreviousStatus = e.PreviousStatus, Status = e.NewStatus };
 
@@ -169,21 +189,30 @@ internal sealed partial class DashboardActivities(IUnitOfWork uow, HashSet<Guid>
                    ? deaths.Where(m => m.Id == r.EventId).Select(m => m.ConfirmedAt).FirstOrDefault() : null
                let at = confirmed ?? r.OccurredAt!.Value
                where at <= now
-               select new Event { Id = r.EventId, At = at, AreaId = r.AreaId, Crab = r.Code, Box = r.BoxCode,
+               select new Event { Kind = kind, Id = r.EventId, At = at, AreaId = r.AreaId, Crab = r.Code, Box = r.BoxCode,
                    BoxId = r.EventBoxId, RowCode = r.RowCode, CrabId = r.Id, LotId = r.LotId,
                    Lot = lots.Where(l => l.Id == r.LotId).Select(l => l.LotCode).FirstOrDefault() };
     }
 
+    private sealed record CareBox(Guid Id, Guid AreaId, string Code, string RowCode);
+
     private async Task<List<DashboardActivityDto>> CareAsync(DashboardCards cards, Dictionary<Guid, string> areas,
+        Dictionary<Guid, CareBox> boxes,
         Cursor? after, int order, int take, DateTime? from, string? term, Guid? eventId, CancellationToken ct)
     {
-        var boxes = (await cards.Boxes().Select(b => new { b.Id, b.AreaId, b.Code, b.RowCode }).ReadListAsync(ct))
-            .ToDictionary(b => b.Id);
         if (boxes.Count == 0) return [];
+        // Every reference has to belong to this scope, so the first canonical UUID
+        // is a cheap necessary condition. Preserve the legacy filter for other encodings.
+        var keys = boxes.Keys.Select(id => id.ToString("N")).ToArray();
         var scopedBoxes = cards.Boxes().Select(b => b.Id);
-        var query = uow.FarmOperations.Filter(startDate: from, endDate: now)
-            .Where(o => scopedBoxes.Any(id => o.BoxIdsJson.ToLower().Replace("-", "").Contains(id.ToString().Replace("-", "")))
-                || o.BoxIdsJson.Trim() == "[]" && o.CrabIdsJson != "[]");
+        var operations = uow.FarmOperations.Filter(startDate: from, endDate: now);
+        var query = from o in operations
+                    let json = o.BoxIdsJson.Trim().ToLower().Replace("-", "")
+                    where json == "[]" ? o.BoxIdsJson.Trim() == "[]" && o.CrabIdsJson != "[]"
+                        : json.Length >= 35 && json.StartsWith("[\"") && json.Substring(34, 1) == "\""
+                            ? keys.Contains(json.Substring(2, 32))
+                            : scopedBoxes.Any(id => json.Contains(id.ToString().Replace("-", "")))
+                    select o;
         if (eventId.HasValue) query = query.Where(o => o.Id == eventId.Value);
         if (after != null)
             query = query.Where(o => o.Timestamp < after.At || o.Timestamp == after.At &&
@@ -201,14 +230,23 @@ internal sealed partial class DashboardActivities(IUnitOfWork uow, HashSet<Guid>
                 var ids = candidates.SelectMany(x => x.Crabs!).Distinct().ToArray();
                 var first = batch[^1].Timestamp;
                 var last = batch[0].Timestamp;
-                var allocations = ids.Length == 0 ? [] : await uow.CrabBoxAllocations.Query()
-                    .Where(a => ids.Contains(a.CrabId) && a.StartTime <= last && (a.EndTime == null || a.EndTime > first))
-                    .Select(a => new { a.CrabId, a.BoxId, a.StartTime, a.EndTime }).ReadListAsync(ct);
+                // Keep missing and out-of-area allocations in the validation set. Joining
+                // optional crab metadata must never turn a partial match into an authorized one.
                 var lots = uow.CrabLots.Query();
-                var crabInfo = ids.Length == 0 ? [] : await (from c in uow.Crabs.Query()
-                    where ids.Contains(c.Id)
-                    select new { c.Id, c.Code, c.CrabLotId, Lot = lots
-                        .Where(l => l.Id == c.CrabLotId).Select(l => l.LotCode).FirstOrDefault() }).ReadListAsync(ct);
+                var allocations = ids.Length == 0 ? [] : await (
+                    from a in uow.CrabBoxAllocations.Query()
+                    where ids.Contains(a.CrabId) && a.StartTime <= last && (a.EndTime == null || a.EndTime > first)
+                    join crab in uow.Crabs.Query() on a.CrabId equals crab.Id into matched
+                    from c in matched.DefaultIfEmpty()
+                    select new
+                    {
+                        a.CrabId, a.BoxId, a.StartTime, a.EndTime,
+                        Code = c == null ? null : c.Code, LotId = c == null ? (Guid?)null : c.CrabLotId,
+                        Lot = c == null ? null : lots.Where(l => l.Id == c.CrabLotId)
+                            .Select(l => l.LotCode).FirstOrDefault()
+                    }).ReadListAsync(ct);
+                var crabInfo = allocations.Where(a => a.Code != null).DistinctBy(a => a.CrabId)
+                    .Select(a => new { Id = a.CrabId, Code = a.Code!, CrabLotId = a.LotId, a.Lot }).ToArray();
                 var accepted = new List<FarmOperation>();
                 foreach (var (op, locations, crabs) in candidates)
                 {

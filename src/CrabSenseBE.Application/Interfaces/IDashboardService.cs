@@ -27,6 +27,8 @@ public interface IDashboardService
     Task<ApiResponse<KpiDetailPageDto>> GetKpiDetailsAsync(
         Guid? farmingAreaId, DateTimeOffset? periodStartUtc, DateTimeOffset? periodEndUtc,
         Guid? crabLotId, KpiDetailFilter filter, CancellationToken ct = default);
+    Task<ApiResponse<InventoryDetailDto>> GetInventoryDetailAsync(
+        string card, Guid itemId, Guid? farmingAreaId, CancellationToken ct = default);
     Task<ApiResponse<DashboardCardPageDto>> GetCardAsync(
         string card, Guid? farmingAreaId, int page, CancellationToken ct = default, string? state = null,
         DashboardCardFilters? filters = null);

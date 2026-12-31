@@ -29,11 +29,7 @@ public sealed class DashboardWaterController(AppDbContext db, IUnitOfWork uow,
         try
         {
             var scope = new FarmAreaScope(uow, user);
-            if ((await scope.CurrentUserAsync(ct))?.Role != UserRole.FarmAdministrator)
-                throw AppException.Forbidden();
-            if (farmingAreaId == Guid.Empty)
-                throw AppException.BadRequest("Chọn một khu nuôi để xem chất lượng nước.");
-            await scope.EnsureAsync(farmingAreaId, manage: false, ct);
+            await scope.DashboardSelectionAsync(farmingAreaId, ct);
             var water = new DashboardWaterQuality(db, cache);
             var snapshot = await water.ReadAsync(farmingAreaId, range, ct);
             return Ok(ApiResponse<DashboardWaterDto>.Ok(await AreaWaterPolicy.WithAlertsAsync(uow, snapshot, ct)));

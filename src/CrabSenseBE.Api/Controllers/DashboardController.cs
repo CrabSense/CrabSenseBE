@@ -49,6 +49,12 @@ public class DashboardController : ControllerBase
         [FromQuery] Guid? farmingAreaId = null, CancellationToken ct = default)
         => ReadAsync(() => _dashboard.GetActivityDetailAsync(farmingAreaId, category, eventId, ct), ct);
 
+    [HttpGet("cards/{card}/{itemId:guid}")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public Task<IActionResult> InventoryDetail(string card, Guid itemId, [FromQuery] Guid? farmingAreaId = null,
+        CancellationToken ct = default)
+        => ReadAsync(() => _dashboard.GetInventoryDetailAsync(card, itemId, farmingAreaId, ct), ct);
+
     [HttpGet("cards/{card}")]
     [Authorize(Roles = AppRoles.FarmAdministrator)]
     public Task<IActionResult> Card(string card, [FromQuery] Guid? farmingAreaId = null,
