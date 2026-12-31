@@ -247,6 +247,7 @@ public sealed class DashboardCardRowDto
     public string? ReviewReason { get; set; }
     public string? DeviceName { get; init; }
     public string? DeviceKind { get; init; }
+    public DateTime? CameraProbedAt { get; init; }
     public string? ReasonCode { get; init; }
     internal Guid EventId { get; init; }
     internal Guid? EventBoxId { get; init; }

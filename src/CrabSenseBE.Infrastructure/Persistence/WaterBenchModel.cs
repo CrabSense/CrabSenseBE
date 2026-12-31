@@ -53,6 +53,8 @@ internal static class WaterBenchModel
             b.HasOne<WaterBenchStation>().WithMany().HasForeignKey(x=>x.StationId).OnDelete(DeleteBehavior.Restrict);
             b.HasIndex(x=>new{x.StationId,x.ReceivedAt});
         });
+        model.Entity<Device>().HasOne<WaterBenchStation>().WithMany()
+            .HasForeignKey(d => d.WaterBenchCameraStationId).OnDelete(DeleteBehavior.Restrict);
         model.Entity<WaterBenchStation>(b =>
         {
             b.ToTable("WaterBenchStations",t =>
