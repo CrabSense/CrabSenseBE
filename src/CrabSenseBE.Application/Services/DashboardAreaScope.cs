@@ -10,7 +10,7 @@ public partial class DashboardService
 {
     // Identifies the actual query scope, never a substitute for a permission check.
     // Even when the request has no area parameter the assignment set can change.
-    private static string ScopeVersion(Guid? areaId, IEnumerable<Guid>? ids)
+    internal static string ScopeVersion(Guid? areaId, IEnumerable<Guid>? ids)
     {
         if (areaId.HasValue) return $"area:{areaId:D}";
         var ordered = string.Join(",", (ids ?? []).Order());

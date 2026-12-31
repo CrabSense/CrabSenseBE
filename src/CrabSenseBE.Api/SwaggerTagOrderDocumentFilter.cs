@@ -152,7 +152,7 @@ public sealed class SwaggerTagOrderDocumentFilter : IDocumentFilter
         if (Is("api/sales") || Is("api/sales-orders") || Is("api/deliveries")
             || Is("api/payments"))
             return "61. Sales - Orders & Payments";
-        if (Is("api/dashboard") || Is("api/reports"))
+        if (Is("api/dashboard") || Is("api/reports") || Is("api/monitoring"))
             return "70. Dashboard & Reports";
 
         if (Is("api/admin/db") || Is("api/storage") || Is("api/kiosk-archives"))

@@ -39,6 +39,12 @@ internal static class FarmOperationQueries
         IEnumerable<Guid> ids, bool includeCrabs = false)
     {
         var keys = ids.Select(id => id.ToString("N")).ToArray();
+        if (keys.Length == 1)
+        {
+            var key = keys[0];
+            return query.Where(o => (includeCrabs && o.CrabIdsJson != "[]" && o.CrabIdsJson != "")
+                || o.BoxIdsJson.ToLower().Replace("-", "").Contains(key));
+        }
         return query.Where(o => (includeCrabs && o.CrabIdsJson != "[]" && o.CrabIdsJson != "")
             || keys.Any(k => o.BoxIdsJson.ToLower().Replace("-", "").Contains(k)));
     }

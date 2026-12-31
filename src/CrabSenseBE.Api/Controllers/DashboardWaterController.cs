@@ -23,15 +23,25 @@ public sealed class DashboardWaterController(AppDbContext db, IUnitOfWork uow,
     [HttpGet]
     [ResponseCache(NoStore = true)]
     [ProducesResponseType(typeof(ApiResponse<DashboardWaterDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> Get([FromQuery] Guid farmingAreaId,
+    public Task<IActionResult> Get([FromQuery] Guid farmingAreaId,
         [FromQuery] string range = "24h", CancellationToken ct = default)
+        => ReadWater(farmingAreaId, range, false, ct);
+
+    /// <summary>Latest verified readings for a single assigned area, without history or chemical samples.</summary>
+    [HttpGet("/api/monitoring/water")]
+    [ResponseCache(NoStore = true)]
+    [ProducesResponseType(typeof(ApiResponse<DashboardWaterDto>), StatusCodes.Status200OK)]
+    public Task<IActionResult> Live([FromQuery] Guid farmingAreaId, CancellationToken ct)
+        => ReadWater(farmingAreaId, "1h", true, ct);
+
+    private async Task<IActionResult> ReadWater(Guid farmingAreaId, string range, bool live, CancellationToken ct)
     {
         try
         {
             var scope = new FarmAreaScope(uow, user);
             await scope.DashboardSelectionAsync(farmingAreaId, ct);
             var water = new DashboardWaterQuality(db, cache);
-            var snapshot = await water.ReadAsync(farmingAreaId, range, ct);
+            var snapshot = await water.ReadAsync(farmingAreaId, range, ct, live);
             return Ok(ApiResponse<DashboardWaterDto>.Ok(await AreaWaterPolicy.WithAlertsAsync(uow, snapshot, ct)));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

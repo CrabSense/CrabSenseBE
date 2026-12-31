@@ -10,6 +10,7 @@ public sealed record DashboardAreaScopeDto(
     DateTime AsOfUtc, string ScopeVersion, IReadOnlyList<DashboardAreaOptionDto> Areas)
 {
     public int TotalAreas => Areas.Count;
+    public bool SupportsFarmMonitoring => true;
     public int ActiveAreas => Areas.Count(a => a.IsActive);
     public int SuspendedAreas => Areas.Count(a => a.Status == "Suspended");
     public int ClosedAreas => Areas.Count(a => a.Status == "Closed");

@@ -40,6 +40,10 @@ public sealed class DashboardWaterTests
         Assert.All(result.Metrics, m=>Assert.True(m.IsFieldEstimate));
         Assert.Equal(7.45m,result.Metrics[1].Current);
         Assert.Equal(2,result.Metrics[1].Points.Count);
+        var live = await reader.ReadAsync(area, "1h", default, liveOnly: true);
+        Assert.Empty(live.Samples);
+        Assert.Equal(result.Metrics.Select(m => m.Current), live.Metrics.Select(m => m.Current));
+        Assert.All(live.Metrics, m => Assert.Equal(m.Current, Assert.Single(m.Points).Value));
         Assert.Equal("stale",DashboardWaterQuality.FieldState(latest,now.AddSeconds(15)).Status);
         Assert.Equal(0,(await reader.ReadAsync(Guid.NewGuid(),"1h",default)).ValidMetricCount);
         latest.MeasuredAt=now.AddSeconds(-20);
@@ -47,6 +51,8 @@ public sealed class DashboardWaterTests
         var expired=await reader.ReadAsync(area,"1h",default);
         Assert.All(expired.Metrics,m=>Assert.Null(m.Current));
         Assert.NotEmpty(expired.Metrics[0].Points);
+        var stale = await reader.ReadAsync(area, "1h", default, liveOnly: true);
+        Assert.All(stale.Metrics, m => { Assert.Null(m.Current); Assert.Empty(m.Points); });
     }
 
     private static AppDbContext Database() => new(new DbContextOptionsBuilder<AppDbContext>()

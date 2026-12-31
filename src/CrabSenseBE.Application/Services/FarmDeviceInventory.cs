@@ -28,9 +28,11 @@ internal sealed class FarmDeviceInventory(IUnitOfWork uow, HashSet<Guid>? areas,
                select new Located { Device = d, AreaId = area.Value };
     }
 
-    public async Task<List<DashboardCardRowDto>> ReadAsync(CancellationToken ct, bool details = false)
+    public async Task<List<DashboardCardRowDto>> ReadAsync(CancellationToken ct, bool details = false, Guid? deviceId = null)
     {
-        var rows = await Scope().Select(x => new
+        var scoped = Scope();
+        if (deviceId is Guid id) scoped = scoped.Where(x => x.Device.Id == id);
+        var rows = await scoped.Select(x => new
         {
             x.AreaId,
             Camera = CameraConfiguration.IsCamera(x.Device.DeviceType, x.Device.StreamUrl, x.Device.SnapshotUrl),

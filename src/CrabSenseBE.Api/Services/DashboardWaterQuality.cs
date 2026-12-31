@@ -14,7 +14,7 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
     private static readonly string[] Kinds = ["temperature", "ph", "tds"];
     private static string Unit(string kind) => kind switch { "temperature" => "°C", "ph" => "pH", _ => "ppm" };
 
-    internal async Task<DashboardWaterDto> ReadAsync(Guid area, string range, CancellationToken ct)
+    internal async Task<DashboardWaterDto> ReadAsync(Guid area, string range, CancellationToken ct, bool liveOnly = false)
     {
         var hours = range switch
         {
@@ -43,7 +43,7 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
         var thresholds = await db.AlertThresholds.AsNoTracking()
             .Where(t => t.FarmingAreaId == area && t.IsActive && t.WaterSystemId == null)
             .ToListAsync(ct);
-        var history = station == null ? [] : useField
+        var history = station == null || liveOnly ? [] : useField
             ? await FieldHistoryAsync(field!, from, hours, ct)
             : await HistoryAsync(area, station.Id, from, now, hours, ct);
         var metrics = new List<DashboardWaterMetric>();
@@ -81,7 +81,7 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
                 if (state.Reading?.Value(kind) is decimal current)
                 {
                     currentAt = state.Reading.At;
-                    if (!useField) points.Add(new(currentAt.Value, current, current, current));
+                    if (liveOnly || !useField) points.Add(new(currentAt.Value, current, current, current));
                     status = "live";
                 }
                 else if (status == "connected")
@@ -90,7 +90,7 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
                     reason = state.Error(kind);
                 }
                 lastValid = points.Max(p => (DateTime?)p.At);
-                if (!lastValid.HasValue && !useField)
+                if (!liveOnly && !lastValid.HasValue && !useField)
                     lastValid = await LastBenchReadingAsync(area, station.Id, kind, from, ct);
             }
             else if (stations.Count == 0)
@@ -108,11 +108,11 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
                     var health = SensorStatusPolicy.Status(sensor, sensor.Device, port, errors.Contains(sensor.Id), now);
                     connection = health switch { "Online" => "connected", "Offline" => "disconnected",
                         "Error" => "error", _ => "unverified" };
-                    points = await RasHistoryAsync(area, sensor, from, now, hours, ct);
+                    if (!liveOnly) points = await RasHistoryAsync(area, sensor, from, now, hours, ct);
                     var valid = row != null && AreaWaterPolicy.Qualified(row, sensor, new(area, null), now);
                     // An unqualified latest row must not expose another area's timestamps.
                     received = valid ? row!.ReceivedAt : null;
-                    lastValid = valid ? row!.MeasuredAt : points.Max(p => (DateTime?)p.At) ??
+                    lastValid = valid ? row!.MeasuredAt : liveOnly ? null : points.Max(p => (DateTime?)p.At) ??
                         await RasReadings(area, sensor, now).MaxAsync(m => (DateTime?)m.MeasuredAt, ct);
                     if (valid)
                     {
@@ -124,6 +124,7 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
                         !valid ? "unverified" : until <= now ? "stale" : "live";
                     if (status == "live")
                     {
+                        if (liveOnly) points.Add(new(row!.MeasuredAt, row.Value, row.Value, row.Value));
                         if (points.Max(p => (DateTime?)p.At) == row!.MeasuredAt) currentAt = row.MeasuredAt;
                         else status = "unverified";
                     }
@@ -143,7 +144,7 @@ internal sealed class DashboardWaterQuality(AppDbContext db, IMemoryCache cache)
                 ThresholdStatus = limits.Status, ThresholdSource = limits.Source
             });
         }
-        var samples = await DashboardWaterSamples.LatestAsync(db, station?.Id, now, ct);
+        var samples = liveOnly ? [] : await DashboardWaterSamples.LatestAsync(db, station?.Id, now, ct);
         return new(area, range, from, now, state.Status, receivedAt, state.FreshUntil, metrics, samples);
     }
 

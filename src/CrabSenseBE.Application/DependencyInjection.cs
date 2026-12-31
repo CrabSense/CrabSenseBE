@@ -70,6 +70,7 @@ public static class DependencyInjection
         services.AddScoped<IMoltingReportService, MoltingReportService>();
         services.AddScoped<IOperationalEfficiencyReportService, OperationalEfficiencyReportService>();
         services.AddScoped<IDashboardService, DashboardService>();
+        services.AddScoped<FarmMonitoringService>();
         services.AddScoped<IBoxOverviewService, BoxOverviewService>();
         services.AddScoped<IBoxDetailService, BoxDetailService>();
         services.AddScoped<IFarmOperationService, FarmOperationService>();

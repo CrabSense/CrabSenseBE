@@ -241,6 +241,7 @@ public sealed record InventoryDetailDto(Guid? FarmingAreaId, string ScopeVersion
 
 public sealed class DashboardCardRowDto
 {
+    public int? BoxAlertCount { get; set; }
     public Guid? BoxId { get; init; }
     public int? BoxCapacity { get; init; }
     public InventoryCrabDto? CurrentCrab { get; set; }
