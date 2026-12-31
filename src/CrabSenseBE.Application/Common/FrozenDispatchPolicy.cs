@@ -2,6 +2,19 @@ namespace CrabSenseBE.Application.Common;
 
 internal static class FrozenDispatchPolicy
 {
+    // Ứng dụng cũ chỉ gửi barcode. Nhập tay luôn phải đối chiếu với mã cua trong kho.
+    internal static string CheckMethod(string? method, string? entered, string actual)
+    {
+        if (method is null && entered is null || method == "Scan" && entered is null)
+            return "Scan";
+        if (method != "Manual" && method is not null)
+            throw AppException.BadRequest("Phương thức xác nhận không hợp lệ.");
+        if (string.IsNullOrWhiteSpace(entered) ||
+            !string.Equals(entered.Trim(), actual, StringComparison.OrdinalIgnoreCase))
+            throw AppException.BadRequest("Mã cua không khớp barcode. Vui lòng kiểm tra lại tem.");
+        return "Manual";
+    }
+
     internal sealed record Candidate(Guid Id, string Barcode, DateTime HarvestDate,
         bool? IsSoftshell, bool IsReserved, string? StorageLocation = null);
 

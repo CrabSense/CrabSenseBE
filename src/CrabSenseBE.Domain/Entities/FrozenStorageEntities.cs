@@ -164,6 +164,8 @@ public class FrozenCrabItem : BaseEntity
     // Vị trí thực tế đã chốt trên phiếu nhập của con cua.
     public string? InboundStorageLocation { get; set; }
     public DateTime? DispatchedAt { get; set; }
+    // Gắn phương thức với từng cua, để trống cho dữ liệu lịch sử chưa ghi nhận.
+    public string? DispatchConfirmationMethod { get; set; }
     public Guid? OutboundTransactionId { get; set; }
     public FrozenStorageTransaction? OutboundTransaction { get; set; }
 

@@ -131,7 +131,7 @@ public partial class FrozenStorageService
                             items[x.Id].Count() == x.RequestedQuantity &&
                             items[x.Id].All(item => !string.IsNullOrWhiteSpace(item.InboundStorageLocation)), items[x.Id]
                             .Select(item => new FrozenDispatchItemDto(
-                                item.CrabCode, item.BarcodeValue, item.InboundStorageLocation, item.WeightGram))
+                                item.CrabCode, item.BarcodeValue, item.InboundStorageLocation, item.WeightGram, item.DispatchConfirmationMethod))
                             .ToArray(), x.TransactionCode, x.DispatchBinId, x.StorageLocation, x.DispatchIsSoftshell, x.DispatchGrade)).ToArray(), first.CreatedAt,
                     staffNames.GetValueOrDefault(first.AssignedStaffId!.Value), first.CancellationReason,
                     first.Status == FrozenStorageTransactionStatus.Completed ? group.Max(x => x.PerformedAt) : null,
@@ -215,6 +215,8 @@ public partial class FrozenStorageService
                 _uow.FrozenLots.Update(lot);
                 foreach (var row in reserved)
                 {
+                    if (!line.DispatchBinId.HasValue)
+                        row.Item.DispatchConfirmationMethod = check.GroupChecked ? "Group" : "Scan";
                     row.Item.StockState = "Dispatched";
                     row.Item.DispatchedAt = now;
                     _uow.FrozenCrabItems.Update(row.Item);
@@ -300,15 +302,18 @@ public partial class FrozenStorageService
             {
                 if (row.Item.OutboundTransactionId != line.Id) return ApiResponse.Ok();
                 row.Item.OutboundTransactionId = null;
+                row.Item.DispatchConfirmationMethod = null;
             }
             else
             {
+                var method = FrozenDispatchPolicy.CheckMethod(request.ConfirmationMethod, request.CrabCode, row.Item.CrabCode);
                 if (row.Item.OutboundTransactionId == line.Id) return ApiResponse.Ok();
                 if (row.Item.OutboundTransactionId.HasValue)
                     throw AppException.Conflict("Cua đã được quét cho yêu cầu khác.");
                 if (stock.Count(x => x.Item.OutboundTransactionId == line.Id) >= line.RequestedQuantity)
                     throw AppException.Conflict("Dòng này đã quét đủ số lượng.");
                 row.Item.OutboundTransactionId = line.Id;
+                row.Item.DispatchConfirmationMethod = method;
             }
             line.ConcurrencyVersion++;
             _uow.FrozenStorageTransactions.Update(line);
@@ -358,6 +363,7 @@ public partial class FrozenStorageService
             foreach (var item in held)
             {
                 item.OutboundTransactionId = null;
+                item.DispatchConfirmationMethod = null;
                 _uow.FrozenCrabItems.Update(item);
             }
             await AddDispatchNotificationAsync(request.ExpectedStaffId, first.FarmingAreaId, id,
