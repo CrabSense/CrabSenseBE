@@ -9,6 +9,10 @@ namespace CrabSenseBE.Application.Services;
 /// <summary>One UTC evaluation for the farm and technical views. Never authorizes control.</summary>
 public sealed class DeviceConnectionPolicy(IEnumerable<DeviceMonitoringPolicy> policies)
 {
+    public const string WaterBenchCameraCode = "CAM_WATER_BEND";
+    public const int CameraProbeTimeout = 180;
+    public static bool IsBenchCamera(Device d) =>
+        d.DeviceCode == WaterBenchCameraCode && d.DeviceType == "usb-camera";
     public const string PeerLoss = "waterbench_peer_offline";
     private readonly Dictionary<(string, Guid), int> _timeouts = policies
         .Where(p => !p.IsInherited).ToDictionary(p => (p.SourceType, p.SourceId), p => p.TimeoutSeconds);
@@ -21,8 +25,9 @@ public sealed class DeviceConnectionPolicy(IEnumerable<DeviceMonitoringPolicy> p
         ids.Length == 0 ? new([]) : new(await uow.DeviceMonitoringPolicies.Query().AsNoTracking()
             .Where(p => !p.IsInherited && (p.SourceId == Guid.Empty || ids.Contains(p.SourceId))).ReadListAsync(ct));
 
-    internal int DeviceTimeout(Device device, int fallback = 900) =>
-        Timeout(CameraConfiguration.IsCamera(device) ? "camera" : "controller", device.Id, fallback);
+    public int DeviceTimeout(Device device, int fallback = 900) =>
+        Timeout(CameraConfiguration.IsCamera(device) ? "camera" : "controller", device.Id,
+            IsBenchCamera(device) ? CameraProbeTimeout : fallback);
 
     internal string KioskStatus(FarmKiosk kiosk, DateTime now) =>
         Kiosk(kiosk, now, Timeout("kiosk", kiosk.Id, 120));
@@ -40,6 +45,16 @@ public sealed class DeviceConnectionPolicy(IEnumerable<DeviceMonitoringPolicy> p
         if (device.EdgeState is "Rejected" or "Revoked") return "Disabled";
         if (device.Status == DeviceStatus.Maintenance) return "Maintenance";
         if (device.EdgeState is "Unprovisioned" or "Pending") return "Unknown";
+        if (IsBenchCamera(device))
+        {
+            if (device.WaterBenchCameraStationId == null) return "Unknown";
+            var check = Fresh(device.CameraProbedAt, now, seconds);
+            if (check != "Online") return check;
+            // Only a verified image advances both timestamps. A failed probe preserves the last frame.
+            if (device.Status == DeviceStatus.Error || device.CameraProbedAt > device.LastSeenAt ||
+                device.LastSeenAt == null) return "Error";
+            return device.CameraProbedAt == device.LastSeenAt ? "Online" : "Unknown";
+        }
         var fresh = Fresh(device.LastSeenAt, now, seconds);
         if (fresh != "Online") return fresh;
         // Only an authenticated negative observation supersedes a valid heartbeat.
@@ -52,10 +67,13 @@ public sealed class DeviceConnectionPolicy(IEnumerable<DeviceMonitoringPolicy> p
         status switch
         {
             "Offline" when kioskStatus == "Offline" => "upstream_kiosk_offline",
+            "Offline" when IsBenchCamera(device) => "waterbench_camera_stale",
             "Offline" when loss >= device.LastSeenAt && loss <= now => PeerLoss,
             "Offline" => "heartbeat_timeout",
             "Unknown" when device.EdgeState is "Pending" or "Unprovisioned" => "pending_approval",
+            "Unknown" when IsBenchCamera(device) => "waterbench_camera_unverified",
             "Unknown" => "no_verified_heartbeat",
+            "Error" when IsBenchCamera(device) => "waterbench_camera_failed",
             "Error" => "device_error",
             _ => null
         };

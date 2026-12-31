@@ -2807,6 +2807,9 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<decimal?>("BatteryLevel")
                         .HasColumnType("numeric");
 
+                    b.Property<DateTime?>("CameraProbedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("CapabilityHash")
                         .HasColumnType("text");
 
@@ -2913,11 +2916,16 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("WaterBenchCameraStationId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("FarmingAreaId");
 
                     b.HasIndex("FarmingRowId");
+
+                    b.HasIndex("WaterBenchCameraStationId");
 
                     b.ToTable("Devices", "be");
                 });
@@ -8977,6 +8985,11 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("FarmingAreaId")
                         .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("CrabSenseBE.Domain.Entities.WaterBenchStation", null)
+                        .WithMany()
+                        .HasForeignKey("WaterBenchCameraStationId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("FarmingArea");
                 });

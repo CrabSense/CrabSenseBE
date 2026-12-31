@@ -83,7 +83,8 @@ internal sealed record AlertSource(string Kind, Guid? AreaId, string? Label = nu
                 Device = new Device { Id = d.Id, DeviceCode = d.DeviceCode, Name = d.Name,
                     FarmingAreaId = d.FarmingAreaId, FarmingRowId = d.FarmingRowId, KioskId = d.KioskId,
                     LastSeenAt = d.LastSeenAt, EdgeState = d.EdgeState, FirmwareVersion = d.FirmwareVersion,
-                    Status = d.Status },
+                    Status = d.Status, DeviceType = d.DeviceType, CameraProbedAt = d.CameraProbedAt,
+                    WaterBenchCameraStationId = d.WaterBenchCameraStationId },
                 Camera = CameraConfiguration.IsCamera(d.DeviceType, d.StreamUrl, d.SnapshotUrl),
                 RowArea = r == null ? null : (Guid?)r.FarmingAreaId
             }).ReadListAsync(ct);
@@ -124,7 +125,9 @@ internal sealed record AlertSource(string Kind, Guid? AreaId, string? Label = nu
             var kiosk = kiosks.GetValueOrDefault(kioskId ?? Guid.Empty);
             var upstream = kiosk?.FarmingAreaId == area ? policy.KioskStatus(kiosk, now) : null;
             var loss = losses.GetValueOrDefault(d.Id);
-            var status = DeviceConnectionPolicy.Status(d, now, policy.Timeout(row.Camera ? "camera" : "controller", d.Id), loss);
+            var timeout = DeviceConnectionPolicy.IsBenchCamera(d) ? policy.DeviceTimeout(d) :
+                policy.Timeout(row.Camera ? "camera" : "controller", d.Id);
+            var status = DeviceConnectionPolicy.Status(d, now, timeout, loss);
             bool? linked = board == null ? null : upstream != null && stations.Any(w => w.KioskId == kioskId &&
                 d.DeviceCode.Equals(board == "Master" ? "waterbench-master-" + w.MasterHardwareId :
                     "waterbench-slave-" + w.SlaveHardwareId, StringComparison.OrdinalIgnoreCase));

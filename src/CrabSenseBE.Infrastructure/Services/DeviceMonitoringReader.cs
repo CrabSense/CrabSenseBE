@@ -62,6 +62,8 @@ public sealed class DeviceMonitoringReader(AppDbContext db)
         var ports=await db.ControllerPorts.AsNoTracking().ToDictionaryAsync(x=>x.Id,ct);
         var portCounts=ports.Values.Where(p=>p.IsPresent).GroupBy(p=>p.DeviceId).ToDictionary(g=>g.Key,g=>g.Count());
         var agents=await db.CameraRecordingAgents.AsNoTracking().ToDictionaryAsync(x=>x.DeviceId,ct);
+        var benchKiosks = await db.WaterBenchStations.AsNoTracking().Where(s => s.RevokedAt == null)
+            .ToDictionaryAsync(s => s.Id, s => s.KioskId, ct);
         var schedules=await (from a in db.CameraScheduleAssignments.AsNoTracking() join s in db.CameraSchedules.AsNoTracking() on a.ScheduleId equals s.Id where !s.Deleted select new {a.DeviceId,s.Name,s.Enabled}).ToDictionaryAsync(x=>x.DeviceId,ct);
         var executions=await db.CameraRecordingExecutions.AsNoTracking().GroupBy(x=>x.DeviceId).Select(g=>g.OrderByDescending(x=>x.StartedAt).ThenByDescending(x=>x.Id).First()).ToDictionaryAsync(x=>x.DeviceId,ct);
         var commands=await db.EdgeCommands.AsNoTracking().Where(x=>x.Status=="pending").GroupBy(x=>x.DeviceCode).Select(g=>new{Code=g.Key,Count=g.Count()}).ToListAsync(ct);
@@ -83,15 +85,27 @@ public sealed class DeviceMonitoringReader(AppDbContext db)
             result.Add(new(k.Id,"kiosk",k.Code,k.Name,k.FarmingAreaId,null,Area(k.FarmingAreaId),null,conn,Health(a,conn),k.Status,k.LastSeenAt,Timeout("kiosk",k.Id,120),k.LanIp,ActiveAlertCount:a.Count,ReasonCode:conn=="Offline"?"heartbeat_timeout":null,AlertTimeoutSeconds:120));
         }
         foreach(var d in devices.Values){
-            var camera=CameraConfiguration.IsCamera(d);var a=Alerts("Device",d.Id);var type=camera?"camera":"controller";var timeout=Timeout(type,d.Id,900);
+            var camera=CameraConfiguration.IsCamera(d);var a=Alerts("Device",d.Id);var timeout=policy.DeviceTimeout(d);
+            var benchCamera = DeviceConnectionPolicy.IsBenchCamera(d);
             var deviceArea = d.FarmingAreaId ?? rows.GetValueOrDefault(d.FarmingRowId ?? Guid.Empty)?.FarmingAreaId;
             var loss = losses.GetValueOrDefault(d.Id);
             var conn = DeviceConnectionPolicy.Status(d, now, timeout, loss);
             var agent=agents.GetValueOrDefault(d.Id);var kioskId=camera?agent?.KioskId:d.KioskId;
+            if (benchCamera && d.WaterBenchCameraStationId is Guid sid && benchKiosks.TryGetValue(sid, out var owner)
+                && kiosks.GetValueOrDefault(owner)?.FarmingAreaId == deviceArea) kioskId = owner;
             var k=kiosks.GetValueOrDefault(kioskId??Guid.Empty);var ks=k==null?null:KioskConnection(k,now,Timeout("kiosk",k.Id,120));
             var agentStatus=!camera?null:agent==null?"Unassigned":!agent.Enabled||k==null||k.Status=="Revoked"||k.FarmingAreaId!=d.FarmingAreaId?"Disabled":Fresh(agent.LastSeenAt,now,Timeout("agent",d.Id,90));
             var execution=executions.GetValueOrDefault(d.Id);var schedule=schedules.GetValueOrDefault(d.Id);
             var streamStatus=!camera?null:d.Status==DeviceStatus.Maintenance?"Disabled":agent==null||!agent.Enabled||agentStatus=="Disabled"?"Unverified":agent.StreamProbedAt==null?"Unverified":Fresh(agent.StreamProbedAt,now,180)!="Online"?"Stale":agent.StreamProbeStatus??"Unverified";
+            if (benchCamera)
+            {
+                agentStatus = null;
+                streamStatus = conn switch
+                {
+                    "Online" => "Verified", "Error" => "Failed", "Offline" => "Stale",
+                    "Maintenance" or "Disabled" => "Disabled", _ => "Unverified"
+                };
+            }
             var recordingStatus=schedule==null?"NotScheduled":!schedule.Enabled?"Disabled":execution==null?"Waiting":execution.Status=="Recording"&&Fresh(execution.LastHeartbeatAt,now,90)!="Online"?"Stalled":execution.Status;
             var health=Health(a,conn);if(camera&&(streamStatus=="Failed"||agentStatus=="Offline"||recordingStatus=="Stalled"||schedule?.Enabled==true&&agentStatus is "Unassigned" or "Disabled" or "Unknown")&&(health=="Healthy"||health=="Unknown"))health="Warning";
             var storageFault=!camera&&Fresh(d.ControllerHealthAt,now,180)=="Online"&&d.ControllerCommandStorageReady==false;
@@ -103,7 +117,8 @@ public sealed class DeviceMonitoringReader(AppDbContext db)
                 kioskId,k?.Code,ks,AgentStatus:agentStatus,AgentLastSeenAt:agent?.LastSeenAt,PendingClips:agent?.PendingClips,
                 RecordingStatus:recordingStatus,
                 ScheduleName:schedule?.Name,LastRecordingAt:camera?execution?.EndedAt:null,PortCount:portCounts.GetValueOrDefault(d.Id),PendingCommands:commands.Where(c=>string.Equals(c.Code,d.DeviceCode,StringComparison.OrdinalIgnoreCase)).Sum(c=>c.Count),
-                ActiveAlertCount:a.Count,ReasonCode:reason,AlertTimeoutSeconds:900,StreamStatus:streamStatus,StreamProbedAt:agent?.StreamProbedAt,LastFrameObservedAt:agent?.LastFrameObservedAt));
+                ActiveAlertCount:a.Count,ReasonCode:reason,AlertTimeoutSeconds:benchCamera?timeout:900,StreamStatus:streamStatus,
+                StreamProbedAt:benchCamera?d.CameraProbedAt:agent?.StreamProbedAt,LastFrameObservedAt:benchCamera?d.LastSeenAt:agent?.LastFrameObservedAt));
         }
         foreach(var s in sensors){
             var d=devices.GetValueOrDefault(s.DeviceId??Guid.Empty);var p=ports.GetValueOrDefault(s.ControllerPortId??s.BusPortId??Guid.Empty);

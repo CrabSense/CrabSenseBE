@@ -39,7 +39,8 @@ internal sealed class FarmDeviceInventory(IUnitOfWork uow, HashSet<Guid>? areas,
                 Id = x.Device.Id, DeviceCode = x.Device.DeviceCode, Name = x.Device.Name,
                 FarmingRowId = x.Device.FarmingRowId, KioskId = x.Device.KioskId,
                 EdgeState = x.Device.EdgeState, Status = x.Device.Status, LastSeenAt = x.Device.LastSeenAt,
-                FirmwareVersion = x.Device.FirmwareVersion
+                FirmwareVersion = x.Device.FirmwareVersion, DeviceType = x.Device.DeviceType,
+                CameraProbedAt = x.Device.CameraProbedAt, WaterBenchCameraStationId = x.Device.WaterBenchCameraStationId
             }
         }).ReadListAsync(ct);
         if (rows.Count == 0) return [];
@@ -64,7 +65,8 @@ internal sealed class FarmDeviceInventory(IUnitOfWork uow, HashSet<Guid>? areas,
             var d = row.Device;
             var type = row.Camera ? "camera" : "controller";
             var loss = losses.GetValueOrDefault(d.Id);
-            var status = DeviceConnectionPolicy.Status(d, now, policy.Timeout(type, d.Id), loss);
+            var timeout = DeviceConnectionPolicy.IsBenchCamera(d) ? policy.DeviceTimeout(d) : policy.Timeout(type, d.Id);
+            var status = DeviceConnectionPolicy.Status(d, now, timeout, loss);
             var kiosk = kiosks.GetValueOrDefault(KioskId(d, row.Camera) ?? Guid.Empty);
             var upstream = kiosk?.FarmingAreaId == row.AreaId
                 ? policy.KioskStatus(kiosk, now) : null;
@@ -72,6 +74,7 @@ internal sealed class FarmDeviceInventory(IUnitOfWork uow, HashSet<Guid>? areas,
             {
                 Id = d.Id, AreaId = row.AreaId, RowId = d.FarmingRowId, Code = d.DeviceCode, DeviceName = d.Name,
                 DeviceKind = type, State = status.ToLowerInvariant(),
+                CameraProbedAt = DeviceConnectionPolicy.IsBenchCamera(d) ? d.CameraProbedAt : null,
                 OccurredAt = d.LastSeenAt > now.AddSeconds(5) ? null : d.LastSeenAt,
                 ReasonCode = DeviceConnectionPolicy.Reason(status, upstream, d, loss, now)
             };
