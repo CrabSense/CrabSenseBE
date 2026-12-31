@@ -70,10 +70,15 @@ public class IotService : IIotService
             && await _uow.WaterMeasurements.AnyAsync(m => m.SensorId == sensor.Id && (m.EdgeEventKey == edgeEventKey || m.Source == eventKey), ct))
             return ApiResponse.Ok("Sensor data already ingested.");
 
-        device.LastSeenAt = DateTime.UtcNow;
-        device.Status = DeviceStatus.Online;
-        if (!string.IsNullOrWhiteSpace(req.IpAddress))
-            device.IpAddress = req.IpAddress.Trim();
+        var isDeviceController = (device.DeviceType is "esp32" or "esp32-ras")
+            && !RailDesk.IsRailHardware(device);
+        if (fresh || !isDeviceController)
+        {
+            device.LastSeenAt = now;
+            device.Status = DeviceStatus.Online;
+            if (!string.IsNullOrWhiteSpace(req.IpAddress))
+                device.IpAddress = req.IpAddress.Trim();
+        }
 
         // Only freshly timestamped, explicitly unit-labelled measurements may enter the
         // scoped history contract. Never assign old/backfilled readings a current location.
