@@ -55,10 +55,13 @@ public partial class NotificationService
             : [];
 
     public async Task<ApiResponse<IEnumerable<NotificationDto>>> GetPageAsync(Guid userId, bool unreadOnly,
-        bool includeMolting, bool activeMoltingOnly, int page, int pageSize, bool oldestFirst, CancellationToken ct)
+        bool includeMolting, bool activeMoltingOnly, int page, int pageSize, bool oldestFirst, CancellationToken ct, Guid? farmingAreaId = null)
     {
         if (page is < 1 or > 100000 || pageSize is < 1 or > 200)
             throw AppException.BadRequest("Trang thông báo không hợp lệ.");
+        if (await FarmInboxAsync(userId, farmingAreaId, ct) is { } inbox)
+            return await FarmPageAsync(inbox, unreadOnly, activeMoltingOnly, page, pageSize, oldestFirst, ct);
+
         var allowMolting = includeMolting && (await _uow.Users.GetByIdAsync(userId, ct))?.Role != UserRole.FarmStaff;
         var rows = _uow.Notifications.Query().Where(n => n.UserId == userId &&
             n.Channel != "delivery" && !n.IsDismissed && (!unreadOnly || !n.IsRead));
@@ -97,8 +100,11 @@ public partial class NotificationService
         bool unreadOnly = false,
         CancellationToken ct = default,
         bool includeMolting = false,
-        bool activeMoltingOnly = false)
+        bool activeMoltingOnly = false, Guid? farmingAreaId = null)
     {
+        if (await FarmInboxAsync(userId, farmingAreaId, ct) is { } inbox)
+            return await FarmPageAsync(inbox, unreadOnly, activeMoltingOnly, 1, null, false, ct);
+
         var list = await _uow.Notifications.FindAsync(
             n => n.UserId == userId && n.Channel != "delivery" && !n.IsDismissed
                 && (!unreadOnly || !n.IsRead), ct);
@@ -143,9 +149,13 @@ public partial class NotificationService
             }));
     }
 
-    public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(
-        Guid userId, CancellationToken ct = default)
+    public async Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(Guid userId, CancellationToken ct = default, Guid? farmingAreaId = null)
     {
+        if (await FarmInboxAsync(userId, farmingAreaId, ct) is { } inbox)
+        {
+            var unread = await inbox.CountAsync(n => !n.IsRead, ct);
+            return ApiResponse<AlertUnreadCountDto>.Ok(new(unread, unread));
+        }
         var hiddenTypes = await HiddenInboxTypesAsync(userId, ct);
         var filterEquipment = hiddenTypes.Length > 0;
         var count = await _uow.Notifications.CountAsync(
@@ -163,8 +173,11 @@ public partial class NotificationService
         Guid userId,
         bool isSystemAdmin = false,
         CancellationToken ct = default,
-        bool includeMolting = false)
+        bool includeMolting = false, Guid? farmingAreaId = null)
     {
+        if (await FarmInboxAsync(userId, farmingAreaId, ct) is { } inbox)
+            return await ReadFarmNotificationsAsync(inbox, id, ct);
+
         var n = await _uow.Notifications.GetByIdAsync(id, ct)
             ?? throw AppException.NotFound("Notification");
 
@@ -285,7 +298,13 @@ public partial class NotificationService
         alert.ResolvedAt = now;
         alert.ResolvedBy = userId;
         alert.ResolutionReason = confirmedCondition.HasValue ? "Molt confirmed" : "AI false positive";
-        alert.ResolutionAction = confirmedCondition.HasValue ? "Crab condition updated" : "Crab condition unchanged";
+        // Preserve the manager's actual decision even when the crab changes condition later.
+        alert.ResolutionAction = confirmedCondition switch
+        {
+            CrabCondition.Molting => "Confirmed molting",
+            CrabCondition.Softshell => "Confirmed softshell",
+            _ => "Crab condition unchanged"
+        };
         alert.ResolutionNote = confirmedCondition.HasValue
             ? "Quản lý đã xác nhận tình trạng lột xác."
             : "Quản lý xác nhận AI báo sai.";
@@ -308,8 +327,11 @@ public partial class NotificationService
     }, ct);
 
     public async Task<ApiResponse> MarkAllReadAsync(
-        Guid userId, CancellationToken ct = default, bool includeMolting = false)
+        Guid userId, CancellationToken ct = default, bool includeMolting = false, Guid? farmingAreaId = null)
     {
+        if (await FarmInboxAsync(userId, farmingAreaId, ct) is { } inbox)
+            return await ReadFarmNotificationsAsync(inbox, null, ct);
+
         var unread = (await _uow.Notifications.FindAsync(
             n => n.UserId == userId && n.Channel != "delivery" && !n.IsRead
                 && !n.IsDismissed

@@ -23,16 +23,13 @@ public sealed class DeviceMonitoringReader(AppDbContext db)
         (a.SourceType=="Device"&&(a.IncidentType=="device_disconnect"||a.IncidentType=="camera_recording_failure"||
         a.IncidentType=="camera_recording_stalled"||a.IncidentType=="camera_storage_limit"||a.IncidentType=="camera_recording_missed"||a.IncidentType=="camera_agent_offline"||a.IncidentType=="camera_stream_failed"))||
         (a.SourceType=="Kiosk"&&a.IncidentType=="kiosk_disconnect"));
-    public static string Fresh(DateTime? seen,DateTime now,int seconds)=>seen==null||seen>now.AddSeconds(5)?"Unknown":seen<now.AddSeconds(-seconds)?"Offline":"Online";
-    public static string KioskConnection(FarmKiosk k,DateTime now,int timeoutSeconds=120)=>k.Status=="Revoked"?"Disabled":k.Status=="Created"?"Unknown":Fresh(k.LastSeenAt,now,timeoutSeconds);
-    public static string DeviceConnection(Device d,DateTime now,int timeoutSeconds=900)
-    {
-        if(d.Status==DeviceStatus.Maintenance)return "Maintenance";
-        if(d.EdgeState is "Rejected" or "Revoked")return "Disabled";
-        if(d.EdgeState is "Unprovisioned" or "Pending")return "Unknown";
-        var fresh=Fresh(d.LastSeenAt,now,timeoutSeconds);
-        return fresh!="Online"?fresh:d.Status==DeviceStatus.Error?"Error":"Online";
-    }
+    public static string Fresh(DateTime? seen, DateTime now, int seconds) =>
+        DeviceConnectionPolicy.Fresh(seen, now, seconds);
+    public static string KioskConnection(FarmKiosk k, DateTime now, int timeoutSeconds = 120) =>
+        DeviceConnectionPolicy.Kiosk(k, now, timeoutSeconds);
+    public static string DeviceConnection(Device d, DateTime now, int timeoutSeconds = 900) =>
+        DeviceConnectionPolicy.Status(d, now, timeoutSeconds);
+
     public async Task<List<MonitoringRow>> AddMeasurementsAsync(List<MonitoringRow> page,CancellationToken ct)
     {
         var ids=page.Where(x=>x.Type=="sensor").Select(x=>x.Id).Distinct().ToArray();
@@ -52,12 +49,11 @@ public sealed class DeviceMonitoringReader(AppDbContext db)
     }
     public async Task<List<MonitoringRow>> ReadAsync(DateTime now,CancellationToken ct,bool includeMeasurements=true)
     {
-        var policies=await db.DeviceMonitoringPolicies.AsNoTracking().Where(x=>!x.IsInherited)
-            .ToDictionaryAsync(x=>new ValueTuple<string,Guid>(x.SourceType,x.SourceId),ct);
-        int Timeout(string type,Guid id,int fallback) =>
-            policies.TryGetValue((type,id),out var own)?own.TimeoutSeconds:
-            policies.TryGetValue((type,Guid.Empty),out var general)?general.TimeoutSeconds:fallback;
+        var policy = new DeviceConnectionPolicy(await db.DeviceMonitoringPolicies.AsNoTracking()
+            .Where(x => !x.IsInherited).ToListAsync(ct));
+        int Timeout(string type, Guid id, int fallback) => policy.Timeout(type, id, fallback);
         var devices=await db.Devices.AsNoTracking().ToDictionaryAsync(x=>x.Id,ct);
+        var losses = await DeviceConnectionPolicy.PeerLossesAsync(db.ControllerEvents, devices.Values, ct);
         var sensors=await db.Sensors.AsNoTracking().ToListAsync(ct);
         var kiosks=await db.FarmKiosks.AsNoTracking().ToDictionaryAsync(x=>x.Id,ct);
         var areas=await db.FarmingAreas.AsNoTracking().ToDictionaryAsync(x=>x.Id,x=>x.Name,ct);
@@ -87,7 +83,10 @@ public sealed class DeviceMonitoringReader(AppDbContext db)
             result.Add(new(k.Id,"kiosk",k.Code,k.Name,k.FarmingAreaId,null,Area(k.FarmingAreaId),null,conn,Health(a,conn),k.Status,k.LastSeenAt,Timeout("kiosk",k.Id,120),k.LanIp,ActiveAlertCount:a.Count,ReasonCode:conn=="Offline"?"heartbeat_timeout":null,AlertTimeoutSeconds:120));
         }
         foreach(var d in devices.Values){
-            var camera=CameraConfiguration.IsCamera(d);var a=Alerts("Device",d.Id);var type=camera?"camera":"controller";var timeout=Timeout(type,d.Id,900);var conn=DeviceConnection(d,now,timeout);
+            var camera=CameraConfiguration.IsCamera(d);var a=Alerts("Device",d.Id);var type=camera?"camera":"controller";var timeout=Timeout(type,d.Id,900);
+            var deviceArea = d.FarmingAreaId ?? rows.GetValueOrDefault(d.FarmingRowId ?? Guid.Empty)?.FarmingAreaId;
+            var loss = losses.GetValueOrDefault(d.Id);
+            var conn = DeviceConnectionPolicy.Status(d, now, timeout, loss);
             var agent=agents.GetValueOrDefault(d.Id);var kioskId=camera?agent?.KioskId:d.KioskId;
             var k=kiosks.GetValueOrDefault(kioskId??Guid.Empty);var ks=k==null?null:KioskConnection(k,now,Timeout("kiosk",k.Id,120));
             var agentStatus=!camera?null:agent==null?"Unassigned":!agent.Enabled||k==null||k.Status=="Revoked"||k.FarmingAreaId!=d.FarmingAreaId?"Disabled":Fresh(agent.LastSeenAt,now,Timeout("agent",d.Id,90));
@@ -97,8 +96,9 @@ public sealed class DeviceMonitoringReader(AppDbContext db)
             var health=Health(a,conn);if(camera&&(streamStatus=="Failed"||agentStatus=="Offline"||recordingStatus=="Stalled"||schedule?.Enabled==true&&agentStatus is "Unassigned" or "Disabled" or "Unknown")&&(health=="Healthy"||health=="Unknown"))health="Warning";
             var storageFault=!camera&&Fresh(d.ControllerHealthAt,now,180)=="Online"&&d.ControllerCommandStorageReady==false;
             if(storageFault&&health=="Healthy")health="Warning";
-            var reason=conn=="Offline"?(ks=="Offline"?"upstream_kiosk_offline":"heartbeat_timeout"):conn=="Unknown"?"no_verified_heartbeat":recordingStatus=="Stalled"?"recording_lease_expired":camera&&agentStatus=="Offline"?"recording_agent_offline":streamStatus=="Failed"?"camera_stream_failed":storageFault?"controller_command_storage_fault":null;
-            result.Add(new(d.Id,camera?"camera":"controller",d.DeviceCode,d.Name,d.FarmingAreaId,d.FarmingRowId,Area(d.FarmingAreaId),Row(d.FarmingRowId),
+            var reason = DeviceConnectionPolicy.Reason(conn, ks, d, loss, now) ??
+                (recordingStatus=="Stalled"?"recording_lease_expired":camera&&agentStatus=="Offline"?"recording_agent_offline":streamStatus=="Failed"?"camera_stream_failed":storageFault?"controller_command_storage_fault":null);
+            result.Add(new(d.Id,camera?"camera":"controller",d.DeviceCode,d.Name,deviceArea,d.FarmingRowId,Area(deviceArea),Row(d.FarmingRowId),
                 conn,health,camera?null:d.EdgeState,d.LastSeenAt,timeout,d.IpAddress,d.FirmwareVersion?.Contains("://")==true?null:d.FirmwareVersion,
                 kioskId,k?.Code,ks,AgentStatus:agentStatus,AgentLastSeenAt:agent?.LastSeenAt,PendingClips:agent?.PendingClips,
                 RecordingStatus:recordingStatus,
@@ -109,7 +109,7 @@ public sealed class DeviceMonitoringReader(AppDbContext db)
             var d=devices.GetValueOrDefault(s.DeviceId??Guid.Empty);var p=ports.GetValueOrDefault(s.ControllerPortId??s.BusPortId??Guid.Empty);
             var rowId=s.FarmingRowId??d?.FarmingRowId;var areaId=s.FarmingAreaId??rows.GetValueOrDefault(rowId??Guid.Empty)?.FarmingAreaId??systems.GetValueOrDefault(s.WaterSystemId??Guid.Empty)??d?.FarmingAreaId;
             var a=Alerts("Sensor",s.Id);var timeout=s.DisconnectTimeoutSeconds??900;
-            var upstream=d==null?null:DeviceConnection(d,now,Timeout("controller",d.Id,900));
+            var upstream=d==null?null:DeviceConnectionPolicy.Status(d,now,Timeout("controller",d.Id,900),losses.GetValueOrDefault(d.Id));
             var conn=SensorStatusPolicy.Status(s,d,p,a.Any(x=>x.IncidentType=="sensor_read_error"),now,upstream);
             var reason=conn=="Error"?"sensor_read_error":conn=="Unknown"&&s.DeviceId.HasValue&&upstream=="Unknown"?"upstream_controller_unverified":conn=="Offline"&&s.DeviceId.HasValue&&(d==null||upstream is "Offline" or "Maintenance" or "Disabled" or "Error")?"upstream_controller_offline":conn=="Offline"&&(s.ControllerPortId.HasValue||s.BusPortId.HasValue)&&(p==null||!p.IsPresent||d==null||p.DeviceId!=d.Id||p.ConfigVersion!=d.CapabilityVersion)?"port_unavailable":conn=="Offline"?"telemetry_timeout":null;
             var m=values.GetValueOrDefault(s.Id);var k=kiosks.GetValueOrDefault(d?.KioskId??Guid.Empty);

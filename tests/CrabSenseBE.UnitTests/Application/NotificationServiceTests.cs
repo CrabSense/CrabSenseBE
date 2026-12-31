@@ -447,6 +447,8 @@ public class NotificationServiceTests
     [Fact]
     public async Task GetByUser_DesktopIncludesAnnotatedMoltingEvidenceUrl()
     {
+        var areaId = Guid.NewGuid();
+        var crabId = Guid.NewGuid();
         var userId = Guid.NewGuid();
         var alertId = Guid.NewGuid();
         var boxId = Guid.NewGuid();
@@ -476,6 +478,9 @@ public class NotificationServiceTests
                 {
                     Id = alertId,
                     IncidentType = "crab_molting",
+                    FarmingAreaId = areaId,
+                    ReviewCrabId = crabId,
+                    CreatedAt = DateTime.UtcNow.AddMinutes(-5),
                     SourceType = "Box",
                     SourceId = boxId.ToString("D")
                 }
@@ -490,6 +495,8 @@ public class NotificationServiceTests
                 {
                     Id = detectionId,
                     BoxId = boxId,
+                    CrabId = crabId,
+                    FarmingAreaId = areaId,
                     DetectionType = "molt",
                     Status = "completed",
                     ImagePath = "annotated.jpg",

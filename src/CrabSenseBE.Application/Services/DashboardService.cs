@@ -6,7 +6,7 @@ using CrabSenseBE.Domain.Interfaces;
 
 namespace CrabSenseBE.Application.Services;
 
-public class DashboardService : IDashboardService
+public partial class DashboardService : IDashboardService
 {
     private readonly IUnitOfWork _uow;
     private readonly FarmAreaScope _areas;
@@ -24,9 +24,11 @@ public class DashboardService : IDashboardService
         DateTimeOffset? periodStartUtc = null,
         DateTimeOffset? periodEndUtc = null,
         Guid? crabLotId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool includeKpi = true, bool allowPartial = false)
     {
-        if (periodStartUtc.HasValue != periodEndUtc.HasValue
+        if ((!includeKpi && (periodStartUtc.HasValue || crabLotId.HasValue))
+            || periodStartUtc.HasValue != periodEndUtc.HasValue
             || (periodStartUtc.HasValue
                 && (periodEndUtc <= periodStartUtc
                     || periodStartUtc >= DateTimeOffset.UtcNow))
@@ -36,36 +38,160 @@ public class DashboardService : IDashboardService
                 "Tham số lô cua hoặc khoảng thời gian KPI không hợp lệ.");
         }
 
-        var areaIds = await _areas.SelectionAsync(farmingAreaId, ct);
-        var role = (await _areas.CurrentUserAsync(ct))?.Role;
-        var kpiSummary = (await _kpi.CalculateAsync(
+        var (role, areaIds) = await _areas.DashboardSelectionAsync(farmingAreaId, ct, adminOnly: false);
+        var kpiSummary = !includeKpi ? null : (await _kpi.CalculateAsync(
             areaIds, periodStartUtc?.UtcDateTime, periodEndUtc?.UtcDateTime, crabLotId,
             ct, includeFrozenInventory: true)).Summary;
 
         var cards = new DashboardCards(_uow, areaIds, DateTime.UtcNow);
-        return ApiResponse<DashboardOverviewDto>.Ok(await cards.OverviewAsync(role, kpiSummary, ct));
+        var snapshot = await cards.OverviewAsync(role, kpiSummary, ct,
+            allowPartial && !includeKpi && role == UserRole.FarmAdministrator && areaIds != null);
+        var version = ScopeVersion(farmingAreaId, areaIds);
+        return ApiResponse<DashboardOverviewDto>.Ok(snapshot with
+        {
+            FarmingAreaId = farmingAreaId,
+            ScopeVersion = version,
+            MoltingReview = snapshot.MoltingReview is { } review
+                ? review with { FarmingAreaId = farmingAreaId, ScopeVersion = version } : null
+        });
+    }
+
+    public async Task<ApiResponse<DashboardActivityPageDto>> GetRecentActivitiesAsync(
+        Guid? farmingAreaId, string category, int limit, string? cursor, CancellationToken ct = default,
+        string range = "all", string? search = null)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var feed = new DashboardActivities(_uow, areas, DateTime.UtcNow);
+        var page = await feed.ReadAsync(farmingAreaId, category, limit, cursor, ct, range, search);
+        return ApiResponse<DashboardActivityPageDto>.Ok(page with { ScopeVersion = ScopeVersion(farmingAreaId, areas) });
+    }
+
+    public async Task<ApiResponse<DashboardActivityDetailDto>> GetActivityDetailAsync(
+        Guid? farmingAreaId, string category, Guid eventId, CancellationToken ct = default)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var feed = new DashboardActivities(_uow, areas, DateTime.UtcNow);
+        var detail = await feed.DetailAsync(farmingAreaId, category, eventId, ct);
+        return ApiResponse<DashboardActivityDetailDto>.Ok(detail with { ScopeVersion = ScopeVersion(farmingAreaId, areas) });
+    }
+
+    public async Task<ApiResponse<ProductionKpisDto>> GetProductionKpisAsync(
+        Guid? farmingAreaId, DateTimeOffset? periodStartUtc, DateTimeOffset? periodEndUtc,
+        Guid? crabLotId, CancellationToken ct = default)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var kpis = new DashboardProductionKpis(_uow, areas, DateTime.UtcNow);
+        var result = await kpis.ReadAsync(farmingAreaId, crabLotId,
+            periodStartUtc?.UtcDateTime, periodEndUtc?.UtcDateTime, ct);
+        return ApiResponse<ProductionKpisDto>.Ok(result with { ScopeVersion = ScopeVersion(farmingAreaId, areas) });
+    }
+
+    public async Task<ApiResponse<KpiDetailPageDto>> GetKpiDetailsAsync(
+        Guid? farmingAreaId, DateTimeOffset? periodStartUtc, DateTimeOffset? periodEndUtc,
+        Guid? crabLotId, KpiDetailFilter filter, CancellationToken ct = default)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var kpis = new DashboardProductionKpis(_uow, areas, DateTime.UtcNow);
+        var result = await kpis.DetailsAsync(farmingAreaId, crabLotId, periodStartUtc?.UtcDateTime,
+            periodEndUtc?.UtcDateTime, filter, ct);
+        return ApiResponse<KpiDetailPageDto>.Ok(result with { ScopeVersion = ScopeVersion(farmingAreaId, areas) });
     }
 
     public async Task<ApiResponse<DashboardCardPageDto>> GetCardAsync(
-        string card, Guid? farmingAreaId, int page, CancellationToken ct = default)
+        string card, Guid? farmingAreaId, int page, CancellationToken ct = default, string? state = null,
+        DashboardCardFilters? filters = null)
     {
-        var areaIds = await _areas.SelectionAsync(farmingAreaId, ct);
+        var areaIds = await AdminSelectionAsync(farmingAreaId, ct);
         var cards = new DashboardCards(_uow, areaIds, DateTime.UtcNow);
-        return ApiResponse<DashboardCardPageDto>.Ok(await cards.PageAsync(card, page, ct));
+        var pageData = await cards.PageAsync(card, page, ct, state, filters);
+        return ApiResponse<DashboardCardPageDto>.Ok(pageData with
+            { FarmingAreaId = farmingAreaId, ScopeVersion = ScopeVersion(farmingAreaId, areaIds) });
+    }
+
+    public async Task<ApiResponse<ProductionTodayPageDto>> GetProductionTodayAsync(
+        Guid? farmingAreaId, ProductionTodayFilter filter, CancellationToken ct = default)
+    {
+        var allowed = await AdminSelectionAsync(null, ct);
+        if (farmingAreaId == Guid.Empty) throw AppException.BadRequest("Khu nuôi không hợp lệ.");
+        if (farmingAreaId is Guid id && !allowed.Contains(id)) throw AppException.Forbidden();
+        HashSet<Guid> selected = farmingAreaId is Guid area ? [area] : allowed;
+        var cards = new DashboardCards(_uow, selected, DateTime.UtcNow);
+        var page = await cards.ProductionTodayAsync(farmingAreaId, allowed, filter, ct);
+        return ApiResponse<ProductionTodayPageDto>.Ok(page with { ScopeVersion = ScopeVersion(farmingAreaId, selected) });
+    }
+
+    public async Task<ApiResponse<ProductionTrendsDto>> GetProductionTrendsAsync(
+        Guid? farmingAreaId, string range, CancellationToken ct = default)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var trends = new DashboardProductionTrends(_uow, areas, DateTime.UtcNow);
+        var result = await trends.ReadAsync(farmingAreaId, range, ct);
+        return ApiResponse<ProductionTrendsDto>.Ok(result with { ScopeVersion = ScopeVersion(farmingAreaId, areas) });
+    }
+
+    public async Task<ApiResponse<ProductionDetailPageDto>> GetProductionDetailsAsync(
+        Guid? farmingAreaId, ProductionDetailFilter filter, CancellationToken ct = default)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var trends = new DashboardProductionTrends(_uow, areas, DateTime.UtcNow);
+        var page = await trends.DetailsAsync(farmingAreaId, filter, ct);
+        return ApiResponse<ProductionDetailPageDto>.Ok(page with { ScopeVersion = ScopeVersion(farmingAreaId, areas) });
+    }
+
+    public async Task<ApiResponse<DashboardAreaStatusPageDto>> GetAreaStatusAsync(
+        Guid? farmingAreaId, int page, int pageSize, CancellationToken ct = default)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var status = new DashboardAreaStatus(_uow, areas, DateTime.UtcNow);
+        var pageData = await status.ReadAsync(farmingAreaId, page, pageSize, ct);
+        return ApiResponse<DashboardAreaStatusPageDto>.Ok(pageData with
+            { FarmingAreaId = farmingAreaId, ScopeVersion = ScopeVersion(farmingAreaId, areas) });
+    }
+
+    public async Task<ApiResponse<DashboardAreaStatusDetailDto>> GetAreaStatusDetailAsync(
+        Guid areaId, Guid? rowId = null, CancellationToken ct = default)
+    {
+        var allowed = await AdminSelectionAsync(null, ct);
+        var status = new DashboardAreaStatus(_uow, allowed, DateTime.UtcNow);
+        var detail = await status.DetailAsync(areaId, rowId, ct);
+        return ApiResponse<DashboardAreaStatusDetailDto>.Ok(detail with
+        {
+            ScopeVersion = ScopeVersion(areaId, allowed), AllAreasScopeVersion = ScopeVersion(null, allowed)
+        });
+    }
+
+    public async Task<ApiResponse<MoltingReviewPageDto>> GetMoltingReviewsAsync(
+        Guid? farmingAreaId, int page, int pageSize, CancellationToken ct = default,
+        string status = "pending", Guid? rowId = null)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var reviews = new DashboardMoltingReviews(_uow, areas, DateTime.UtcNow);
+        if (rowId.HasValue && !farmingAreaId.HasValue)
+            throw AppException.BadRequest("Vui lòng chọn khu nuôi trước khi lọc dãy.");
+        var pageData = await reviews.ReadAsync(page, pageSize, ct, status: status, rowId: rowId);
+        return ApiResponse<MoltingReviewPageDto>.Ok(pageData with
+            { FarmingAreaId = farmingAreaId, ScopeVersion = ScopeVersion(farmingAreaId, areas) });
+    }
+
+    public async Task<ApiResponse<MoltingReviewDetailDto>> GetMoltingReviewAsync(
+        Guid alertId, Guid? farmingAreaId, CancellationToken ct = default)
+    {
+        var areas = await AdminSelectionAsync(farmingAreaId, ct);
+        var reviews = new DashboardMoltingReviews(_uow, areas, DateTime.UtcNow);
+        var detail = await reviews.DetailAsync(alertId, farmingAreaId, ScopeVersion(farmingAreaId, areas), ct);
+        return ApiResponse<MoltingReviewDetailDto>.Ok(detail);
     }
 
     public async Task<ApiResponse<DashboardMetricsDto>> GetMetricsAsync(
         Guid? farmingAreaId = null, CancellationToken ct = default)
     {
         var scope = await ResolveScopeAsync(farmingAreaId, ct);
-        var devices = scope.Devices;
+        var devices = FarmDeviceInventory.Counts(await new FarmDeviceInventory(_uow, scope.AreaIds, DateTime.UtcNow).ReadAsync(ct));
         var boxes = scope.Boxes;
         var sensors = scope.Sensors;
         var activeAlerts = await FilterAlertsAsync(scope, ct);
 
-        int? deviceScore = devices.Count == 0
-            ? null
-            : (int)Math.Round(devices.Count(d => d.Status == DeviceStatus.Online) * 100.0 / devices.Count);
+        int? deviceScore = devices.IotOnlinePercentage is double percent ? (int)Math.Round(percent) : null;
 
         var occupied = boxes.Count(b => b.IsOccupied
             || !string.Equals(b.Status, BoxStatuses.Empty, StringComparison.OrdinalIgnoreCase));
@@ -206,8 +332,7 @@ public class DashboardService : IDashboardService
         {
             var allBoxes = (await _uow.Boxes.GetAllAsync(ct)).ToList();
             var allSensors = (await _uow.Sensors.GetAllAsync(ct)).ToList();
-            var allDevices = (await _uow.Devices.GetAllAsync(ct)).ToList();
-            return AreaScope.Unfiltered(allBoxes, allSensors, allDevices);
+            return AreaScope.Unfiltered(allBoxes, allSensors);
         }
 
         var rowIds = (await _uow.FarmingRows.GetAllAsync(ct))
@@ -227,13 +352,7 @@ public class DashboardService : IDashboardService
             .Where(sensor => sensor.WaterSystemId is Guid systemId && waterSystemIds.Contains(systemId))
             .ToList();
         var sensorIds = sensors.Select(sensor => sensor.Id).ToHashSet();
-        var deviceIds = sensors.Where(sensor => sensor.DeviceId is Guid).Select(sensor => sensor.DeviceId!.Value).ToHashSet();
-        var devices = (await _uow.Devices.GetAllAsync(ct))
-            .Where(device => deviceIds.Contains(device.Id)
-                || (device.FarmingAreaId is Guid areaId && allowed.Contains(areaId)))
-            .ToList();
-
-        return new AreaScope(true, boxes, boxIds, sensors, sensorIds, devices, allowed);
+        return new AreaScope(true, boxes, boxIds, sensors, sensorIds, allowed);
     }
 
     private sealed class AreaScope
@@ -243,7 +362,6 @@ public class DashboardService : IDashboardService
         public HashSet<Guid> BoxIds { get; }
         public List<Domain.Entities.Sensor> Sensors { get; }
         public HashSet<Guid> SensorIds { get; }
-        public List<Domain.Entities.Device> Devices { get; }
         public HashSet<Guid>? AreaIds { get; }
 
         public AreaScope(
@@ -252,7 +370,6 @@ public class DashboardService : IDashboardService
             HashSet<Guid> boxIds,
             List<Domain.Entities.Sensor> sensors,
             HashSet<Guid> sensorIds,
-            List<Domain.Entities.Device> devices,
             HashSet<Guid>? areaIds = null)
         {
             IsFiltered = isFiltered;
@@ -260,16 +377,14 @@ public class DashboardService : IDashboardService
             BoxIds = boxIds;
             Sensors = sensors;
             SensorIds = sensorIds;
-            Devices = devices;
             AreaIds = areaIds;
         }
 
         public static AreaScope Unfiltered(
             List<Domain.Entities.Box> boxes,
-            List<Domain.Entities.Sensor> sensors,
-            List<Domain.Entities.Device> devices) =>
+            List<Domain.Entities.Sensor> sensors) =>
             new(false, boxes, boxes.Select(b => b.Id).ToHashSet(),
-                sensors, sensors.Select(s => s.Id).ToHashSet(), devices);
+                sensors, sensors.Select(s => s.Id).ToHashSet());
     }
     private static bool IsLiving(CrabStatus status) =>
         status is CrabStatus.Alive

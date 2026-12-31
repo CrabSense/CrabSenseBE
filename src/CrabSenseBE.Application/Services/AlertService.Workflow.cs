@@ -30,7 +30,13 @@ public partial class AlertService
         if (alert.Status is AlertStatus.Acknowledged or AlertStatus.InProgress)
             return ApiResponse<AlertDto>.Ok(
                 (await MapAlertsAsync(new[] { alert }, ct)).First());
-        var actorId = (await _areas.CurrentUserAsync(ct))?.Id;
+        var sources = await AlertSource.ResolveAsync(_uow, [alert], ct);
+        if (sources[alert.Id].NeedsVerification)
+            throw AppException.Conflict("Cần xác minh nguồn cảnh báo trong khu nuôi trước khi tiếp nhận.");
+        var actor = await _areas.CurrentUserAsync(ct);
+        if (actor?.Role == UserRole.FarmAdministrator && !sources[alert.Id].CanAcknowledge(alert, actor.Role))
+            throw AppException.Conflict("Trạng thái cảnh báo đã thay đổi. Vui lòng tải lại.");
+        var actorId = actor?.Id;
         alert.Status = AlertStatus.Acknowledged;
         alert.AcknowledgedAt = DateTime.UtcNow;
         alert.AcknowledgedBy = actorId;

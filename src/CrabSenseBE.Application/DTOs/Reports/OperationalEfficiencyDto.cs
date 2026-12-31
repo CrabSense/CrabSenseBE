@@ -9,7 +9,8 @@ public record OperationalEfficiencyFilterDto
     DateTime? FromDate,
     DateTime? ToDate,
     Guid? CrabLotId = null,
-    Guid? FarmingAreaId = null
+    Guid? FarmingAreaId = null,
+    bool FarmCalendar = false
 );
 
 /// <summary>
@@ -36,5 +37,7 @@ public record OperationalEfficiencyDto
     string CohortBasis,
     int SurvivalCrabs = 0, // Tử số của SurvivalRate
     decimal? TotalHarvestWeightKg = null, // Tổng gram sự kiện thu hoạch / 1000
-    decimal? MoltingAmongHarvestedRate = null // cua thu hoạch đã lột thành công / cua thu hoạch
+    decimal? MoltingAmongHarvestedRate = null,
+    int PendingReconciliationCount = 0,
+    int MissingWeightCount = 0
 );

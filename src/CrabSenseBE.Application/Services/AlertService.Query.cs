@@ -74,6 +74,37 @@ public partial class AlertService
             if (window.From is {} start) query = query.Where(a => a.CreatedAt >= start.UtcDateTime);
             if (window.To is {} end) query = query.Where(a => a.CreatedAt < end.UtcDateTime);
         }
+        if (window.IncidentStatus != null)
+        {
+            if (!Enum.TryParse<AlertStatus>(window.IncidentStatus, out var status)
+                || !Enum.IsDefined(status) || status.ToString() != window.IncidentStatus)
+                throw AppException.BadRequest("Trạng thái cảnh báo không hợp lệ.");
+            query = query.Where(a => a.Status == status);
+        }
+        if (window.OperationalOnly || window.RowId.HasValue)
+            query = query.Where(a => a.IncidentType != "crab_molting");
+        if (window.RowId is Guid rowId && (rowId == Guid.Empty || !area.HasValue ||
+            !await _uow.FarmingRows.AnyAsync(r => r.Id == rowId && r.FarmingAreaId == area.Value, ct)))
+            throw AppException.BadRequest("Dãy không thuộc khu nuôi đã chọn.");
+        if (window.SourceKind != null || window.RowId.HasValue)
+        {
+            if (!activeOnly || historyDays.HasValue || window.SourceKind != null && window.SourceKind is not
+                ("kiosk" or "waterbench" or "device" or "sensor" or "threshold" or "tank" or "camera" or "verify" or "other"))
+                throw AppException.BadRequest("Nhóm cảnh báo không hợp lệ.");
+            // Resolve mutable source membership in the caller's scope before paging.
+            var candidates = await query.AsNoTracking().Select(a => new Alert
+            {
+                Id = a.Id, FarmingAreaId = a.FarmingAreaId, IncidentType = a.IncidentType,
+                SensorId = a.SensorId, SourceType = a.SourceType, SourceId = a.SourceId
+            }).ReadListAsync(ct);
+            var sourceMap = await AlertSource.ResolveAsync(_uow, candidates, ct);
+            var matching = sourceMap.Where(pair =>
+                (window.SourceKind == null || pair.Value.Kind == window.SourceKind)
+                && (!window.RowId.HasValue || !pair.Value.NeedsVerification &&
+                    pair.Value.AreaId == area && pair.Value.RowId == window.RowId))
+                .Select(pair => pair.Key).ToArray();
+            query = query.Where(a => matching.Contains(a.Id));
+        }
         var history = historyDays.HasValue;
         query = window.OldestFirst
             ? query.OrderBy(a => history ? a.ResolvedAt ?? a.CreatedAt : a.CreatedAt).ThenBy(a => a.Id)
@@ -122,32 +153,11 @@ public partial class AlertService
     {
         var list = alerts.ToList();
         if (list.Count == 0) return new List<AlertDto>();
+        var role = (await _areas.CurrentUserAsync(ct))?.Role;
+        var sources = await AlertSource.ResolveAsync(_uow, list, ct);
 
-        var moltingBoxIds = list
-            .Where(alert => alert.IncidentType == "crab_molting"
-                && string.Equals(alert.SourceType, "Box", StringComparison.OrdinalIgnoreCase)
-                && Guid.TryParse(alert.SourceId, out _))
-            .Select(alert => Guid.TryParse(alert.SourceId, out var boxId) ? boxId : Guid.Empty)
-            .Where(boxId => boxId != Guid.Empty)
-            .Distinct()
-            .ToList();
-        var evidenceByBox = new Dictionary<Guid, string>();
-        if (moltingBoxIds.Count > 0)
-        {
-            var detections = (await _uow.AiDetections.FindAsync(
-                    detection => detection.BoxId.HasValue
-                        && moltingBoxIds.Contains(detection.BoxId.Value)
-                        && detection.Status == "completed"
-                        && detection.DetectionType == "molt",
-                    ct))
-                .Where(detection => !string.IsNullOrWhiteSpace(detection.ImagePath)
-                    && detection.ResultJson?.Contains("annotatedImageUrl", StringComparison.Ordinal) == true)
-                .GroupBy(detection => detection.BoxId!.Value)
-                .ToDictionary(
-                    group => group.Key,
-                    group => $"/ai/detections/{group.OrderByDescending(detection => detection.DetectedAt).First().Id}/image");
-            evidenceByBox = detections;
-        }
+        var evidence = role == UserRole.FarmAdministrator ? new Dictionary<Guid, string>()
+            : await MoltingEvidence.ForAlertsAsync(_uow, list, ct);
 
         var sensorIds = list.Where(a => a.SensorId.HasValue).Select(a => a.SensorId!.Value).Distinct().ToList();
         var thresholdIds = list.Where(a => a.AlertThresholdId.HasValue)
@@ -189,8 +199,9 @@ public partial class AlertService
         var result = new List<AlertDto>(list.Count);
         foreach (var a in list)
         {
+            var source = sources.GetValueOrDefault(a.Id);
             Sensor? sensor = null;
-            if (a.SensorId is Guid sid)
+            if (a.SensorId is Guid sid && source?.NeedsVerification != true)
                 sensorMap.TryGetValue(sid, out sensor);
 
             WaterSystem? ws = null;
@@ -226,21 +237,18 @@ public partial class AlertService
                 ?? (sensor is null ? "Hệ thống" : sensor.SensorCode);
             var kind = InferKind(a.Message, category, sensorType);
             var deviceCode = sensor?.SensorCode ?? ExtractDeviceCode(a.Message);
-            string? evidenceImageUrl = null;
-            if (a.IncidentType == "crab_molting"
-                && Guid.TryParse(a.SourceId, out var boxId))
-                evidenceByBox.TryGetValue(boxId, out evidenceImageUrl);
+            var evidenceImageUrl = evidence.GetValueOrDefault(a.Id);
 
             result.Add(new AlertDto(
                 a.Id,
-                a.SensorId,
-                a.Message,
+                source?.NeedsVerification == true ? null : a.SensorId,
+                source?.NeedsVerification == true ? "Cần xác minh nguồn cảnh báo." : a.Message,
                 a.Severity.ToString(),
                 a.Status.ToString(),
                 a.TriggerValue,
                 a.CreatedAt,
                 a.AcknowledgedAt,
-                title,
+                source?.NeedsVerification == true ? "Cần xác minh nguồn" : title,
                 category,
                 sensor?.SensorCode,
                 sensorType,
@@ -256,10 +264,10 @@ public partial class AlertService
                 aiTip,
                 confidence,
                 a.AcknowledgedBy,
-                FriendlyMessage(a.Message),
-                SourceLabelOf(kind),
+                source?.NeedsVerification == true ? null : FriendlyMessage(a.Message),
+                source?.NeedsVerification == true ? null : source?.Label ?? SourceLabelOf(kind),
                 kind,
-                deviceCode,
+                source?.NeedsVerification == true ? null : deviceCode,
                 area?.Code,
                 a.ProcessingStartedAt,
                 a.ResolvedAt,
@@ -268,8 +276,12 @@ public partial class AlertService
                 a.ResolutionNote,
                 a.OccurrenceCount < 1 ? 1 : a.OccurrenceCount,
                 a.LastOccurredAt ?? a.CreatedAt,
-                a.IncidentId,
-                evidenceImageUrl, a.IncidentType));
+                source?.NeedsVerification == true ? null : a.IncidentId,
+                evidenceImageUrl, a.IncidentType,
+                source?.NeedsVerification == true, source?.CanAcknowledge(a, role) == true)
+            {
+                Source = source?.Describe(a, role)
+            });
         }
 
         return result;
