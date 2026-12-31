@@ -2,6 +2,25 @@ using CrabSenseBE.Application.Common;
 
 namespace CrabSenseBE.UnitTests.Application;
 
+public sealed class DispatchConfirmationTests
+{
+    [Theory]
+    [InlineData("Manual", null)]
+    [InlineData("Manual", " ")]
+    [InlineData("Manual", "CRAB-0167")]
+    [InlineData("Group", "CRAB-0150")]
+    [InlineData("Scan", "CRAB-0167")]
+    public void RejectInvalidPair(string method, string? code) =>
+        Assert.Throws<AppException>(() => FrozenDispatchPolicy.CheckMethod(method, code, "CRAB-0150"));
+
+    [Fact]
+    public void MatchAndPreserveLegacyScan()
+    {
+        Assert.Equal("Manual", FrozenDispatchPolicy.CheckMethod("Manual", " crab-0150 ", "CRAB-0150"));
+        Assert.Equal("Scan", FrozenDispatchPolicy.CheckMethod(null, null, "CRAB-0150"));
+    }
+}
+
 public sealed class FrozenDispatchPolicyTests
 {
     [Fact]

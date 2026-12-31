@@ -296,7 +296,17 @@ public partial class FrozenStorageService
         };
 
         using var bitmap = writer.Write(item.BarcodeValue);
-        using var image = SKImage.FromBitmap(bitmap);
+        // Giữ nguyên dữ liệu Code 128, thêm mã cua bên dưới để đối chiếu trên tem.
+        using var label = new SKBitmap(bitmap.Width, bitmap.Height + 44);
+        using var canvas = new SKCanvas(label);
+        canvas.Clear(SKColors.White);
+        canvas.DrawBitmap(bitmap, 0, 0);
+        using var font = new SKFont(SKTypeface.Default, 26);
+        using var paint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+        var width = font.MeasureText(item.CrabCode);
+        if (width > bitmap.Width - 32) font.Size *= (bitmap.Width - 32) / width;
+        canvas.DrawText(item.CrabCode, bitmap.Width / 2f, bitmap.Height + 30, SKTextAlign.Center, font, paint);
+        using var image = SKImage.FromBitmap(label);
         using var png = image.Encode(SKEncodedImageFormat.Png, quality: 100);
 
         return png.ToArray();
