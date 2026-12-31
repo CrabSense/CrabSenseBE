@@ -9,7 +9,7 @@ public record ConfirmFrozenDispatchLine(Guid TransactionId, bool GroupChecked,
     IReadOnlyList<string> Barcodes);
 public record ConfirmFrozenDispatchRequest(IReadOnlyList<ConfirmFrozenDispatchLine> Lines);
 public record FrozenDispatchItemDto(string CrabCode, string Barcode, string? StorageLocation = null,
-    decimal? WeightGram = null);
+    decimal? WeightGram = null, string? ConfirmationMethod = null);
 public record FrozenDispatchLineDto(Guid TransactionId, Guid LotId, string LotCode,
     int Quantity, decimal WeightKg, bool WholeTypeGroup, IReadOnlyList<FrozenDispatchItemDto> Items,
     string? TransactionCode = null, Guid? BinId = null, string? BinLabel = null, bool? IsSoftshell = null, string? Grade = null);
@@ -319,4 +319,5 @@ public record FrozenCabinetOverview(IReadOnlyList<FrozenCabinetDto> Cabinets, IR
     IReadOnlyList<Guid> LegacyLotIds);
 public record ReleaseFrozenPlacementRequest(Guid HarvestVoucherId, Guid FrozenLotId, bool ConfirmedRemoved);
 public record FrozenPlacementItem(Guid BinId, string Location, string CrabCode, string Grade);
-public record ScanFrozenDispatchRequest(Guid TransactionId, string Barcode, bool Remove = false);
+public record ScanFrozenDispatchRequest(Guid TransactionId, string Barcode, bool Remove = false,
+    string? ConfirmationMethod = null, string? CrabCode = null);
