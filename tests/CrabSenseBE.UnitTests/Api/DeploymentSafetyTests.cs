@@ -15,7 +15,7 @@ public sealed class DeploymentSafetyTests
         workflow.Should().Contain("github.event.workflow_run.conclusion == 'success'");
         workflow.Should().Contain("ASPNETCORE_ENVIRONMENT=Production");
         workflow.Should().NotContain("ASPNETCORE_ENVIRONMENT=Development");
-        workflow.Should().Contain("pg_dump");
+        workflow.Should().NotContain("pg_dump");
         workflow.Should().Contain("migrations bundle");
         workflow.Should().Contain("restoring previous application package");
         workflow.Should().NotContain("vars.EDGE_PROTOCOL_V2_READY == 'true'");
@@ -37,8 +37,9 @@ public sealed class DeploymentSafetyTests
         workflow.Should().Contain("/var/lib/crabsense/media-storage");
         workflow.Should().Contain("cmp -s /opt/crabsense-api.previous/.schema-migration");
         workflow.Should().Contain("MIGRATION_STARTED=true");
+        workflow.Should().Contain("systemctl stop crabsense-api");
         workflow.IndexOf("systemctl stop crabsense-api", StringComparison.Ordinal)
-            .Should().BeLessThan(workflow.IndexOf("backup = sys.argv[1]", StringComparison.Ordinal));
+            .Should().BeLessThan(workflow.IndexOf("MIGRATION_STARTED=true", StringComparison.Ordinal));
         workflow.Should().NotContain("./efbundle --connection");
     }
 
