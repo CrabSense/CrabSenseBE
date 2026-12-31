@@ -309,9 +309,9 @@ public record PublicFrozenCrabTraceabilityDto(
 public record CancelFrozenOutboundRequest(
     string Reason,
     bool ConfirmedNotDispatched);
-public record SaveFrozenCabinet(string Name, int Priority, bool Active = true);
-public record SaveFrozenBin(string Name, string Grade, int Capacity, int Priority, bool Active = true);
-public record FrozenBinDto(Guid Id, string Name, string Grade, int Capacity, int Priority, bool Active, int Occupied);
+public record SaveFrozenCabinet(string Name, int Priority, bool Active = true, int? BinCount = null, int? BinCapacity = null);
+public record SaveFrozenBin(string Name, string? Grade, int Capacity, int Priority, bool Active = true);
+public record FrozenBinDto(Guid Id, string Name, string Grade, int Capacity, int Priority, bool Active, int Occupied, string? LotCode = null, bool? IsSoftshell = null);
 public record FrozenCabinetDto(Guid Id, string Name, int Priority, bool Active, IReadOnlyList<FrozenBinDto> Bins);
 public record FrozenBinStock(Guid BinId, string BinLabel, Guid LotId, string LotCode, bool IsSoftshell,
     string Grade, int Quantity, int Available, DateTime? FirstStockedAt, DateTime? LastStockedAt, DateTime OldestHarvest);

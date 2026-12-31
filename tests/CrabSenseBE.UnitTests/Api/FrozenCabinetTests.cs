@@ -47,7 +47,7 @@ public sealed partial class FrozenStoragePermissionTests
         var warnings = _dispatchNotifications.Where(x => x.TypeCode == "frozen_bin_capacity_warning").ToArray();
         if (shouldWarn)
         {
-            Assert.Contains("XL", data.GetProperty("capacityWarning").GetString());
+            Assert.Contains("hết ngăn trống", data.GetProperty("capacityWarning").GetString());
             var notification = Assert.Single(warnings);
             Assert.Equal(AdminA, notification.UserId);
             Assert.Equal(AreaA, notification.TargetAreaId);
@@ -88,7 +88,46 @@ public sealed partial class FrozenStoragePermissionTests
         Assert.Equal(HttpStatusCode.OK,
             (await PostAsync(AppRoles.FarmAdministrator, AdminA, $"/api/frozen-cabinets/{id}/bins?farmingAreaId={AreaA}",
                 new { name = "A1", grade = "XL", capacity = 10, priority = 1 })).Status);
-        Assert.Equal(("XL", 10), (Assert.Single(_bins).Grade, _bins[0].Capacity));
+        Assert.Equal(("", 10), (Assert.Single(_bins).Grade, _bins[0].Capacity));
+    }
+
+    [Fact]
+    public async Task Admin_generates_dynamic_bins_and_reuses_empty_bin_after_dispatch()
+    {
+        var url = $"/api/frozen-cabinets?farmingAreaId={AreaA}";
+        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(AppRoles.FarmAdministrator, AdminA, url,
+            new { name = "Tủ test", priority = 1, binCount = 2, binCapacity = 0 })).Status);
+        Assert.Empty(_cabinets);
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmAdministrator, AdminA, url,
+            new { name = "Tủ test", priority = 1, binCount = 2, binCapacity = 2 })).Status);
+        Assert.Equal(new[] { "Ngăn 01", "Ngăn 02" }, _bins.Select(x => x.Name));
+        Assert.All(_bins, b => Assert.Equal(2, b.Capacity));
+        _lotA.IsOpenForInbound = true;
+        var old = AddStock(_lotA, true, "Ngăn 01");
+        old.Grade = "XL";
+        old.FrozenBinId = _bins[0].Id;
+        var voucher = new HarvestVoucher { FarmingAreaId = AreaA, Status = HarvestStatus.Completed };
+        _vouchers.Add(voucher);
+        var items = Enumerable.Range(0, 2).Select(_ => AddCrab(_lotA, true, null, voucher.Id)).ToArray();
+        foreach (var item in items) item.Grade = "XL";
+        var prepare = new { harvestVoucherId = voucher.Id, frozenLotId = LotA, preparePlacement = true };
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl, prepare)).Status);
+        Assert.Single(items, x => x.FrozenBinId == _bins[0].Id);
+        Assert.Single(items, x => x.FrozenBinId == _bins[1].Id);
+
+        // Ngăn còn chỗ nhưng khác loại, size thì không được trộn.
+        var next = new HarvestVoucher { FarmingAreaId = AreaA, Status = HarvestStatus.Completed };
+        _vouchers.Add(next);
+        var meat = AddCrab(_lotA, false, null, next.Id);
+        meat.Grade = "M";
+        var retry = new { harvestVoucherId = next.Id, frozenLotId = LotA, preparePlacement = true };
+        Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl, retry)).Status);
+        Assert.Null(meat.FrozenBinId);
+        old.StockState = "Dispatched";
+        items.Single(x => x.FrozenBinId == _bins[0].Id).StockState = "Dispatched";
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl, retry)).Status);
+        Assert.Equal(_bins[0].Id, meat.FrozenBinId);
+        Assert.Equal(_bins[0].Id, old.FrozenBinId);
     }
 
     private bool _hasHarvestTransaction;
@@ -124,8 +163,10 @@ public sealed partial class FrozenStoragePermissionTests
         Assert.Equal(HttpStatusCode.Conflict, (await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl, send)).Status);
         Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl,
             new { harvestVoucherId = voucher.Id, frozenLotId = LotA, preparePlacement = true })).Status);
-        Assert.Equal(4, _items.Select(x => x.FrozenBinId).Distinct().Count());
-        Assert.Equal(_bins[3].Id, small.FrozenBinId);
+        Assert.Equal(3, _items.Select(x => x.FrozenBinId).Distinct().Count());
+        Assert.Equal(_bins[0].Id, small.FrozenBinId);
+        Assert.Equal(_bins[1].Id, meat.FrozenBinId);
+        Assert.All(soft, crab => Assert.Equal(_bins[2].Id, crab.FrozenBinId));
         Assert.Empty(_transactions);
         Assert.Equal(0, _lotA.Quantity);
 
@@ -144,12 +185,36 @@ public sealed partial class FrozenStoragePermissionTests
     }
 
     [Fact]
+    public async Task Different_lot_skips_partially_occupied_bin_and_uses_next_cabinet()
+    {
+        _lotA.IsOpenForInbound = true;
+        var first = new FrozenCabinet { FarmingAreaId = AreaA, Priority = 1 };
+        var second = new FrozenCabinet { FarmingAreaId = AreaA, Priority = 2 };
+        _cabinets.AddRange([second, first]);
+        var busy = new FrozenBin { CabinetId = first.Id, Capacity = 10 };
+        var empty = new FrozenBin { CabinetId = second.Id, Capacity = 1, Grade = "XS" };
+        _bins.AddRange([busy, empty]);
+        var existing = AddStock(_lotA, true, "Ngăn cũ");
+        existing.Grade = "XL";
+        existing.FrozenBinId = busy.Id;
+        existing.FrozenLotId = Guid.NewGuid();
+        var voucher = new HarvestVoucher { FarmingAreaId = AreaA, Status = HarvestStatus.Completed };
+        _vouchers.Add(voucher);
+        var crab = AddCrab(_lotA, true, null, voucher.Id);
+        crab.Grade = "XL";
+        var request = new { harvestVoucherId = voucher.Id, frozenLotId = LotA, preparePlacement = true };
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync(AppRoles.FarmStaff, StaffA, ConfirmInboundUrl, request)).Status);
+        Assert.Equal(empty.Id, crab.FrozenBinId);
+        Assert.Equal(busy.Id, existing.FrozenBinId);
+    }
+
+    [Fact]
     public async Task Multi_type_dispatch_holds_quantity_then_accepts_any_matching_barcode_in_each_bin()
     {
         var cabinet = new FrozenCabinet { FarmingAreaId = AreaA, Name = "Tủ A" };
         _cabinets.Add(cabinet);
         var binA = new FrozenBin { CabinetId = cabinet.Id, Name = "A1", Grade = "XL", Capacity = 2 };
-        var binB = new FrozenBin { CabinetId = cabinet.Id, Name = "A2", Grade = "L", Capacity = 1 };
+        var binB = new FrozenBin { CabinetId = cabinet.Id, Name = "A2", Grade = "", Capacity = 1 };
         _bins.AddRange([binA, binB]);
         var first = AddStock(_lotA, true, "A1");
         var later = AddStock(_lotA, true, "A1");
