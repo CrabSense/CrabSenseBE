@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Application.Interfaces;
+using CrabSenseBE.Application.DTOs.FrozenStorage;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
 using CrabSenseBE.Domain.Enums;
@@ -280,8 +281,16 @@ public sealed partial class FrozenStoragePermissionTests : IAsyncLifetime
         });
 
         var uow = new Mock<IUnitOfWork>();
+        uow.SetupGet(x => x.HasSerializableTransaction).Returns(() => _hasHarvestTransaction);
         uow.SetupSerializableExecution<ApiResponse<Guid>>();
         uow.SetupSerializableExecution<ApiResponse>();
+        uow.Setup(x => x.ExecuteSerializableAsync(
+            It.IsAny<Func<CancellationToken, Task<ApiResponse<FrozenStorageTransactionDto>>>>(),
+            It.IsAny<CancellationToken>())).Returns(
+                (Func<CancellationToken, Task<ApiResponse<FrozenStorageTransactionDto>>> action, CancellationToken ct) =>
+                    _hasHarvestTransaction ? throw new InvalidOperationException("Giao dịch lồng nhau") : action(ct));
+        uow.Setup(x => x.FrozenCabinets).Returns(CabinetRepository(_cabinets, x => x.Id).Object);
+        uow.Setup(x => x.FrozenBins).Returns(CabinetRepository(_bins, x => x.Id).Object);
         uow.Setup(x => x.Users).Returns(userRepo.Object);
         uow.Setup(x => x.FarmManagerAssignments).Returns(managers.Object);
         uow.Setup(x => x.FarmStaffAssignments).Returns(staffAssignments.Object);

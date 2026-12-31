@@ -140,11 +140,12 @@ public partial class FrozenStorageService : IFrozenStorageService
             Status = FrozenLotStatus.Available,
             IsOpenForInbound = true
         };
+        var capacityWarning = await AddNewLotCapacityWarningAsync(lot, ct);
         await _uow.FrozenLots.AddAsync(lot, ct);
         await _uow.SaveChangesAsync(ct);
 
         return ApiResponse<FrozenLotDto>.Ok(
-            MapToDto(lot),
+            MapToDto(lot) with { CapacityWarning = capacityWarning },
             "Tạo lô cấp đông thành công.");
     }
 
@@ -257,6 +258,7 @@ public partial class FrozenStorageService : IFrozenStorageService
             lot.Grade = NormalizeGrade(request.Grade);
         if (!monthly) lot.StorageLocation = NormalizeOptionalText(request.StorageLocation);
 
+        string? capacityWarning = null;
         if (finalizeMonth && lot.FarmingAreaId is Guid areaId)
         {
             var nextMonth = FrozenMonthPolicy.StartOfMonth(businessDate);
@@ -265,14 +267,16 @@ public partial class FrozenStorageService : IFrozenStorageService
                 lot.Status = FrozenLotStatus.Shipped;
 
             // Trong cùng lần lưu, đóng nhận lô cũ và tạo lô cho tháng đang làm việc.
-            await _uow.FrozenLots.AddAsync(new FrozenLot
+            var nextLot = new FrozenLot
             {
                 LotCode = FrozenMonthPolicy.NewCode(nextMonth),
                 FarmingAreaId = areaId,
                 FrozenDate = nextMonth,
                 ExpiryDate = nextMonth.AddMonths(6),
                 IsOpenForInbound = true
-            }, ct);
+            };
+            capacityWarning = await AddNewLotCapacityWarningAsync(nextLot, ct);
+            await _uow.FrozenLots.AddAsync(nextLot, ct);
         }
 
         // Phiếu kho đọc trước khi sửa hạn dùng phải tải lại lô.
@@ -281,7 +285,7 @@ public partial class FrozenStorageService : IFrozenStorageService
         await SaveInventoryChangesAsync(ct);
 
         return ApiResponse<FrozenLotDto>.Ok(
-            MapToDto(lot),
+            MapToDto(lot) with { CapacityWarning = capacityWarning },
             "Cập nhật lô cấp đông thành công.");
     }
 

@@ -637,12 +637,12 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
         var device = await _uow.Devices.GetByIdAsync(deviceId, ct) ?? throw AppException.NotFound("Controller");
         await EnsureDeviceAccessAsync(device, ct);
         var kiosk = await LoadBindingKioskAsync(device, ct);
-        EnsurePreparedDevice(device);
+        EnsureDeviceBindingTarget(device);
         return new DeviceBindingScope(device.Id, kiosk.Id, device.DeviceCode);
     }
 
     public Task<ApiResponse<EdgeControllerDto>> BindPreparedDeviceAsync(
-        DeviceBindingScope scope, string mac, CancellationToken ct = default, Guid? reuseOwnerId = null) =>
+        DeviceBindingScope scope, string mac, CancellationToken ct = default, Guid? reuseOwnerId = null, string? replaceTargetMac = null) =>
         _uow.ExecuteSerializableAsync(async token =>
         {
             var macKey = RailCamMacKey(mac);
@@ -664,12 +664,24 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                 if (owner?.Id == device.Id)
                     return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
             }
-            EnsurePreparedDevice(device);
-            if (!string.IsNullOrWhiteSpace(device.MacAddress) && RailCamMacKey(device.MacAddress) != macKey)
-                throw AppException.Conflict("Hồ sơ đã giữ MAC của mạch khác. Thu hồi hồ sơ trước khi đổi mạch.");
+            var currentTargetMac = RailCamMacKey(device.MacAddress);
+            if (!string.IsNullOrWhiteSpace(replaceTargetMac) && RailCamMacKey(replaceTargetMac) != currentTargetMac)
+                throw AppException.Conflict("MAC của hồ sơ đích đã thay đổi. Sao chép lại lệnh trên Web.");
+            if (currentTargetMac is not null && currentTargetMac != macKey)
+            {
+                EnsureDeviceBindingTarget(device);
+                if (RailCamMacKey(replaceTargetMac) != currentTargetMac)
+                    throw AppException.Conflict($"Hồ sơ {device.DeviceCode} đang giữ MAC {device.MacAddress}. Cần xác nhận thay mạch trước khi chuyển.");
+                await EnsureRailIdleAsync(device, owner, token);
+            }
+            else
+                EnsurePreparedDevice(device);
+            device.DeviceType = "esp32-ras";
             if (owner is not null && owner.Id != device.Id)
             {
                 var reusableController = owner.DeviceType?.StartsWith("esp32-", StringComparison.OrdinalIgnoreCase) == true
+                    || (string.Equals(owner.DeviceType, "esp32", StringComparison.OrdinalIgnoreCase) &&
+                        owner.DeviceCode.StartsWith("CrabSense-", StringComparison.OrdinalIgnoreCase))
                     || (owner.DeviceType is null && owner.DeviceCode.StartsWith("CrabSense-", StringComparison.OrdinalIgnoreCase));
                 if (!reusableController || CameraConfiguration.IsCamera(owner))
                     throw AppException.Conflict($"MAC đang thuộc {owner.DeviceCode} ({owner.DeviceType ?? "chưa khai báo loại"}). Kiểm tra hồ sơ này trước khi dùng mạch.");
@@ -681,6 +693,7 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
                     throw new RailBoardInUseException(owner.Id, true,
                         $"Mạch đang thuộc {label}. Xác nhận vô hiệu hóa hồ sơ cũ và chuyển MAC sang {device.DeviceCode}.");
                 await EnsureRailIdleAsync(owner, device, token);
+                await TransferDeviceSensorsAsync(owner, device, token);
                 owner.CredentialHash = null;
                 owner.PendingSecret = null;
                 ResetRailConnection(owner, null);
@@ -688,11 +701,42 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             }
             else if (reuseOwnerId is not null)
                 throw AppException.Conflict("Hồ sơ giữ mạch đã thay đổi. Kiểm tra lại danh sách Controller.");
+            device.CredentialHash = null;
+            device.PendingSecret = null;
             ResetRailConnection(device, normalizedMac);
             device.EdgeState = "Unprovisioned";
             await _uow.SaveChangesAsync(token);
             return ApiResponse<EdgeControllerDto>.Ok(MapController(device, kiosk.Code));
         }, ct);
+
+    private async Task TransferDeviceSensorsAsync(Device owner, Device target, CancellationToken ct)
+    {
+        // A confirmed move of the same physical RAS controller keeps its sensor
+        // records and history. RailCam and cross-area moves have different wiring.
+        if (owner.FarmingAreaId != target.FarmingAreaId ||
+            !string.Equals(target.DeviceType, "esp32-ras", StringComparison.OrdinalIgnoreCase) ||
+            !(string.Equals(owner.DeviceType, "esp32", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(owner.DeviceType, "esp32-ras", StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        var sensors = await _uow.Sensors.FindAsync(s => s.DeviceId == owner.Id, ct);
+        foreach (var sensor in sensors)
+        {
+            if (sensor.FarmingAreaId is Guid sensorArea && sensorArea != target.FarmingAreaId)
+                throw AppException.Conflict($"Sensor {sensor.SensorCode} thuộc khu khác; kiểm tra cấu hình trước khi chuyển mạch.");
+
+            sensor.DeviceId = target.Id;
+            sensor.ControllerPortId = null;
+            sensor.BusPortId = null;
+            sensor.BusAddress = null;
+            sensor.BusRegister = null;
+            sensor.LastSeenAt = null;
+            sensor.ConfigurationVersion++;
+            sensor.AppliedConfigurationVersion = null;
+            sensor.LastConfigurationAppliedAt = null;
+            _uow.Sensors.Update(sensor);
+        }
+    }
 
     public async Task<RailBindingScope> GetAutomaticRailBindingScopeAsync(Guid kioskId, CancellationToken ct = default)
     {
@@ -854,13 +898,21 @@ public sealed class KioskProvisioningService : IKioskProvisioningService
             throw AppException.Conflict("Chỉ ghép được hồ sơ RailCam còn chờ lắp đặt.");
     }
 
+    private static void EnsureDeviceBindingTarget(Device device)
+    {
+        if (!(string.Equals(device.DeviceType, "esp32-ras", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(device.DeviceType, "esp32", StringComparison.OrdinalIgnoreCase))
+            || string.IsNullOrWhiteSpace(device.DeviceCode) || device.DeviceCode.Length > 64
+            || !device.DeviceCode.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            throw AppException.Conflict("Hồ sơ không thuộc Device Controller.");
+    }
+
     private static void EnsurePreparedDevice(Device device)
     {
-        if (device.DeviceType != "esp32-ras" || !device.DeviceCode.StartsWith("CTRL-", StringComparison.OrdinalIgnoreCase)
-            || !Guid.TryParseExact(device.DeviceCode[5..], "D", out _)
-            || device.EdgeState is not ("Unprovisioned" or "Revoked" or "Rejected")
+        EnsureDeviceBindingTarget(device);
+        if (device.EdgeState is not ("Unprovisioned" or "Revoked" or "Rejected")
             || device.CredentialHash is not null || device.PendingSecret is not null)
-            throw AppException.Conflict("Chỉ ghép được hồ sơ Device Controller còn chờ lắp đặt.");
+            throw AppException.Conflict("Hồ sơ đã hoạt động; cần xác nhận thay mạch trước khi chuyển.");
     }
 
     private async Task EnsureDeviceAccessAsync(Device device, CancellationToken ct)

@@ -24,6 +24,55 @@ public sealed class SensorManagementTests
             new[]{new Claim(ClaimTypes.NameIdentifier,Guid.NewGuid().ToString())},"test"))}}
     };
     [Fact]
+    public async Task Ras_ingest_uses_only_its_own_float_and_registers_its_meter_without_manual_database_edits()
+    {
+        await using var db = Db();
+        var area = new FarmingArea { Code = "RAS-AREA", Name = "RAS area" };
+        var other = new Device { DeviceCode = "CrabSense-C115", DeviceType = "esp32" };
+        var controller = new Device
+        {
+            DeviceCode = "CTRL-303E2E3A-36F3-477A-BBF8-139677B2B8FE",
+            DeviceType = "esp32-ras", FarmingAreaId = area.Id
+        };
+        var foreignFloat = new Sensor
+        {
+            DeviceId = other.Id, SensorCode = "float_1", SensorType = "Float", Unit = "state"
+        };
+        var transferredFloat = new Sensor
+        {
+            DeviceId = controller.Id, FarmingAreaId = area.Id,
+            SensorCode = "CrabSense-A518_float_1", SensorType = "Float", Unit = "state"
+        };
+        db.FarmingAreas.Add(area);
+        db.Devices.AddRange(other, controller);
+        db.Sensors.AddRange(foreignFloat, transferredFloat);
+        await db.SaveChangesAsync();
+
+        var service = new IotService(new UnitOfWork(db), Mock.Of<IStorageService>(),
+            Mock.Of<IAlertService>(), Mock.Of<IRasFlowService>(), NullLogger<IotService>.Instance);
+        await service.IngestSensorDataBatchAsync(new SensorDataBatchRequest([
+            new SensorDataRequest(controller.DeviceCode, controller.DeviceCode + "_float_1", 1, "state", default),
+            new SensorDataRequest(controller.DeviceCode, controller.DeviceCode + "_meter_v", 231.7m, "V", default)
+        ]), controller.Id, controller.DeviceCode);
+
+        Assert.Equal(2, await db.WaterMeasurements.CountAsync());
+        Assert.Contains(await db.WaterMeasurements.ToListAsync(), reading => reading.SensorId == transferredFloat.Id);
+        Assert.DoesNotContain(await db.WaterMeasurements.ToListAsync(), reading => reading.SensorId == foreignFloat.Id);
+        var meter = await db.Sensors.SingleAsync(sensor => sensor.SensorCode == controller.DeviceCode + "_meter_v");
+        Assert.Equal(controller.Id, meter.DeviceId);
+        Assert.Equal("V", meter.Unit);
+        Assert.Equal(403, (await Assert.ThrowsAsync<AppException>(() => service.IngestSensorDataAsync(
+            new SensorDataRequest(controller.DeviceCode, "float_1", 1, "state", default),
+            controller.Id, controller.DeviceCode))).StatusCode);
+
+        Assert.Equal(403, (await Assert.ThrowsAsync<AppException>(() => service.IngestSensorDataBatchAsync(
+            new SensorDataBatchRequest([
+                new SensorDataRequest(controller.DeviceCode, controller.DeviceCode + "_meter_a", 1.2m, "A", default),
+                new SensorDataRequest(controller.DeviceCode, "float_1", 1, "state", default)
+            ]), controller.Id, controller.DeviceCode))).StatusCode);
+        Assert.False(await db.Sensors.AnyAsync(sensor => sensor.SensorCode == controller.DeviceCode + "_meter_a"));
+    }
+    [Fact]
     public async Task Disabled_or_missing_port_cannot_ingest_and_backfill_does_not_drive_automation()
     {
         await using var db=Db();

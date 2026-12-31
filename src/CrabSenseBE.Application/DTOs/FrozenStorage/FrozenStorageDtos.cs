@@ -2,7 +2,7 @@ using CrabSenseBE.Domain.Enums;
 
 namespace CrabSenseBE.Application.DTOs.FrozenStorage;
 
-public record AssignFrozenDispatchLine(Guid FrozenLotId, int Quantity);
+public record AssignFrozenDispatchLine(Guid FrozenLotId, int Quantity, Guid? BinId = null, bool? IsSoftshell = null, string? Grade = null);
 public record AssignFrozenDispatchRequest(Guid FarmingAreaId, Guid StaffId,
     bool? IsSoftshell, IReadOnlyList<AssignFrozenDispatchLine> Lines, DateTimeOffset? ScheduledAt = null);
 public record ConfirmFrozenDispatchLine(Guid TransactionId, bool GroupChecked,
@@ -12,12 +12,12 @@ public record FrozenDispatchItemDto(string CrabCode, string Barcode, string? Sto
     decimal? WeightGram = null);
 public record FrozenDispatchLineDto(Guid TransactionId, Guid LotId, string LotCode,
     int Quantity, decimal WeightKg, bool WholeTypeGroup, IReadOnlyList<FrozenDispatchItemDto> Items,
-    string? TransactionCode = null);
+    string? TransactionCode = null, Guid? BinId = null, string? BinLabel = null, bool? IsSoftshell = null, string? Grade = null);
 public record FrozenDispatchDto(Guid Id, Guid AreaId, Guid StaffId, bool IsSoftshell,
     string Status, IReadOnlyList<FrozenDispatchLineDto> Lines,
     DateTime? CreatedAt = null, string? StaffName = null,
     string? CancellationReason = null, DateTime? DeliveredAt = null, DateTime? CancelledAt = null,
-    DateTimeOffset? ScheduledAt = null, IReadOnlyList<FrozenDispatchScheduleChange>? ScheduleHistory = null);
+    DateTimeOffset? ScheduledAt = null, IReadOnlyList<FrozenDispatchScheduleChange>? ScheduleHistory = null, bool MixedTypes = false);
 
 public record FrozenDispatchScheduleChange(DateTimeOffset? PreviousAt, DateTimeOffset ScheduledAt,
     Guid ChangedByUserId, DateTimeOffset ChangedAt, string? ChangedByName = null);
@@ -50,6 +50,7 @@ public record FrozenLotDto(
     decimal? CapacityKg = null)
 {
     public bool? HasOpenOutbound { get; init; }
+    public string? CapacityWarning { get; init; }
 }
 
 /// <summary>Yêu cầu tạo lô cua cấp đông.</summary>
@@ -180,7 +181,7 @@ public record FrozenCrabItemDto(
     DateTime? DispatchedAt = null,
     Guid? OutboundTransactionId = null,
     bool? IsSoftshell = null,
-    string? StorageLocation = null);
+    string? StorageLocation = null, Guid? FrozenBinId = null);
 
 public record ReconcileFrozenItemsRequest(IReadOnlyList<Guid> AvailableItemIds, string Reason);
 
@@ -234,7 +235,7 @@ public record FrozenStorageTransactionDto(
     string? HardshellStorageLocation = null,
     Guid? DispatchRequestId = null,
     DateTime? InboundDeadlineUtc = null,
-    bool? InboundSubmittedLate = null);
+    bool? InboundSubmittedLate = null, IReadOnlyList<FrozenPlacementItem>? Placement = null);
 
 public record FrozenInventoryCrabDto(string CrabCode, decimal WeightGram, string? HarvestVoucherCode);
 
@@ -291,7 +292,8 @@ public record ConfirmHarvestVoucherInboundRequest(
     string? Notes = null,
     string? StorageLocation = null,
     string? SoftshellStorageLocation = null,
-    string? HardshellStorageLocation = null);
+    string? HardshellStorageLocation = null,
+    bool PreparePlacement = false);
 
     // Dữ liệu dành cho khách hàng truy xuất nguồn gốc; không chứa Id nội bộ hay trạng thái kho.
 public record PublicFrozenCrabTraceabilityDto(
@@ -307,3 +309,14 @@ public record PublicFrozenCrabTraceabilityDto(
 public record CancelFrozenOutboundRequest(
     string Reason,
     bool ConfirmedNotDispatched);
+public record SaveFrozenCabinet(string Name, int Priority, bool Active = true, int? BinCount = null, int? BinCapacity = null);
+public record SaveFrozenBin(string Name, string? Grade, int Capacity, int Priority, bool Active = true);
+public record FrozenBinDto(Guid Id, string Name, string Grade, int Capacity, int Priority, bool Active, int Occupied, string? LotCode = null, bool? IsSoftshell = null);
+public record FrozenCabinetDto(Guid Id, string Name, int Priority, bool Active, IReadOnlyList<FrozenBinDto> Bins);
+public record FrozenBinStock(Guid BinId, string BinLabel, Guid LotId, string LotCode, bool IsSoftshell,
+    string Grade, int Quantity, int Available, DateTime? FirstStockedAt, DateTime? LastStockedAt, DateTime OldestHarvest);
+public record FrozenCabinetOverview(IReadOnlyList<FrozenCabinetDto> Cabinets, IReadOnlyList<FrozenBinStock> Stock,
+    IReadOnlyList<Guid> LegacyLotIds);
+public record ReleaseFrozenPlacementRequest(Guid HarvestVoucherId, Guid FrozenLotId, bool ConfirmedRemoved);
+public record FrozenPlacementItem(Guid BinId, string Location, string CrabCode, string Grade);
+public record ScanFrozenDispatchRequest(Guid TransactionId, string Barcode, bool Remove = false);

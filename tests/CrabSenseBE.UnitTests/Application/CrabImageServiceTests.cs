@@ -56,6 +56,39 @@ public class CrabImageServiceTests
         new(_uow.Object, _legacyStorage.Object, _currentUser.Object, _storage.Object);
 
     [Fact]
+    public async Task Upload_StockingPhotos_SendsAllFiveToInboundStorage()
+    {
+        _storage.SetupGet(s => s.ProviderName).Returns("GoogleDrive");
+        var inbound = new Mock<IInboundMediaStorage>(MockBehavior.Strict);
+        inbound.SetupGet(s => s.ProviderName).Returns("Local");
+        inbound.Setup(s => s.UploadAsync(It.IsAny<Stream>(), It.IsAny<string>(), "image/jpeg",
+                "01_NhapHang/_pending", It.IsAny<CancellationToken>(), false))
+            .ReturnsAsync((Stream _, string name, string _, string _, CancellationToken _, bool _) =>
+                new MediaUploadResult(name, null, null, null, 3));
+        var service = new CrabImageService(_uow.Object, _legacyStorage.Object,
+            _currentUser.Object, _storage.Object, inbound.Object);
+        var files = Enumerable.Range(1, 5).Select(index => new CrabImageFile(
+            new MemoryStream(new byte[] { 0xFF, 0xD8, 0xFF }), $"crab-{index}.jpg", "image/jpeg")).ToArray();
+        try
+        {
+            var result = await service.UploadAsync(files, null, null, null);
+
+            result.Data!.Select(image => image.Url).Should().OnlyHaveUniqueItems()
+                .And.HaveCount(5).And.OnlyContain(url => url.StartsWith("/api/media/") && url.EndsWith("/content"));
+            _media.Verify(r => r.AddAsync(It.Is<MediaAsset>(a => a.Provider == "Local" &&
+                !a.IsShared && a.RelatedEntityType == "crab-pending"), It.IsAny<CancellationToken>()),
+                Times.Exactly(5));
+            _storage.Verify(s => s.UploadAsync(It.IsAny<Stream>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<bool>()),
+                Times.Never);
+        }
+        finally
+        {
+            foreach (var file in files) await file.Data.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Upload_PendingInbound_UsesPrivateLocalStorage()
     {
         var inbound = new Mock<IInboundMediaStorage>();

@@ -105,6 +105,9 @@ public partial class FrozenStorageService
         await EnsureLotAreaAsync(lot, ct);
         if (lot.FarmingAreaId is not Guid areaId)
             throw AppException.Conflict("Lô đông chưa xác định khu sở hữu.");
+        if (await _uow.FrozenCrabItems.AnyAsync(item => item.FrozenLotId == lot.Id &&
+            item.FrozenBinId.HasValue && (item.StockState == "Available" || item.StockState == "PendingInbound"), ct))
+            throw AppException.Conflict("Lô đang quản lý theo ngăn. Hãy sử dụng luồng nhập/xuất theo ngăn.");
         if (type == FrozenStorageTransactionType.Outbound)
         {
             EnsureNotExpired(lot);
@@ -143,6 +146,8 @@ public partial class FrozenStorageService
         }
         else
         {
+            if (FrozenMonthPolicy.IsMonthly(lot))
+                throw AppException.Conflict("Lô tháng chỉ nhận cua qua phiếu thu hoạch đã phân ngăn.");
             FrozenMonthPolicy.EnsureNewInbound(lot, DateTimeOffset.UtcNow);
             await EnsureInboundAllowedAsync(lot, ct);
         }
@@ -375,6 +380,8 @@ public partial class FrozenStorageService
                 "Số lượng và trọng lượng tồn phải cùng về 0 khi xuất hết lô.");
 
         var trackedItems = (await _uow.FrozenCrabItems.FindAsync(x => x.FrozenLotId == lot.Id, ct)).ToList();
+        if (trackedItems.Any(item => item.FrozenBinId.HasValue && item.StockState is "Available" or "PendingInbound"))
+            throw AppException.Conflict("Lô có cua quản lý theo ngăn. Hãy sử dụng phiếu nhập thu hoạch hoặc yêu cầu xuất theo ngăn.");
         var selectedIds = request.FrozenCrabItemIds ?? [];
         if (transaction.Type == FrozenStorageTransactionType.Inbound)
         {

@@ -17,7 +17,8 @@ public sealed partial class CrabLotStockingService
 
     public sealed record ShortfallHistoryEntry(Guid ReportId, string? Reason,
         int PreviousTargetQuantity, int TargetQuantity, Guid ApprovedByUserId,
-        string? ApprovedByName, DateTime ApprovedAt);
+        string? ApprovedByName, DateTime ApprovedAt,
+        string? ReportedByName = null, DateTime? ReportedAt = null);
 
     public Task<ApiResponse<IReadOnlyList<ShortfallHistoryEntry>>> GetStockingShortfallHistoryAsync(
         Guid lotId, Guid areaId, CancellationToken ct)
@@ -40,9 +41,14 @@ public sealed partial class CrabLotStockingService
                     source.Action == ShortfallReported && source.Details != null
                     ? JsonSerializer.Deserialize<ShortfallReport>(source.Details) : null;
                 var approver = await _uow.Users.GetByIdAsync(log.UserId, token);
+                var matchingSource = report?.AssignmentId == assignment.Id ? source : null;
+                var reporter = matchingSource is null
+                    ? null
+                    : await _uow.Users.GetByIdAsync(matchingSource.UserId, token);
                 history.Add(new ShortfallHistoryEntry(decision.ReportId,
-                    report?.AssignmentId == assignment.Id ? report.Reason : null,
-                    previousTarget, decision.TargetQuantity, log.UserId, approver?.FullName, log.CreatedAt));
+                    matchingSource is null ? null : report?.Reason,
+                    previousTarget, decision.TargetQuantity, log.UserId, approver?.FullName, log.CreatedAt,
+                    reporter?.FullName, matchingSource?.CreatedAt));
                 previousTarget = decision.TargetQuantity;
             }
             history.Reverse();
@@ -58,6 +64,19 @@ public sealed partial class CrabLotStockingService
 
     private async Task<ShortfallDecision?> GetShortfallDecisionAsync(Guid assignmentId, CancellationToken ct)
         => (await GetShortfallDecisionsAsync(assignmentId, ct)).MinBy(decision => decision.TargetQuantity);
+
+    private async Task<bool> HasPendingShortfallAsync(Guid lotId, Guid assignmentId,
+        int originalTarget, int currentTarget, int remaining, CancellationToken ct)
+    {
+        if (remaining <= 0) return false;
+
+        var rows = await _uow.OperationLogs.FindAsync(log => log.EntityId == lotId &&
+            log.EntityType == "CrabLot" && log.Action == ShortfallReported, ct);
+        return rows.Select(row => JsonSerializer.Deserialize<ShortfallReport>(row.Details!))
+            .Any(report => report is not null && report.AssignmentId == assignmentId &&
+                (report.ReportedTarget ?? originalTarget) == currentTarget &&
+                report.MissingQuantity > 0 && report.MissingQuantity <= remaining);
+    }
 
     public async Task<ApiResponse<IReadOnlyList<ShortfallRequest>>> GetStockingShortfallsAsync(
         Guid lotId, Guid areaId, CancellationToken ct)
@@ -179,6 +198,10 @@ public sealed partial class CrabLotStockingService
             var progress = await LoadRegistrationProgressAsync(lotId, target, token, assignment.Id);
             if (missingQuantity > progress.RemainingQuantity)
                 throw AppException.Conflict("Số cua thiếu vượt số cua chưa phân hộp.");
+
+            if (await HasPendingShortfallAsync(lotId, assignment.Id, assignment.TargetQuantity,
+                    target, progress.RemainingQuantity, token))
+                throw AppException.Conflict("Khu đã có báo thiếu đang chờ quản lý duyệt.");
 
             var report = new ShortfallReport(assignment.Id, missingQuantity, explanation, target);
             await ConfigAudit.WriteAsync(_uow, context.Staff.Id, ShortfallReported,

@@ -1026,11 +1026,22 @@ private const string LocalClusterDirectory =
             var adjustedTarget = 3 - missing;
             await using (var reportDb = CreateContext())
             {
+                await reportDb.Set<AppUser>().Where(user => user.Id == scenario.StaffBId)
+                    .ExecuteUpdateAsync(update => update.SetProperty(user => user.FullName, "Nhân viên báo thiếu"), ct);
                 var notificationsOnReport = new Mock<INotificationService>();
                 var staff = new CrabLotStockingService(new UnitOfWork(reportDb),
                     CreateCurrentUser(scenario.StaffBId).Object, notificationsOnReport.Object);
                 const string reason = "Thiếu cua trước khi thả.";
                 await staff.ReportStockingShortfallAsync(scenario.LotId, missing, reason, ct);
+                var pending = await staff.GetStockingDetailsAsync(scenario.LotId, scenario.AreaBId, ct);
+                Assert.True(pending.Data!.HasPendingShortfall);
+                await using var pendingListDb = CreateContext();
+                var pendingList = new FarmLotService(new UnitOfWork(pendingListDb),
+                    Mock.Of<IPublicImageStorage>(), CreateCurrentUser(scenario.ManagerId).Object);
+                Assert.Equal(0, (await pendingList.GetLotsAsync(ct)).Data!
+                    .Single(row => row.Id == scenario.LotId).ApprovedStockingShortfallQuantity);
+                await Assert.ThrowsAsync<AppException>(() =>
+                    staff.ReportStockingShortfallAsync(scenario.LotId, missing, reason, ct));
 
                 var notice = Assert.Single(notificationsOnReport.Invocations);
                 Assert.Equal("crab_lot_stocking_shortfall_reported", notice.Arguments[0]);
@@ -1054,6 +1065,13 @@ private const string LocalClusterDirectory =
                 var shortfallApproval = await manager.ApproveStockingShortfallAsync(scenario.LotId,
                     scenario.AreaBId, report.Id, await Version(), await AssignmentVersion(b.Assignment.Id), ct);
                 Assert.Equal(adjustedTarget, shortfallApproval.Data!.TargetQuantity);
+                var approvedDetails = await manager.GetStockingDetailsAsync(scenario.LotId, scenario.AreaBId, ct);
+                Assert.False(approvedDetails.Data!.HasPendingShortfall);
+                await using var approvedListDb = CreateContext();
+                var approvedList = new FarmLotService(new UnitOfWork(approvedListDb),
+                    Mock.Of<IPublicImageStorage>(), CreateCurrentUser(scenario.ManagerId).Object);
+                Assert.Equal(missing, (await approvedList.GetLotsAsync(ct)).Data!
+                    .Single(row => row.Id == scenario.LotId).ApprovedStockingShortfallQuantity);
                 var shortfallNotice = Assert.Single(shortfallNotifications.Invocations);
                 Assert.Equal("crab_lot_stocking_shortfall_approved", shortfallNotice.Arguments[0]);
                 Assert.Equal(scenario.AreaBId, shortfallNotice.Arguments[3]);
@@ -1095,6 +1113,10 @@ private const string LocalClusterDirectory =
                 {
                     Assert.Equal(scenario.ManagerId, entry.ApprovedByUserId);
                     Assert.NotEqual(default, entry.ApprovedAt);
+                    Assert.Equal("Nhân viên báo thiếu", entry.ReportedByName);
+                    Assert.NotEqual(entry.ApprovedByName, entry.ReportedByName);
+                    Assert.NotNull(entry.ReportedAt);
+                    Assert.True(entry.ReportedAt <= entry.ApprovedAt);
                 });
                 Assert.Equal(2, await approveDb.Set<OperationLog>().CountAsync(log =>
                     log.EntityId == b.Assignment.Id && log.Action == "StockingShortfallApproved", ct));

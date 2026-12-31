@@ -277,6 +277,26 @@ jobs:
             test "$(stat -c %a /opt/crabsense-api.next/appsettings.Local.json)" = 600
             chmod 600 /opt/crabsense-api.next/secrets/google-drive-sa.json 2>/dev/null || true
             test -f /opt/crabsense-api.next/.hardware-control-disabled
+            # Keep the database on this VPS across deployments. The uploaded
+            # appsettings secret may still contain the former Supabase pooler.
+            test -s /etc/crabsense-db-connection
+            python3 - <<'PY'
+            import json
+            import os
+            from pathlib import Path
+
+            source = Path('/etc/crabsense-db-connection')
+            connection = source.read_text().strip()
+            if not connection.startswith('Host=127.0.0.1;Port=5434;Database='):
+                raise SystemExit('Persistent VPS database connection is invalid.')
+            target = Path('/opt/crabsense-api.next/appsettings.Local.json')
+            config = json.loads(target.read_text(encoding='utf-8-sig'))
+            config.setdefault('ConnectionStrings', {})['DefaultConnection'] = connection
+            temporary = target.with_suffix('.json.tmp')
+            temporary.write_text(json.dumps(config, indent=2), encoding='utf-8')
+            os.chmod(temporary, 0o600)
+            temporary.replace(target)
+            PY
             DB_CONNECTION="$(python3 - <<'PY'
             import json
             d=json.load(open('/opt/crabsense-api.next/appsettings.Local.json', encoding='utf-8-sig'))

@@ -3161,24 +3161,36 @@ if (crab.InitialRegistrationDataVersion is 1 or 2 &&
         occupied.UnionWith(live.Select(c => c.BoxId!.Value));
         var byRow = boxes.ToLookup(b => b.FarmingRowId);
         var empty = new List<AvailableBoxDto>();
+        var processing = new List<AvailableBoxDto>();
+        var now = DateTime.UtcNow;
         var result = new List<RowAvailabilityDto>();
         foreach (var row in rows.OrderBy(r => r.Name))
         {
             var area = areas[row.FarmingAreaId];
             var group = byRow[row.Id].ToArray();
             var taken = group.Count(b => occupied.Contains(b.Id));
-            var available = group.Where(b => area.IsActive && row.IsActive &&
-                !occupied.Contains(b.Id) && CrabRegistrationRules.IsEmptyBox(b)).ToArray();
-            empty.AddRange(available.Select(b => new AvailableBoxDto(
-                b.Id, b.Code, row.Id, area.Id, row.Name, area.Name, b.Status)));
+            var available = new List<AvailableBoxDto>();
+            foreach (var box in group.Where(b => area.IsActive && row.IsActive &&
+                !occupied.Contains(b.Id) && CrabRegistrationRules.IsPhysicallyEmptyBox(b)))
+            {
+                var item = new AvailableBoxDto(box.Id, box.Code, row.Id, area.Id, row.Name, area.Name, box.Status);
+                if (box.StockingHoldExpiresAt > now)
+                    processing.Add(item);
+                else
+                    available.Add(item);
+            }
+            empty.AddRange(available);
             var free = !area.IsActive || !row.IsActive ? 0 :
                 row.Capacity <= 0 ? -1 : Math.Max(0, row.Capacity - group.Length);
             result.Add(new RowAvailabilityDto(row.Id, area.Id, row.Name, area.Name, row.Capacity,
-                group.Length, available.Length, free, taken, group.Length - taken - available.Length));
+                group.Length, available.Count, free, taken, group.Length - taken - available.Count));
         }
         empty.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Code, b.Code));
         return new FarmAvailabilityDto(empty.Count, result.Sum(r => r.OccupiedBoxCount),
-            empty.FirstOrDefault(), empty, result, result.Sum(r => r.UnavailableBoxCount));
+            empty.FirstOrDefault(), empty, result, result.Sum(r => r.UnavailableBoxCount))
+        {
+            ProcessingBoxes = processing
+        };
     }
 
     private sealed class BoxContext

@@ -12,6 +12,9 @@ namespace CrabSenseBE.Infrastructure.Repositories;
 public class UnitOfWork : IUnitOfWork
 {
     private readonly AppDbContext _context;
+    public bool HasSerializableTransaction =>
+        _context.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel
+            == System.Data.IsolationLevel.Serializable;
     // A failed transaction cleanup makes the current
     // unit of work unsafe for further transactional use.
     private bool _transactionCleanupFailed;
@@ -131,6 +134,12 @@ public IRepository<CrabLotStockingSummary>
     private IRepository<CrabMortalityRecord>? _crabMortalityRecords;
     public IRepository<CrabMortalityRecord> CrabMortalityRecords =>
     _crabMortalityRecords ??= new GenericRepository<CrabMortalityRecord>(_context);
+    private IRepository<FrozenCabinet>? _frozenCabinets;
+    private IRepository<FrozenBin>? _frozenBins;
+    public IRepository<FrozenCabinet> FrozenCabinets =>
+        _frozenCabinets ??= new GenericRepository<FrozenCabinet>(_context);
+    public IRepository<FrozenBin> FrozenBins =>
+        _frozenBins ??= new GenericRepository<FrozenBin>(_context);
     private IRepository<FrozenCrabItem>? _frozenCrabItems;
 
     public IRepository<FrozenCrabItem> FrozenCrabItems =>

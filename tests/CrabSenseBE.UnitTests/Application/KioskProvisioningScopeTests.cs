@@ -48,21 +48,35 @@ public sealed class KioskProvisioningScopeTests
         Assert.Equal("Unprovisioned", profile.EdgeState);
     }
 
-    [Fact]
-    public async Task Prepared_device_binding_transfers_active_rail_board_only_after_confirmation()
+    [Theory]
+    [InlineData("RailCam-A518", "esp32-rail", "CTRL", "esp32-ras", null)]
+    [InlineData("CrabSense-A518", "esp32", "CTRL", "esp32-ras", null)]
+    [InlineData("CTRL-303E2E3A-36F3-477A-BBF8-139677B2B8FE", "esp32-ras", "CrabSense-A518", "esp32", null)]
+    [InlineData("CTRL-303E2E3A-36F3-477A-BBF8-139677B2B8FE", "esp32-ras", "CrabSense-SIM1", "esp32", "02:00:00:00:51:01")]
+    public async Task Prepared_device_binding_transfers_existing_board_only_after_confirmation(string oldCode, string oldType, string targetCode, string targetType, string? targetMac)
     {
         var (uow, current) = Fixture(Guid.NewGuid(), UserRole.SystemAdministrator, null);
         var kiosk = new FarmKiosk { Code = "KIOSK-011", FarmingAreaId = Guid.NewGuid() };
         var profile = new Device
         {
-            DeviceCode = $"CTRL-{Guid.NewGuid():D}".ToUpperInvariant(), DeviceType = "esp32-ras",
-            EdgeState = "Unprovisioned", KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
+            DeviceCode = targetCode == "CTRL" ? $"CTRL-{Guid.NewGuid():D}".ToUpperInvariant() : targetCode,
+            DeviceType = targetType, MacAddress = targetMac,
+            EdgeState = targetMac is null ? "Unprovisioned" : "Approved",
+            CredentialHash = targetMac is null ? null : "target-key",
+            KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
         };
         var old = new Device
         {
-            DeviceCode = "RailCam-A518", DeviceType = "esp32-rail", MacAddress = "68:FE:71:16:A5:18",
+            DeviceCode = oldCode, DeviceType = oldType, MacAddress = "68:FE:71:16:A5:18",
             EdgeState = "Approved", CredentialHash = "old-key", PendingSecret = "old-secret",
             KioskId = kiosk.Id, FarmingAreaId = kiosk.FarmingAreaId
+        };
+        var sensor = new Sensor
+        {
+            DeviceId = old.Id, FarmingAreaId = kiosk.FarmingAreaId, SensorCode = "float_1",
+            ControllerPortId = Guid.NewGuid(), LastSeenAt = DateTime.UtcNow,
+            ConfigurationVersion = 1, AppliedConfigurationVersion = 1,
+            LastConfigurationAppliedAt = DateTime.UtcNow
         };
         var inventory = new[] { profile, old };
         var kiosks = new Mock<IRepository<FarmKiosk>>();
@@ -75,26 +89,49 @@ public sealed class KioskProvisioningScopeTests
         commands.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<EdgeCommand, bool>>>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
         var rails = new Mock<IRepository<CameraRail>>();
         rails.Setup(repo => repo.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<CameraRail, bool>>>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
+        var sensors = new Mock<IRepository<Sensor>>();
+        sensors.Setup(repo => repo.FindAsync(It.IsAny<System.Linq.Expressions.Expression<Func<Sensor, bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<Sensor, bool>> filter, CancellationToken _) =>
+                new[] { sensor }.Where(filter.Compile()).ToArray());
         uow.Setup(unit => unit.FarmKiosks).Returns(kiosks.Object);
         uow.Setup(unit => unit.Devices).Returns(devices.Object);
         uow.Setup(unit => unit.EdgeCommands).Returns(commands.Object);
         uow.Setup(unit => unit.CameraRails).Returns(rails.Object);
+        uow.Setup(unit => unit.Sensors).Returns(sensors.Object);
         uow.Setup(unit => unit.ExecuteSerializableAsync(It.IsAny<Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>>>(), It.IsAny<CancellationToken>()))
             .Returns((Func<CancellationToken, Task<ApiResponse<EdgeControllerDto>>> operation, CancellationToken token) => operation(token));
 
         var service = new KioskProvisioningService(uow.Object, current.Object);
         var scope = await service.GetDeviceBindingScopeAsync(profile.Id);
-        var prompt = await Assert.ThrowsAsync<RailBoardInUseException>(() => service.BindPreparedDeviceAsync(scope, old.MacAddress!));
+        if (targetMac is not null)
+        {
+            await Assert.ThrowsAsync<AppException>(() => service.BindPreparedDeviceAsync(scope, old.MacAddress!));
+            Assert.Equal(targetMac, profile.MacAddress);
+            Assert.Equal("Approved", profile.EdgeState);
+        }
+        var prompt = await Assert.ThrowsAsync<RailBoardInUseException>(() => service.BindPreparedDeviceAsync(scope, old.MacAddress!, replaceTargetMac: targetMac));
         Assert.True(prompt.CanReuse);
         Assert.Equal(old.Id, prompt.OwnerId);
         Assert.Equal("Approved", old.EdgeState);
+        Assert.Equal(old.Id, sensor.DeviceId);
 
-        await service.BindPreparedDeviceAsync(scope, old.MacAddress!, reuseOwnerId: old.Id);
+        await service.BindPreparedDeviceAsync(scope, old.MacAddress!, reuseOwnerId: old.Id, replaceTargetMac: targetMac);
         Assert.Equal("Revoked", old.EdgeState);
         Assert.Null(old.MacAddress);
         Assert.Null(old.CredentialHash);
         Assert.Null(old.PendingSecret);
         Assert.Equal("68:FE:71:16:A5:18", profile.MacAddress);
+        Assert.Null(profile.CredentialHash);
+        Assert.Equal(oldType is "esp32" or "esp32-ras" ? profile.Id : old.Id, sensor.DeviceId);
+        Assert.Equal("esp32-ras", profile.DeviceType);
+        if (oldType is "esp32" or "esp32-ras")
+        {
+            Assert.Null(sensor.ControllerPortId);
+            Assert.Null(sensor.LastSeenAt);
+            Assert.Null(sensor.AppliedConfigurationVersion);
+            Assert.Equal(2, sensor.ConfigurationVersion);
+            sensors.Verify(repo => repo.Update(sensor), Times.Once);
+        }
     }
 
     [Fact]

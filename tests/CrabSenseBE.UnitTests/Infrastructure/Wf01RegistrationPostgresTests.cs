@@ -147,6 +147,15 @@ private static async Task VerifyStockingBoxHoldsAsync(Scenario scenario, Cancell
         }
     }
 
+    async Task<FarmAvailabilityDto> ReadAvailabilityAsync(Guid staffId, Guid boxId)
+    {
+        await using var db = CreateContext();
+        var box = await db.Set<Box>().SingleAsync(row => row.Id == boxId, ct);
+        var service = new FarmingService(new UnitOfWork(db), Mock.Of<IBoxQrService>(),
+            Mock.Of<IPublicImageStorage>(), CreateCurrentUser(staffId).Object);
+        return (await service.GetAvailabilityAsync(null, box.FarmingRowId, ct)).Data!;
+    }
+
     var singleHoldStartedAt = DateTime.UtcNow;
     var simultaneous = await Task.WhenAll(
         TryHoldAsync(scenario.StaffAId), TryHoldAsync(scenario.StaffBId));
@@ -161,6 +170,9 @@ private static async Task VerifyStockingBoxHoldsAsync(Scenario scenario, Cancell
     var boxA = Assert.Single(holdA.Boxes);
     var boxB = Assert.Single(holdB.Boxes);
     Assert.NotEqual(boxA.Id, boxB.Id);
+    var whileHeld = await ReadAvailabilityAsync(scenario.StaffBId, boxA.Id);
+    Assert.Contains(whileHeld.ProcessingBoxes, box => box.Id == boxA.Id);
+    Assert.DoesNotContain(whileHeld.EmptyBoxes, box => box.Id == boxA.Id);
 
     await using (var db = CreateContext())
     {
@@ -176,6 +188,11 @@ private static async Task VerifyStockingBoxHoldsAsync(Scenario scenario, Cancell
         await db.Set<Box>().Where(box => box.Id == boxB.Id).ExecuteUpdateAsync(
             setters => setters.SetProperty(box => box.StockingHoldExpiresAt, DateTime.UtcNow.AddMinutes(-1)), ct);
     }
+
+    var afterRelease = await ReadAvailabilityAsync(scenario.StaffBId, boxA.Id);
+    Assert.Contains(afterRelease.EmptyBoxes, box => box.Id == boxA.Id);
+    Assert.Contains(afterRelease.EmptyBoxes, box => box.Id == boxB.Id);
+    Assert.DoesNotContain(afterRelease.ProcessingBoxes, box => box.Id == boxA.Id || box.Id == boxB.Id);
 
     var expiredRequest = await CreateRegistrationRequestAsync(
         scenario, [boxB.Id], ct, scenario.StaffBId);
@@ -202,7 +219,7 @@ private static async Task VerifyStockingBoxHoldsAsync(Scenario scenario, Cancell
         await service.ReleaseBoxHoldAsync(allBoxes.Id, ct);
     }
 
-    var manual = request with { BoxIds = [boxA.Id] };
+    var manual = request with { BoxIds = [boxA.Id], ActiveSession = true };
     async Task<StockingBoxHoldDto?> TryManualAsync(Guid staffId, HoldStockingBoxesRequest selection)
     {
         await using var db = CreateContext();
@@ -222,6 +239,18 @@ private static async Task VerifyStockingBoxHoldsAsync(Scenario scenario, Cancell
     var winner = Assert.Single(manualRace.OfType<StockingBoxHoldDto>());
     var winnerId = manualRace[0] != null ? scenario.StaffAId : scenario.StaffBId;
     var otherId = winnerId == scenario.StaffAId ? scenario.StaffBId : scenario.StaffAId;
+    await using (var db = CreateContext())
+    {
+        await db.Set<Box>().Where(box => box.Id == boxA.Id).ExecuteUpdateAsync(
+            setters => setters.SetProperty(box => box.StockingHoldExpiresAt, DateTime.UtcNow.AddSeconds(10)), ct);
+    }
+
+    var renewed = await TryManualAsync(winnerId, manual with { ReplaceHoldId = winner.Id });
+    Assert.NotNull(renewed);
+    Assert.Equal(winner.Id, renewed.Id);
+    Assert.True(renewed.ExpiresAt > DateTime.UtcNow.AddSeconds(60));
+    Assert.Null(await TryManualAsync(otherId, manual));
+
     var other = await TryManualAsync(otherId, manual with { BoxIds = [boxB.Id] });
     Assert.NotNull(other);
     Assert.Null(await TryManualAsync(winnerId, manual with
@@ -242,8 +271,18 @@ private static async Task VerifyStockingBoxHoldsAsync(Scenario scenario, Cancell
     });
     Assert.NotNull(replaced);
     Assert.Equal(boxB.Id, Assert.Single(replaced.Boxes).Id);
+    var afterReplacement = await ReadAvailabilityAsync(otherId, boxA.Id);
+    Assert.Contains(afterReplacement.EmptyBoxes, box => box.Id == boxA.Id);
+    Assert.Contains(afterReplacement.ProcessingBoxes, box => box.Id == boxB.Id);
     var releasedBox = await TryManualAsync(otherId, manual);
     Assert.NotNull(releasedBox);
+    await using (var db = CreateContext())
+    {
+        await db.Set<Box>().Where(box => box.Id == boxA.Id).ExecuteUpdateAsync(
+            setters => setters.SetProperty(box => box.StockingHoldExpiresAt, DateTime.UtcNow.AddSeconds(-1)), ct);
+    }
+    Assert.Contains((await ReadAvailabilityAsync(winnerId, boxA.Id)).EmptyBoxes,
+        box => box.Id == boxA.Id);
 
     // A held manual selection remains bound to the employee and the exact box.
     var manualRegistration = await CreateRegistrationRequestAsync(

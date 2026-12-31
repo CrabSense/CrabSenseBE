@@ -75,6 +75,11 @@ var response =
         context,
         progress);
         response.InboundStage = await ReadInboundStageAsync(context, ct);
+        response.HasPendingShortfall =
+            context.Assignment.Status == CrabLotStockingAssignmentStatus.InProgress &&
+            await HasPendingShortfallAsync(crabLotId, context.Assignment.Id,
+                context.Assignment.TargetQuantity, response.Assignment.TargetQuantity,
+                progress.RemainingQuantity, ct);
 
         if (context.Assignment.Status == CrabLotStockingAssignmentStatus.Completed)
         {

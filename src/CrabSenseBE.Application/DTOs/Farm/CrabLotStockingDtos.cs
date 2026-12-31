@@ -210,6 +210,8 @@ public int RegisteredQuantity { get; set; }
 /// </summary>
 public int RemainingQuantity { get; set; }
 
+    public bool HasPendingShortfall { get; set; }
+
     public CrabLotStockingAssignmentDto Assignment
     {
         get;
