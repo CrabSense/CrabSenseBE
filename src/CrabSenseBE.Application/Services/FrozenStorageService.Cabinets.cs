@@ -18,14 +18,11 @@ public partial class FrozenStorageService
         var occupied = (await LoadBinOccupancyAsync(bins, ct)).Select(x => x.FrozenBinId).ToHashSet();
         // Lô mới chỉ dùng được ngăn trống. Ngăn đang có cua hoặc giữ chỗ cho lô cũ
         // không thể nhận lô mới, dù ngăn đó còn sức chứa.
-        var blockedGrades = bins.GroupBy(x => x.Grade)
-            .Where(group => group.All(bin => occupied.Contains(bin.Id)))
-            .Select(group => group.Key).Order().ToArray();
-        if (bins.Length > 0 && blockedGrades.Length == 0) return null;
+        if (bins.Any(bin => !occupied.Contains(bin.Id))) return null;
 
         var warning = bins.Length == 0
             ? (cabinets.Length == 0 ? "Khu chưa cấu hình tủ/ngăn đông. Chưa thể nhập vào lô mới." : "Kho chưa có ngăn đông đang hoạt động để nhập lô mới.")
-            : $"Kho hết ngăn trống cho size {string.Join(", ", blockedGrades)}. Các size này chưa thể nhập vào lô mới.";
+            : "Kho hết ngăn trống để nhận lô mới. Vui lòng bổ sung ngăn.";
         var owners = _uow.FarmingAreas.Query()
             .Where(x => x.Id == areaId && x.Administrators.Count == 1)
             .SelectMany(x => x.Administrators)
@@ -57,10 +54,10 @@ public partial class FrozenStorageService
         var occupancy = await LoadBinOccupancyAsync(bins, ct);
         var counts = occupancy.ToLookup(x => x.FrozenBinId);
         var stock = occupancy.Where(x => x.StockState == "Available").ToArray();
-        var lineIds = stock.Select(x => x.HarvestLineId).Distinct().ToArray();
+        var lineIds = occupancy.Select(x => x.HarvestLineId).Distinct().ToArray();
         var harvest = (await _uow.HarvestLines.FindAsync(x => lineIds.Contains(x.Id), ct))
             .ToDictionary(x => x.Id);
-        var lotIds = stock.Select(x => x.FrozenLotId).Distinct().ToArray();
+        var lotIds = occupancy.Select(x => x.FrozenLotId).Distinct().ToArray();
         var lots = (await _uow.FrozenLots.FindAsync(x => lotIds.Contains(x.Id), ct)).ToDictionary(x => x.Id);
         var pending = await _uow.FrozenStorageTransactions.FindAsync(x => x.FarmingAreaId == area &&
             x.DispatchBinId.HasValue && x.Status == FrozenStorageTransactionStatus.Approved, ct);
@@ -91,8 +88,15 @@ public partial class FrozenStorageService
         return ApiResponse<FrozenCabinetOverview>.Ok(new(
             cabinets.OrderBy(x => x.Priority).ThenBy(x => x.Name).Select(x => new FrozenCabinetDto(x.Id,
                 x.Name, x.Priority, x.Active, bins.Where(b => b.CabinetId == x.Id)
-                    .OrderBy(b => b.Priority).ThenBy(b => b.Name).Select(b => new FrozenBinDto(b.Id, b.Name,
-                        b.Grade, b.Capacity, b.Priority, b.Active, counts[b.Id].Count())).ToArray())).ToArray(),
+                    .OrderBy(b => b.Priority).ThenBy(b => b.Name).Select(b =>
+                    {
+                        // Ngăn trống không mang ràng buộc của lần nhập trước.
+                        var current = counts[b.Id].FirstOrDefault();
+                        return new FrozenBinDto(b.Id, b.Name, current?.Grade ?? "", b.Capacity,
+                            b.Priority, b.Active, counts[b.Id].Count(),
+                            current == null ? null : lots.GetValueOrDefault(current.FrozenLotId)?.LotCode,
+                            current == null ? null : harvest.GetValueOrDefault(current.HarvestLineId)?.IsSoftshell);
+                    }).ToArray())).ToArray(),
             available, legacyLotIds));
     }
 
@@ -117,7 +121,20 @@ public partial class FrozenStorageService
             cabinet.Priority = request.Priority;
             cabinet.Active = request.Active;
             if (id.HasValue) _uow.FrozenCabinets.Update(cabinet);
-            else await _uow.FrozenCabinets.AddAsync(cabinet, token);
+            else
+            {
+                // Tạo cả tủ và ngăn trong cùng giao dịch. Giữ tương thích với Web cũ chỉ tạo tủ.
+                if ((request.BinCount.HasValue || request.BinCapacity.HasValue) &&
+                    (request.BinCount is null or < 1 or > 1000 || request.BinCapacity is null or < 1))
+                    throw AppException.BadRequest("Cần từ 1 đến 1000 ngăn và sức chứa mỗi ngăn lớn hơn 0.");
+                await _uow.FrozenCabinets.AddAsync(cabinet, token);
+                for (var i = 1; i <= (request.BinCount ?? 0); i++)
+                    await _uow.FrozenBins.AddAsync(new FrozenBin
+                    {
+                        CabinetId = cabinet.Id, Name = $"Ngăn {i:D2}", Priority = i,
+                        Capacity = request.BinCapacity!.Value
+                    }, token);
+            }
             await SaveInventoryChangesAsync(token);
             return ApiResponse<Guid>.Ok(cabinet.Id);
         }, ct);
@@ -129,20 +146,18 @@ public partial class FrozenStorageService
             var cabinet = await _uow.FrozenCabinets.GetByIdAsync(cabinetId, token);
             if (cabinet?.FarmingAreaId != area) throw AppException.NotFound("Tủ đông");
             var name = RequiredBinText(request.Name);
-            var grade = RequiredBinText(request.Grade).ToUpperInvariant();
-            if (grade.Length > 8 || request.Capacity < 1)
-                throw AppException.BadRequest("Cần cấu hình một size hợp lệ và sức chứa lớn hơn 0.");
+            if (request.Capacity < 1)
+                throw AppException.BadRequest("Sức chứa phải lớn hơn 0.");
             var bin = id.HasValue ? await _uow.FrozenBins.GetByIdAsync(id.Value, token) : new FrozenBin();
             if (bin is null || id.HasValue && bin.CabinetId != cabinetId)
                 throw AppException.NotFound("Ngăn đông");
             if (await _uow.FrozenBins.AnyAsync(x => x.CabinetId == cabinetId && x.Name == name && x.Id != bin.Id, token))
                 throw AppException.Conflict("Tên ngăn đã có trong tủ.");
             var occupied = id.HasValue ? (await LoadBinOccupancyAsync([bin], token)).Count() : 0;
-            if (occupied > request.Capacity || occupied > 0 && (!request.Active || bin.Grade != grade || bin.Name != name))
-                throw AppException.Conflict("Ngăn đang có cua hoặc chỗ giữ. Không thể đổi tên, đổi size, ngừng dùng hoặc giảm sức chứa dưới số đã chiếm.");
+            if (occupied > request.Capacity || occupied > 0 && (!request.Active || bin.Name != name))
+                throw AppException.Conflict("Ngăn đang có cua hoặc chỗ giữ. Không thể đổi tên, ngừng dùng hoặc giảm sức chứa dưới số đã chiếm.");
             bin.CabinetId = cabinetId;
             bin.Name = name;
-            bin.Grade = grade;
             bin.Capacity = request.Capacity;
             bin.Priority = request.Priority;
             bin.Active = request.Active;
@@ -189,17 +204,17 @@ public partial class FrozenStorageService
         var labels = enabled.ToDictionary(x => x.Id, x => x.Name);
         var occupied = bins.ToDictionary(x => x.Id, x => onHand.Where(i => i.FrozenBinId == x.Id).ToList());
         var plan = new List<(FrozenCrabItem Item, FrozenBin Bin)>();
-        foreach (var item in items.OrderBy(x => x.Grade).ThenBy(x => x.Id))
+        foreach (var item in items.OrderBy(x => x.Grade, StringComparer.Ordinal).ThenBy(x => types.GetValueOrDefault(x.HarvestLineId)).ThenBy(x => x.Id))
         {
             if (item.FrozenBinId.HasValue) continue;
             if (string.IsNullOrWhiteSpace(item.Grade) || !types.TryGetValue(item.HarvestLineId, out var softshell))
                 throw AppException.Conflict("Cua chưa có loại hoặc size để phân ngăn.");
-            bool Fits(FrozenBin candidate) => candidate.Grade == item.Grade && occupied[candidate.Id].Count < candidate.Capacity;
+            bool Fits(FrozenBin candidate) => occupied[candidate.Id].Count < candidate.Capacity;
             var bin = bins.FirstOrDefault(b => Fits(b) && occupied[b.Id].Count > 0 &&
                 occupied[b.Id].All(i => i.FrozenLotId == item.FrozenLotId && i.Grade == item.Grade &&
                     types.TryGetValue(i.HarvestLineId, out var kind) && kind == softshell))
                 ?? bins.FirstOrDefault(b => Fits(b) && occupied[b.Id].Count == 0)
-                ?? throw AppException.Conflict($"Không đủ chỗ trong ngăn size {item.Grade} cho nhóm cua này.");
+                ?? throw AppException.Conflict($"Không còn ngăn phù hợp cho {(softshell ? "cua lột" : "cua thịt")} size {item.Grade}. Liên hệ Farm Admin để bổ sung ngăn.");
             occupied[bin.Id].Add(item);
             plan.Add((item, bin));
         }

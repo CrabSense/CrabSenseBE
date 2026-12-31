@@ -251,7 +251,7 @@ public partial class FrozenStorageService
         if (cabinet?.FarmingAreaId != request.FarmingAreaId)
             throw AppException.Forbidden("Ngăn không thuộc khu này.");
         var grade = line.Grade!.Trim().ToUpperInvariant();
-        if (grade != bin.Grade) throw AppException.BadRequest("Size không khớp cấu hình ngăn.");
+        // Xác thực size theo cua đang tồn trong ngăn, không dùng cấu hình size cũ.
         var reservations = await _uow.FrozenStorageTransactions.FindAsync(x =>
             x.DispatchBinId == bin.Id && x.FrozenLotId == lot.Id && x.DispatchIsSoftshell == line.IsSoftshell &&
             x.DispatchGrade == grade && x.Status == FrozenStorageTransactionStatus.Approved, ct);
