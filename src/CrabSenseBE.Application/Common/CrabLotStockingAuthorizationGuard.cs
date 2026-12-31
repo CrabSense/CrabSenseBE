@@ -49,7 +49,7 @@ internal sealed record AuthorizedCrabLotStockingManagerContext(
 /// </summary>
 internal sealed record EligibleCrabLotStockingStaffContext(
     AppUser Staff,
-    FarmStaffAssignment Membership,
+    FarmStaffAssignment? Membership,
     Guid FarmingAreaId);
 
 /// <summary>
@@ -69,7 +69,7 @@ internal sealed record AuthorizedCrabLotStockingStaffContext(
     Guid FarmAdministratorId,
     EligibleCrabLotStockingContext Eligibility,
     CrabLotStockingAssignment Assignment,
-    FarmStaffAssignment Membership,
+    FarmStaffAssignment? Membership,
     IReadOnlyList<Guid> FarmingAreaIds)
 {
     public CrabLot Lot =>
@@ -253,6 +253,9 @@ internal sealed class CrabLotStockingAuthorizationGuard
                 "does not belong to the crab lot.");
         }
 
+        if (staffUserId == managerContext.Manager.Id)
+            return new(managerContext.Manager, null, farmingAreaId);
+
         // Reuse the existing ownership and membership
         // validation without requiring the selected Staff
         // to be the historical inspection Staff.
@@ -431,8 +434,6 @@ internal sealed class CrabLotStockingAuthorizationGuard
             assignment.AssignedByUserId == Guid.Empty ||
             assignment.AssignedStaffUserId == Guid.Empty ||
             assignment.FarmingAreaId == Guid.Empty ||
-            assignment.AssignedByUserId ==
-                assignment.AssignedStaffUserId ||
             assignment.TargetQuantity <= 0 ||
             assignment.ConcurrencyVersion < 0L)
         {
@@ -568,6 +569,28 @@ internal sealed class CrabLotStockingAuthorizationGuard
         {
             throw AppException.Unauthorized(
                 "An active authenticated account is required.");
+        }
+
+        if (staff.Role == UserRole.FarmManager)
+        {
+            var manager = await RequireResponsibleManagerAsync(crabLotId, ct, allowActive: true);
+            var areaId = _areaScope.StockingAreaId
+                ?? throw AppException.Forbidden("Chọn khu đã tự phân công để thực hiện thả cua.");
+            if (!manager.FarmingAreaIds.Contains(areaId))
+                throw AppException.Forbidden("Khu không thuộc lô cua.");
+
+            var ownTask = await LoadSingleAssignmentAsync(crabLotId, ct, areaId);
+            if (ownTask is null || ownTask.AssignedByUserId != staff.Id || !ownTask.HasActiveStaff(staff.Id))
+                throw AppException.Forbidden("Quản lý chưa tự phân công tại khu này.");
+
+            ValidateCanonicalAssignment(ownTask, manager.Eligibility, manager.FarmingAreaIds);
+            if (requireActiveStocking)
+                EnsureActiveAssignmentState(manager.Lot, ownTask, manager.Eligibility);
+            else if (ownTask.Status != CrabLotStockingAssignmentStatus.Assigned || ownTask.StartedAt.HasValue)
+                throw AppException.Conflict("Khu đã bắt đầu thả cua.");
+
+            return new(staff, staff, manager.FarmAdministratorId, manager.Eligibility,
+                ownTask, null, manager.FarmingAreaIds);
         }
 
         if (staff.Role != UserRole.FarmStaff)

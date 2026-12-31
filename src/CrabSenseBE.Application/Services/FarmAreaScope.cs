@@ -19,6 +19,8 @@ public sealed class FarmAreaScope
     private readonly IUnitOfWork _uow;
     private readonly ICurrentUserService? _currentUser;
 
+    internal Guid? StockingAreaId => _currentUser?.StockingAreaId;
+
     public FarmAreaScope(IUnitOfWork uow, ICurrentUserService? currentUser = null)
     {
         _uow = uow;

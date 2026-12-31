@@ -419,7 +419,7 @@ public class CrabsController : ControllerBase
     /// Form field: files (multiple).
     /// </summary>
     [HttpPost("images")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     [RequestSizeLimit(30_000_000)]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> UploadImages(

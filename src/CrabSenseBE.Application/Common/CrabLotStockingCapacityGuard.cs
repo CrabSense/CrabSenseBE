@@ -85,14 +85,13 @@ internal sealed class CrabLotStockingCapacityGuard
         }
 
         if (staffContext.Staff.Id == Guid.Empty ||
-            staffContext.Staff.Id ==
-                managerContext.Manager.Id ||
-            staffContext.Membership.StaffUserId !=
+            (staffContext.Staff.Id != managerContext.Manager.Id && (
+                staffContext.Membership?.StaffUserId !=
                 staffContext.Staff.Id ||
-            staffContext.Membership.ManagerUserId !=
+            staffContext.Membership?.ManagerUserId !=
                 managerContext.ResponsibleManagerId ||
-            staffContext.Membership.FarmingAreaId !=
-                staffContext.FarmingAreaId)
+            staffContext.Membership?.FarmingAreaId !=
+                staffContext.FarmingAreaId)))
         {
             throw AppException.Forbidden(
                 "The selected Stocking Staff context " +
@@ -133,12 +132,13 @@ internal sealed class CrabLotStockingCapacityGuard
             !staffContext.Assignment.HasActiveStaff(staffContext.Staff.Id) ||
             staffContext.Assignment.AssignedByUserId !=
                 staffContext.ResponsibleManager.Id ||
-            staffContext.Membership.StaffUserId !=
+            (staffContext.Staff.Id != staffContext.ResponsibleManager.Id && (
+                staffContext.Membership?.StaffUserId !=
                 staffContext.Staff.Id ||
-            staffContext.Membership.ManagerUserId !=
+            staffContext.Membership?.ManagerUserId !=
                 staffContext.ResponsibleManager.Id ||
-            staffContext.Membership.FarmingAreaId !=
-                staffContext.Assignment.FarmingAreaId)
+            staffContext.Membership?.FarmingAreaId !=
+                staffContext.Assignment.FarmingAreaId)))
         {
             throw AppException.Forbidden(
                 "The current Staff authorization does " +

@@ -23,7 +23,8 @@ public interface ICrabLotStockingService
     Task<ApiResponse<CrabLotStockingAssignmentDto>> UpdateStockingTeamAsync(
         Guid crabLotId, UpdateStockingTeamRequest request, CancellationToken ct = default);
 
-    Task<ApiResponse<CrabSenseBE.Application.Services.CrabLotStockingService.ShortfallReport>> ReportStockingShortfallAsync(Guid lotId, int missingQuantity, string? reason, CancellationToken ct);
+    Task<ApiResponse<CrabSenseBE.Application.Services.CrabLotStockingService.ShortfallReport>> ReportStockingShortfallAsync(Guid lotId, int missingQuantity, string? reason, CancellationToken ct,
+        uint? expectedLotVersion = null, long? expectedAssignmentVersion = null);
 
     Task<ApiResponse<IReadOnlyList<Services.CrabLotStockingService.ShortfallRequest>>> GetStockingShortfallsAsync(Guid lotId, Guid areaId, CancellationToken ct);
     Task<ApiResponse<IReadOnlyList<Services.CrabLotStockingService.ShortfallHistoryEntry>>> GetStockingShortfallHistoryAsync(Guid lotId, Guid areaId, CancellationToken ct);
@@ -124,7 +125,7 @@ public interface ICrabLotStockingService
     /// </summary>
     Task<ApiResponse<IReadOnlyList<CrabLotStockingTaskDto>>>
         GetStockingTasksAsync(
-            CancellationToken ct = default);
+            CancellationToken ct = default, Guid? lotId = null);
 
     /// <summary>
 /// Atomically registers individual crabs within an active

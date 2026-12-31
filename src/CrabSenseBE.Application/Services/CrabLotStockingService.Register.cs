@@ -11,7 +11,7 @@ public sealed partial class CrabLotStockingService
     /// Registers one or more crabs atomically within the
     /// currently authorized stocking assignment.
     /// </summary>
-    public Task<ApiResponse<CrabLotRegistrationResultDto>>
+    public async Task<ApiResponse<CrabLotRegistrationResultDto>>
         RegisterCrabsAsync(
             Guid crabLotId,
             RegisterCrabLotCrabsRequest request,
@@ -19,18 +19,32 @@ public sealed partial class CrabLotStockingService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        return ExecuteStockingMutationAsync(
+        Guid registeredBy = Guid.Empty;
+        Guid[] team = [];
+        var response = await ExecuteStockingMutationAsync(
             transactionCt => RegisterCrabsCoreAsync(
                 crabLotId,
                 request,
+                (actorId, staffIds) => { registeredBy = actorId; team = staffIds; },
                 transactionCt),
             ct);
+
+        if (response.Success && response.Data is { } result && team.Length > 1)
+        {
+            await NotifyStockingTeammatesAsync(
+                NotificationTypeCodes.CrabLotStockingProgressUpdated,
+                "Tiến độ phân hộp của khu đã cập nhật.",
+                result.AssignmentId, result.FarmingAreaId, team, registeredBy);
+        }
+
+        return response;
     }
 
     private async Task<ApiResponse<CrabLotRegistrationResultDto>>
         RegisterCrabsCoreAsync(
             Guid crabLotId,
             RegisterCrabLotCrabsRequest request,
+            Action<Guid, Guid[]> recordRegistrationTeam,
             CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -125,6 +139,7 @@ public sealed partial class CrabLotStockingService
         // Save every tracked mutation together.
         await _uow.SaveChangesAsync(ct);
 
+        recordRegistrationTeam(staff.Id, assignment.ActiveStaffUserIds ?? [assignment.AssignedStaffUserId]);
         return ApiResponse<CrabLotRegistrationResultDto>.Ok(
             new CrabLotRegistrationResultDto
             {

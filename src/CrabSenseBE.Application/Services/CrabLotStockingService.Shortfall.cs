@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CrabSenseBE.Application.Common;
 using CrabSenseBE.Domain.Enums;
+using CrabSenseBE.Domain.Entities;
 using Microsoft.Extensions.Logging;
 
 namespace CrabSenseBE.Application.Services;
@@ -183,7 +184,8 @@ public sealed partial class CrabLotStockingService
     public sealed record ShortfallReport(Guid AssignmentId, int MissingQuantity, string Reason, int? ReportedTarget = null);
 
     public async Task<ApiResponse<ShortfallReport>> ReportStockingShortfallAsync(
-        Guid lotId, int missingQuantity, string? reason, CancellationToken ct)
+        Guid lotId, int missingQuantity, string? reason, CancellationToken ct,
+        uint? expectedLotVersion = null, long? expectedAssignmentVersion = null)
     {
         var explanation = reason?.Trim();
         if (missingQuantity <= 0 || string.IsNullOrEmpty(explanation) || explanation.Length > 1000)
@@ -204,15 +206,38 @@ public sealed partial class CrabLotStockingService
                 throw AppException.Conflict("Khu đã có báo thiếu đang chờ quản lý duyệt.");
 
             var report = new ShortfallReport(assignment.Id, missingQuantity, explanation, target);
-            await ConfigAudit.WriteAsync(_uow, context.Staff.Id, ShortfallReported,
-                "CrabLot", lotId, JsonSerializer.Serialize(report), token);
+            var entry = new OperationLog
+            {
+                UserId = context.Staff.Id,
+                Action = ShortfallReported,
+                EntityType = "CrabLot",
+                EntityId = lotId,
+                Details = JsonSerializer.Serialize(report)
+            };
+            var selfConfirmed = context.Staff.Id == context.ResponsibleManager.Id;
+            if (selfConfirmed)
+            {
+                if (expectedLotVersion is not uint lotVersion ||
+                    expectedAssignmentVersion is not long assignmentVersion)
+                    throw AppException.BadRequest("Thiếu phiên bản lô hoặc phân công.");
+                EnsureExpectedLotVersion(context.Lot, lotVersion);
+                EnsureExpectedAssignmentVersion(assignment, assignmentVersion);
+            }
+            await _uow.OperationLogs.AddAsync(entry, token);
+            if (selfConfirmed)
+            {
+                var adjustment = new ShortfallDecision(entry.Id, target - missingQuantity);
+                await ConfigAudit.WriteAsync(_uow, context.Staff.Id, ShortfallApproved,
+                    "CrabLotStockingAssignment", assignment.Id, JsonSerializer.Serialize(adjustment), token);
+                MarkStockingLotMutation(context.Lot, DateTime.UtcNow);
+            }
             await _uow.SaveChangesAsync(token);
-            return ApiResponse<(ShortfallReport Report, Guid ManagerId, Guid AreaId, string LotCode)>
-                .Ok((report, context.ResponsibleManager.Id, assignment.FarmingAreaId, context.Lot.LotCode));
+            return ApiResponse<(ShortfallReport Report, Guid ManagerId, Guid AreaId, string LotCode, bool SelfConfirmed)>
+                .Ok((report, context.ResponsibleManager.Id, assignment.FarmingAreaId, context.Lot.LotCode, selfConfirmed));
         }, ct);
 
         var result = committed.Data;
-        if (_notifications is not null)
+        if (!result.SelfConfirmed && _notifications is not null)
         {
             try
             {

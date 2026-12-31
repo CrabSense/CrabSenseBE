@@ -2408,8 +2408,6 @@ namespace CrabSenseBE.Infrastructure.Persistence.Migrations
 
                     b.ToTable("CrabLotStockingAssignments", "be", t =>
                         {
-                            t.HasCheckConstraint("CK_CrabLotStockingAssignments_ManagerStaff", "\"AssignedByUserId\" <> \"AssignedStaffUserId\"");
-
                             t.HasCheckConstraint("CK_CrabLotStockingAssignments_StartTime", "\"StartedAt\" IS NULL\nOR \"StartedAt\" >= \"AssignedAt\"");
 
                             t.HasCheckConstraint("CK_CrabLotStockingAssignments_StartedState", "(\n    \"Status\" = 'Assigned'\n    AND \"StartedAt\" IS NULL\n)\nOR\n(\n    \"Status\" IN (\n        'InProgress',\n        'SummarySubmitted',\n        'Completed'\n    )\n    AND \"StartedAt\" IS NOT NULL\n)");

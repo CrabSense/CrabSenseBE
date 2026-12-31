@@ -120,6 +120,8 @@ public sealed partial class CrabLotStockingService
         // and membership are intentionally not required.
         if (assignment.ActiveStaffUserIds is not null)
             throw AppException.Conflict("Vui lòng sử dụng chức năng cập nhật nhóm nhân viên.");
+        if (staffUserId == managerContext.Manager.Id && !assignment.HasActiveStaff(staffUserId))
+            EnsureManagerTakeoverAllowed(assignment, DateTime.UtcNow);
         var replacementStaff =
             await _authorizationGuard
                 .RequireEligibleStaffAsync(

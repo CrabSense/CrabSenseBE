@@ -37,7 +37,7 @@ internal sealed record AuthorizedCrabLotStockingReadContext(
         Actor.Id == ResponsibleManager.Id;
 
     public bool IsAssignedStaff =>
-        Actor.Role == UserRole.FarmStaff &&
+        (Actor.Role == UserRole.FarmStaff || IsResponsibleManager) &&
         Assignment.HasActiveStaff(Actor.Id);
 }
 

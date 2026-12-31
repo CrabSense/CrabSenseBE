@@ -17,6 +17,10 @@ public class CurrentUserService : ICurrentUserService
     public bool IsAuthenticated =>
         _httpContextAccessor.HttpContext?.User.Identity?.IsAuthenticated == true;
 
+    public Guid? StockingAreaId => Guid.TryParse(
+        _httpContextAccessor.HttpContext?.Request.Query["areaId"].ToString(), out var id)
+        && id != Guid.Empty ? id : null;
+
     public Guid UserId
     {
         get
