@@ -664,13 +664,19 @@ public sealed class KioskProvisioningScopeTests
         {
             DeviceCode=code,KioskId=owner,FarmingAreaId=kiosk.FarmingAreaId,
             EdgeState=state,FirmwareVersion="waterbench-wifi-onboarding",
-            Status=DeviceStatus.Online,LastSeenAt=old
+            Status=DeviceStatus.Online,LastSeenAt=old,IpAddress="192.168.1.91"
         };
         var master=Peer("waterbench-master-111111111111",kiosk.Id);
         var slave=Peer("waterbench-slave-222222222222",kiosk.Id);
         var foreign=Peer(master.DeviceCode,Guid.NewGuid());
         var rejected=Peer(slave.DeviceCode,kiosk.Id,"Rejected");
-        var all=new[]{master,slave,foreign,rejected};
+        var otherArea=Peer(master.DeviceCode,kiosk.Id);
+        otherArea.FarmingAreaId=Guid.NewGuid();
+        var maintenance=Peer(slave.DeviceCode,kiosk.Id);
+        maintenance.Status=DeviceStatus.Maintenance;
+        var otherBoard=Peer("waterbench-slave-333333333333",kiosk.Id);
+        var excluded=new[]{foreign,rejected,otherArea,maintenance,otherBoard};
+        var all=new[]{master,slave}.Concat(excluded);
         var credentials=new Mock<IRepository<KioskCredential>>();
         credentials.Setup(r=>r.FirstOrDefaultAsync(It.IsAny<System.Linq.Expressions.Expression<Func<KioskCredential,bool>>>(),It.IsAny<CancellationToken>()))
             .ReturnsAsync(new KioskCredential{KioskId=kiosk.Id,SecretHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))});
@@ -687,13 +693,40 @@ public sealed class KioskProvisioningScopeTests
         uow.Setup(x=>x.FarmingAreas).Returns(areas.Object);
         uow.Setup(x=>x.Devices).Returns(devices.Object);
         var service=new KioskProvisioningService(uow.Object,Mock.Of<ICurrentUserService>());
-        await service.TouchAsync(key,null,waterBench:new("111111111111","222222222222",masterOnline,slaveOnline));
+        var history = new List<ControllerEvent>();
+        var events = new Mock<IRepository<ControllerEvent>>();
+        events.Setup(x => x.AnyAsync(It.IsAny<System.Linq.Expressions.Expression<Func<ControllerEvent,bool>>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((System.Linq.Expressions.Expression<Func<ControllerEvent,bool>> match, CancellationToken _) => history.Any(match.Compile()));
+        events.Setup(x => x.AddAsync(It.IsAny<ControllerEvent>(), It.IsAny<CancellationToken>()))
+            .Callback<ControllerEvent,CancellationToken>((entry, _) => history.Add(entry)).Returns(Task.CompletedTask);
+        uow.Setup(x => x.ControllerEvents).Returns(events.Object);
+        for (var n = 0; n < 2; n++)
+            await service.TouchAsync(key,"10.0.0.1",waterBench:new("111111111111","222222222222",
+                masterOnline,slaveOnline,"10.0.0.11","10.0.0.12"));
+        Assert.Equal((masterOnline ? 0 : 1) + (slaveOnline ? 0 : 1), history.Count);
+        Assert.All(history, entry => Assert.Equal(DeviceConnectionPolicy.PeerLoss, entry.Kind));
+        Assert.Equal(!masterOnline, history.Any(x => x.DeviceId == master.Id));
+        Assert.Equal(!slaveOnline, history.Any(x => x.DeviceId == slave.Id));
         Assert.Equal(masterOnline?DeviceStatus.Online:DeviceStatus.Offline,master.Status);
         Assert.Equal(slaveOnline?DeviceStatus.Online:DeviceStatus.Offline,slave.Status);
         Assert.Equal(masterOnline,master.LastSeenAt>old);
         Assert.Equal(slaveOnline,slave.LastSeenAt>old);
-        Assert.Equal(old,foreign.LastSeenAt);
-        Assert.Equal(old,rejected.LastSeenAt);
+        Assert.Equal("10.0.0.1",kiosk.LanIp);
+        Assert.Equal(masterOnline ? "10.0.0.11" : "192.168.1.91",master.IpAddress);
+        Assert.Equal(slaveOnline ? "10.0.0.12" : "192.168.1.91",slave.IpAddress);
+        Assert.All(excluded,peer => {
+            Assert.Equal(old,peer.LastSeenAt);
+            Assert.Equal("192.168.1.91",peer.IpAddress);
+        });
+
+        // An older Kiosk or a missing/invalid IP must not erase the last known address.
+        await service.TouchAsync(key,null,waterBench:new("111111111111","222222222222",true,true));
+        foreach (var invalid in new[] { "", "invalid", "10.1", "10.0.0.3:8096", "127.0.0.1", "8.8.8.8", "::1" })
+            await service.TouchAsync(key,null,waterBench:new("111111111111","222222222222",true,true,invalid,"172.16.1.22"));
+        Assert.Equal(masterOnline ? "10.0.0.11" : "192.168.1.91",master.IpAddress);
+        Assert.Equal("172.16.1.22",slave.IpAddress);
+        await service.TouchAsync(key,null,waterBench:new("111111111111","222222222222"));
+        Assert.Equal("172.16.1.22",slave.IpAddress);
     }
 
     [Theory]

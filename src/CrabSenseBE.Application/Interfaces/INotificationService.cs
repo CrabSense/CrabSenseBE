@@ -7,19 +7,19 @@ namespace CrabSenseBE.Application.Interfaces;
 public interface INotificationService
 {
     Task<ApiResponse<IEnumerable<NotificationDto>>> GetPageAsync(Guid userId, bool unreadOnly,
-        bool includeMolting, bool activeMoltingOnly, int page, int pageSize, bool oldestFirst, CancellationToken ct);
+        bool includeMolting, bool activeMoltingOnly, int page, int pageSize, bool oldestFirst, CancellationToken ct, Guid? farmingAreaId = null);
     Task<ApiResponse<IEnumerable<NotificationDto>>> GetByUserAsync(
         Guid userId, bool unreadOnly = false, CancellationToken ct = default, bool includeMolting = false,
-        bool activeMoltingOnly = false);
-    Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(Guid userId, CancellationToken ct = default);
+        bool activeMoltingOnly = false, Guid? farmingAreaId = null);
+    Task<ApiResponse<AlertUnreadCountDto>> GetUnreadCountAsync(Guid userId, CancellationToken ct = default, Guid? farmingAreaId = null);
     Task<ApiResponse> MarkReadAsync(
-        Guid id, Guid userId, bool isSystemAdmin = false, CancellationToken ct = default, bool includeMolting = false);
+        Guid id, Guid userId, bool isSystemAdmin = false, CancellationToken ct = default, bool includeMolting = false, Guid? farmingAreaId = null);
     Task<ApiResponse> RejectMoltingAsync(
         Guid notificationId, Guid crabId, Guid userId, CancellationToken ct = default);
     Task<ApiResponse> ConfirmMoltingAsync(
         Guid notificationId, ConfirmMoltingNotificationRequest request, Guid userId, CancellationToken ct = default);
     Task<ApiResponse> MarkAllReadAsync(
-        Guid userId, CancellationToken ct = default, bool includeMolting = false);
+        Guid userId, CancellationToken ct = default, bool includeMolting = false, Guid? farmingAreaId = null);
 
     Task<ApiResponse<IEnumerable<NotificationChannelDto>>> GetChannelsAsync(CancellationToken ct = default);
     Task<ApiResponse<NotificationChannelDto>> GetChannelAsync(Guid id, CancellationToken ct = default);

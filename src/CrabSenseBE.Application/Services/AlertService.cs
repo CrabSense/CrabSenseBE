@@ -299,12 +299,15 @@ public partial class AlertService : IAlertService
     public async Task<ApiResponse<int>> CheckDisconnectsAsync(
         int timeoutMinutes = 15, CancellationToken ct = default)
     {
-        var cutoff = DateTime.UtcNow.AddMinutes(-timeoutMinutes);
+        if (timeoutMinutes < 1 || timeoutMinutes > int.MaxValue / 60)
+            throw AppException.BadRequest("Thời gian chờ không hợp lệ.");
+        var now = DateTime.UtcNow;
         var created = 0;
 
         var sensors = await _uow.Sensors.FindAsync(
             s => s.IsActive && s.LastSeenAt != null, ct);
-        sensors = sensors.Where(s => s.LastSeenAt < DateTime.UtcNow.AddSeconds(-(s.DisconnectTimeoutSeconds ?? timeoutMinutes*60)));
+        sensors = sensors.Where(s => DeviceConnectionPolicy.Fresh(s.LastSeenAt, now,
+            s.DisconnectTimeoutSeconds ?? timeoutMinutes * 60) == "Offline").ToArray();
         var parentIds=sensors.Where(x=>x.DeviceId.HasValue).Select(x=>x.DeviceId!.Value).Distinct().ToArray();
         var parents=parentIds.Length==0?new Dictionary<Guid,Device>():(await _uow.Devices.FindAsync(d=>parentIds.Contains(d.Id),ct)).ToDictionary(x=>x.Id);
         foreach (var sensor in sensors)
@@ -314,14 +317,14 @@ public partial class AlertService : IAlertService
             var areaId = await AreaOfSensorAsync(sensor, ct);
             var existing = (await _uow.Alerts.FindAsync(
                 a => a.SensorId == sensor.Id
+                    && (a.FarmingAreaId == areaId || a.FarmingAreaId == null)
                     && a.IncidentType == "sensor_disconnect"
                     && (a.Status == AlertStatus.Active
                         || a.Status == AlertStatus.Acknowledged
                         || a.Status == AlertStatus.InProgress), ct)).FirstOrDefault();
             if (existing is not null)
             {
-                existing.OccurrenceCount = Math.Max(1, existing.OccurrenceCount) + 1;
-                existing.LastOccurredAt = DateTime.UtcNow;
+                existing.LastOccurredAt = now;
                 continue;
             }
 
@@ -356,136 +359,103 @@ public partial class AlertService : IAlertService
                 }, ct);
         }
 
-        var devices = await _uow.Devices.FindAsync(
-            d => d.LastSeenAt != null && d.LastSeenAt < cutoff
-                 && d.Status != DeviceStatus.Maintenance
-                 && (d.EdgeState == "Approved" || d.EdgeState == "Online"), ct);
+        var devices = (await _uow.Devices.FindAsync(d => d.LastSeenAt != null
+            && d.Status != DeviceStatus.Maintenance && (d.EdgeState == "Approved" || d.EdgeState == "Online"), ct)).ToArray();
+        var kiosks = (await _uow.FarmKiosks.FindAsync(k => k.Status != "Revoked" && k.Status != "Created", ct)).ToArray();
+        var rowIds = devices.Select(d => d.FarmingRowId).OfType<Guid>().Distinct().ToArray();
+        Dictionary<Guid, Guid> areas = rowIds.Length == 0 ? [] : (await _uow.FarmingRows.FindAsync(
+            r => rowIds.Contains(r.Id), ct)).ToDictionary(r => r.Id, r => r.FarmingAreaId);
+        var policy = await DeviceConnectionPolicy.LoadAsync(_uow,
+            devices.Select(d => d.Id).Concat(kiosks.Select(k => k.Id)).ToArray(), ct);
+        var losses = devices.Any(d => d.FirmwareVersion == "waterbench-wifi-onboarding")
+            ? await DeviceConnectionPolicy.PeerLossesAsync(_uow.ControllerEvents.Query(), devices, ct) : [];
+        var open = (await _uow.Alerts.FindAsync(a =>
+            (a.IncidentType == "device_disconnect" || a.IncidentType == "kiosk_disconnect" || a.IncidentType == "sensor_disconnect")
+            && (a.Status == AlertStatus.Active || a.Status == AlertStatus.Acknowledged || a.Status == AlertStatus.InProgress), ct)).ToArray();
+        // Normalize both legacy hyphenated and compact GUIDs. A moved device must never
+        // recover, update or suppress an incident in a different area.
+        var bySource = open.Where(a => Guid.TryParse(a.SourceId, out _))
+            .ToLookup(a => (a.FarmingAreaId, a.SourceType, Guid.Parse(a.SourceId!), a.IncidentType));
         foreach (var device in devices)
         {
-            device.Status = DeviceStatus.Offline;
-
-            var kind = string.IsNullOrWhiteSpace(device.DeviceType) ? "thiết bị" : device.DeviceType;
-            var msg = $"{kind} mất kết nối: {device.DeviceCode}";
-            var existing = (await _uow.Alerts.FindAsync(
-                a => a.IncidentType == "device_disconnect"
-                    && a.SourceType == "Device"
-                    && a.SourceId == device.Id.ToString("N")
-                    && (a.Status == AlertStatus.Active
-                        || a.Status == AlertStatus.Acknowledged
-                        || a.Status == AlertStatus.InProgress), ct)).FirstOrDefault();
-            if (existing is not null)
+            var area = device.FarmingAreaId;
+            if (device.FarmingRowId is Guid row)
             {
-                existing.OccurrenceCount = Math.Max(1, existing.OccurrenceCount) + 1;
-                existing.LastOccurredAt = DateTime.UtcNow;
+                if (!areas.TryGetValue(row, out var rowArea) || area.HasValue && area != rowArea) continue;
+                area = rowArea;
+            }
+            if (!area.HasValue) continue;
+            var seconds = policy.DeviceTimeout(device, timeoutMinutes * 60);
+            var state = DeviceConnectionPolicy.Status(device, now, seconds, losses.GetValueOrDefault(device.Id));
+            var existing = bySource[(area, "Device", device.Id, "device_disconnect")];
+            if (state == "Online")
+            {
+                foreach (var active in existing) Recover(active, device.LastSeenAt);
                 continue;
             }
+            if (state != "Offline") continue;
+            if (device.Status != DeviceStatus.Error) device.Status = DeviceStatus.Offline;
+            if (existing.Any())
+            {
+                // This is another observation of the same outage, not a new disconnect.
+                foreach (var active in existing) active.LastOccurredAt = now;
+                continue;
+            }
+            var kind = string.IsNullOrWhiteSpace(device.DeviceType) ? "thiết bị" : device.DeviceType;
+            await ReportAsync(area.Value, "Device", device.Id, "device_disconnect", NotificationTypeCodes.DeviceDisconnect,
+                $"{kind} mất kết nối: {device.DeviceCode}", device.DeviceCode, device.Name, seconds, kind);
+        }
 
+        foreach (var kiosk in kiosks)
+        {
+            var existing = bySource[(kiosk.FarmingAreaId, "Kiosk", kiosk.Id, "kiosk_disconnect")];
+            var status = policy.KioskStatus(kiosk, now);
+            if (status == "Online")
+            {
+                foreach (var active in existing) Recover(active, kiosk.LastSeenAt);
+                continue;
+            }
+            if (status != "Offline" || existing.Any()) continue;
+            var seconds = policy.Timeout("kiosk", kiosk.Id, 120);
+            await ReportAsync(kiosk.FarmingAreaId, "Kiosk", kiosk.Id, "kiosk_disconnect", NotificationTypeCodes.KioskDisconnect,
+                $"Kiosk mất kết nối: {kiosk.Code} (>{seconds} giây)", kiosk.Code, kiosk.Name, seconds);
+        }
+
+        var probes = open.Where(a => a.IncidentType == "sensor_disconnect").ToArray();
+        var probeSources = await AlertSource.ResolveAsync(_uow, probes, ct, now);
+        foreach (var probe in probes)
+        {
+            var source = probeSources[probe.Id];
+            if (source.Status == "Online" && source.VerifiedId.HasValue) Recover(probe, source.LastSeenAt);
+        }
+
+        void Recover(Alert incident, DateTime? seen)
+        {
+            if (seen == null || seen < incident.CreatedAt || seen > now.AddSeconds(5)) return;
+            incident.Status = AlertStatus.Recovered;
+            incident.ResolvedAt = now;
+            incident.ResolutionReason = "Heartbeat recovered.";
+        }
+
+        async Task ReportAsync(Guid areaId, string type, Guid id, string incidentType, string notificationType,
+            string message, string code, string? name, int seconds, string? deviceType = null)
+        {
+            var sourceId = id.ToString("N");
             var alert = new Alert
             {
-                FarmingAreaId = device.FarmingAreaId,
-                IncidentType = "device_disconnect",
-                SourceType = "Device",
-                SourceId = device.Id.ToString("N"),
-                Message = msg,
-                Severity = AlertSeverity.Critical,
-                Status = AlertStatus.Active,
-                OccurrenceCount = 1,
-                LastOccurredAt = DateTime.UtcNow,
-                IncidentId = IncidentIdentity(
-                    device.FarmingAreaId, "device_disconnect", "Device",
-                    device.Id.ToString("N"))
+                FarmingAreaId = areaId, IncidentType = incidentType, SourceType = type, SourceId = sourceId,
+                Message = message, Severity = AlertSeverity.Critical, Status = AlertStatus.Active,
+                CreatedAt = now, LastOccurredAt = now, OccurrenceCount = 1,
+                IncidentId = IncidentIdentity(areaId, incidentType, type, sourceId)
             };
             await _uow.Alerts.AddAsync(alert, ct);
             created++;
-            await _notifications.NotifyAsync(
-                NotificationTypeCodes.DeviceDisconnect, alert.Message, alert.Id,
-                device.FarmingAreaId,
-                nameof(AlertSeverity.Critical),
-                new Dictionary<string, string?>
+            await _notifications.NotifyAsync(notificationType, message, alert.Id, areaId,
+                nameof(AlertSeverity.Critical), new Dictionary<string, string?>
                 {
-                    ["code"] = device.DeviceCode,
-                    ["name"] = device.Name ?? device.DeviceCode,
-                    ["deviceType"] = kind,
-                    ["minutes"] = timeoutMinutes.ToString()
+                    ["code"] = code, ["name"] = name ?? code, ["deviceType"] = deviceType,
+                    ["minutes"] = (seconds / 60d).ToString(System.Globalization.CultureInfo.InvariantCulture)
                 }, ct);
-        }
-
-        var kioskCutoff = DateTime.UtcNow.AddMinutes(-2);
-        var kiosks = await _uow.FarmKiosks.FindAsync(
-            k => k.Status != "Revoked" && k.Status != "Created", ct);
-        foreach (var kiosk in kiosks)
-        {
-            var message = $"Kiosk mất kết nối: {kiosk.Code} (>2 phút)";
-            var active = (await _uow.Alerts.FindAsync(
-                a => a.IncidentType == "kiosk_disconnect"
-                    && a.SourceType == "Kiosk"
-                    && a.SourceId == kiosk.Id.ToString("N")
-                    && (a.Status == AlertStatus.Active
-                        || a.Status == AlertStatus.Acknowledged
-                        || a.Status == AlertStatus.InProgress), ct))
-                .FirstOrDefault();
-
-            if (kiosk.LastSeenAt is not null && kiosk.LastSeenAt >= kioskCutoff && kiosk.LastSeenAt <= DateTime.UtcNow.AddSeconds(5))
-            {
-                if (active is not null)
-                {
-                    active.Status = AlertStatus.Recovered;
-                    active.ResolvedAt = DateTime.UtcNow;
-                    active.ResolutionReason =
-                        "Kiosk heartbeat recovered.";
-                }
-                continue;
-            }
-
-            if (kiosk.LastSeenAt is null || kiosk.LastSeenAt < kioskCutoff)
-            {
-                if (active is null)
-                {
-                    var alert = new Alert
-                    {
-                        FarmingAreaId = kiosk.FarmingAreaId,
-                        IncidentType = "kiosk_disconnect",
-                        SourceType = "Kiosk",
-                        SourceId = kiosk.Id.ToString("N"),
-                        Message = message,
-                        Severity = AlertSeverity.Critical,
-                        Status = AlertStatus.Active,
-                        OccurrenceCount = 1,
-                        LastOccurredAt = DateTime.UtcNow,
-                        IncidentId = IncidentIdentity(
-                            kiosk.FarmingAreaId, "kiosk_disconnect",
-                            "Kiosk", kiosk.Id.ToString("N"))
-                    };
-                    await _uow.Alerts.AddAsync(alert, ct);
-                    created++;
-                    await _notifications.NotifyAsync(
-                        NotificationTypeCodes.KioskDisconnect, alert.Message, alert.Id,
-                        kiosk.FarmingAreaId,
-                        nameof(AlertSeverity.Critical),
-                        new Dictionary<string, string?>
-                        {
-                            ["code"] = kiosk.Code,
-                            ["name"] = kiosk.Name ?? kiosk.Code,
-                            ["minutes"] = "2"
-                        }, ct);
-                }
-            }
-        }
-
-        var openDisconnects = await _uow.Alerts.FindAsync(
-            alert => (alert.IncidentType == "sensor_disconnect"
-                      || alert.IncidentType == "device_disconnect")
-                     && (alert.Status == AlertStatus.Active
-                         || alert.Status == AlertStatus.Acknowledged
-                         || alert.Status == AlertStatus.InProgress),
-            ct);
-        foreach (var alert in openDisconnects)
-        {
-            if (!await HasRecoveryEvidenceAsync(alert, ct))
-                continue;
-            alert.Status = AlertStatus.Recovered;
-            alert.ResolvedAt = DateTime.UtcNow;
-            alert.ResolutionReason = "Heartbeat recovered.";
         }
 
         await _uow.SaveChangesAsync(ct);
@@ -775,28 +745,13 @@ public partial class AlertService : IAlertService
         CancellationToken ct)
     {
         var cutoff = DateTime.UtcNow.AddMinutes(-5);
-        if (alert.IncidentType == "sensor_disconnect"
-            && alert.SensorId is Guid sensorId)
+        if (alert.IncidentType is "sensor_disconnect" or "device_disconnect" or "kiosk_disconnect")
         {
-            var sensor = await _uow.Sensors.GetByIdAsync(sensorId, ct);
-            return sensor?.IsActive == true
-                && sensor.LastSeenAt >= DateTime.UtcNow.AddSeconds(-Math.Min(300, sensor.DisconnectTimeoutSeconds ?? 900))
-                && sensor.LastSeenAt <= DateTime.UtcNow.AddSeconds(5);
-        }
-        if (alert.IncidentType == "device_disconnect"
-            && Guid.TryParse(alert.SourceId, out var deviceId))
-        {
-            var device = await _uow.Devices.GetByIdAsync(deviceId, ct);
-            return device?.Status == DeviceStatus.Online
-                && device.LastSeenAt >= cutoff
-                && device.LastSeenAt <= DateTime.UtcNow.AddSeconds(5)
-                && device.EdgeState is "Approved" or "Online";
-        }
-        if (alert.IncidentType == "kiosk_disconnect"
-            && Guid.TryParse(alert.SourceId, out var kioskId))
-        {
-            var kiosk = await _uow.FarmKiosks.GetByIdAsync(kioskId, ct);
-            return kiosk?.LastSeenAt >= DateTime.UtcNow.AddMinutes(-2);
+            if (!alert.FarmingAreaId.HasValue && !alert.SensorId.HasValue) return false;
+            var now = DateTime.UtcNow;
+            var source = (await AlertSource.ResolveAsync(_uow, [alert], ct, now))[alert.Id];
+            return source.VerifiedId.HasValue && source.Status == "Online"
+                && source.LastSeenAt >= alert.CreatedAt && source.LastSeenAt <= now.AddSeconds(5);
         }
         if (alert.IncidentType == "threshold_violation"
             && alert.SensorId is Guid thresholdSensorId)

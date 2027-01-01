@@ -217,6 +217,9 @@ public class Device : BaseEntity
     public decimal? RssiDbm { get; set; }
     public DeviceStatus Status { get; set; } = DeviceStatus.Offline;
     public DateTime? LastSeenAt { get; set; }
+    // For a station USB camera, LastSeenAt is the last verified frame, even after a failed check.
+    public Guid? WaterBenchCameraStationId { get; set; }
+    public DateTime? CameraProbedAt { get; set; }
     public string? ApiKey { get; set; } // API key for edge sync
 
     /// <summary>Kiosk đã duyệt controller này. Null = luồng cũ, chưa gắn kiosk.</summary>

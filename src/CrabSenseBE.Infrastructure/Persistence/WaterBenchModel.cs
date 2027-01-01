@@ -7,6 +7,18 @@ internal static class WaterBenchModel
 {
     internal static void Configure(ModelBuilder model)
     {
+        model.Entity<WaterBenchFieldReading>(b =>
+        {
+            b.ToTable("WaterBenchFieldReadings", t => t.HasCheckConstraint("CK_WaterBenchFieldReading_Range",
+                "\"TemperatureC\" BETWEEN -10 AND 60 AND \"Ph\" BETWEEN 0 AND 14 AND " +
+                "(\"TdsPpm\" IS NULL OR (\"TemperatureC\" IS NOT NULL AND \"TemperatureC\" BETWEEN 0 AND 50 AND \"TdsPpm\" BETWEEN 0 AND 1000))"));
+            b.HasKey(x => new { x.StationId, x.AreaId, x.MinuteUtc });
+            b.HasOne<WaterBenchStation>().WithMany().HasForeignKey(x => x.StationId).OnDelete(DeleteBehavior.Restrict);
+            b.Property(x => x.Peer).HasMaxLength(12);
+            b.Property(x => x.TemperatureStatus).HasMaxLength(40);
+            b.Property(x => x.PhStatus).HasMaxLength(40);
+            b.Property(x => x.TdsStatus).HasMaxLength(40);
+        });
         model.Entity<WaterBenchOperatorCommand>(b =>
         {
             b.ToTable("WaterBenchOperatorCommands", t =>
@@ -41,6 +53,8 @@ internal static class WaterBenchModel
             b.HasOne<WaterBenchStation>().WithMany().HasForeignKey(x=>x.StationId).OnDelete(DeleteBehavior.Restrict);
             b.HasIndex(x=>new{x.StationId,x.ReceivedAt});
         });
+        model.Entity<Device>().HasOne<WaterBenchStation>().WithMany()
+            .HasForeignKey(d => d.WaterBenchCameraStationId).OnDelete(DeleteBehavior.Restrict);
         model.Entity<WaterBenchStation>(b =>
         {
             b.ToTable("WaterBenchStations",t =>

@@ -51,7 +51,17 @@ public record AlertDto(
     int OccurrenceCount = 1,
     DateTime? LastOccurredAt = null,
     string? IncidentId = null,
-    string? EvidenceImageUrl = null, string? IncidentType = null);
+    string? EvidenceImageUrl = null, string? IncidentType = null,
+    bool RequiresSourceVerification = false, bool CanAcknowledge = false)
+{
+    public AlertSourceInfo? Source { get; init; }
+}
+
+// Only a source verified in the incident's own area may be a navigation target.
+public sealed record AlertSourceInfo(
+    string SourceKind, Guid? SourceId, string? BoardRole, bool? StationLinked,
+    string? SourceStatus, string? SourceReasonCode, DateTime? LastSeenAt,
+    string? VerificationReason, string? AcknowledgeBlockedReason, string? NavigationTarget);
 
 public record AcknowledgeAlertRequest(Guid? UserId);
 
@@ -76,7 +86,12 @@ public sealed class AlertWindow
     public DateTimeOffset? From { get; set; }
     public DateTimeOffset? To { get; set; }
     public bool OldestFirst { get; set; }
-    public bool Requested => Page.HasValue || PageSize.HasValue || From.HasValue || To.HasValue || OldestFirst;
+    public string? SourceKind { get; set; }
+    public string? IncidentStatus { get; set; }
+    public Guid? RowId { get; set; }
+    public bool OperationalOnly { get; set; }
+    public bool Requested => Page.HasValue || PageSize.HasValue || From.HasValue || To.HasValue || OldestFirst
+        || SourceKind != null || IncidentStatus != null || RowId.HasValue || OperationalOnly;
 }
 
 // --- Thông báo ---
@@ -84,7 +99,23 @@ public record NotificationDto(
     Guid Id, Guid UserId, Guid? AlertId, string Title, string Body,
     string Channel, bool IsRead, DateTime CreatedAt, string? TypeCode = null,
     string? EvidenceImageUrl = null, string? TargetType = null,
-    Guid? TargetId = null, Guid? TargetAreaId = null, DateTime? MoltingReviewExpiresAt = null);
+    Guid? TargetId = null, Guid? TargetAreaId = null, DateTime? MoltingReviewExpiresAt = null)
+{
+    public string? AreaCode { get; init; }
+    public string? SourceLabel { get; init; }
+    public string? Severity { get; init; }
+    public string? AlertStatus { get; init; }
+    public bool? RequiresSourceVerification { get; init; }
+    public bool? CanNavigate { get; init; }
+}
+
+// Preserve the existing data array for clients of /notifications/me.
+public sealed class NotificationPageResponse : Common.ApiResponse<IEnumerable<NotificationDto>>
+{
+    public int UnreadCount { get; init; }
+    public bool HasMore { get; init; }
+    public int Page { get; init; }
+}
 
 public record RejectMoltingNotificationRequest(Guid CrabId);
 public record ConfirmMoltingNotificationRequest(Guid CrabId, string Condition);

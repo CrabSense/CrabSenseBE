@@ -424,7 +424,8 @@ public partial class NotificationService : INotificationService
                         TypeCode = code,
                         TargetType = targetType,
                         TargetId = targetId,
-                        TargetAreaId = targetId.HasValue ? areaId : null,
+                        // Farm inbox also needs the originating area for events without a workflow target.
+                        TargetAreaId = targetId.HasValue || user.Role == UserRole.FarmAdministrator ? areaId : null,
                         Title = title,
                         Body = body,
                         Channel = createInApp ? "in_app" : "delivery",
@@ -721,33 +722,7 @@ public partial class NotificationService : INotificationService
                 && alert.IncidentType == "crab_molting"
                 && alert.SourceType == "Box",
             ct);
-        var alertBoxes = new List<(Guid Id, Guid BoxId)>();
-        foreach (var alert in alerts)
-        {
-            if (Guid.TryParse(alert.SourceId, out var boxId))
-                alertBoxes.Add((alert.Id, boxId));
-        }
-        var boxIds = alertBoxes.Select(item => item.BoxId).Distinct().ToList();
-        if (boxIds.Count == 0)
-            return new Dictionary<Guid, string>();
-
-        var detections = await _uow.AiDetections.FindAsync(
-            detection => detection.BoxId.HasValue
-                && boxIds.Contains(detection.BoxId.Value)
-                && detection.Status == "completed"
-                && detection.DetectionType == "molt",
-            ct);
-        var imageByBox = detections
-            .Where(detection => !string.IsNullOrWhiteSpace(detection.ImagePath)
-                && detection.ResultJson?.Contains("annotatedImageUrl", StringComparison.Ordinal) == true)
-            .GroupBy(detection => detection.BoxId!.Value)
-            .ToDictionary(
-                group => group.Key,
-                group => $"/ai/detections/{group.OrderByDescending(detection => detection.DetectedAt).First().Id}/image");
-
-        return alertBoxes
-            .Where(item => imageByBox.ContainsKey(item.BoxId))
-            .ToDictionary(item => item.Id, item => imageByBox[item.BoxId]);
+        return await MoltingEvidence.ForAlertsAsync(_uow, alerts, ct);
     }
 
     private static NotificationDto Map(Notification notification, string? evidenceImageUrl) =>

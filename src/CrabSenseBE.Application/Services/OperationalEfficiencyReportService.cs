@@ -6,9 +6,7 @@ using CrabSenseBE.Application.Common;
 namespace CrabSenseBE.Application.Services;
 
 /// <summary>
-/// Current recorded status of crabs stocked during the selected UTC calendar
-/// period, scoped by current assigned box; not a historical as-of report.
-/// Rates use the same nonempty cohort denominator. No inferred health score.
+/// The web farm calendar uses the same physical allocation history as Dashboard KPIs.
 /// </summary>
 public class OperationalEfficiencyReportService
     : IOperationalEfficiencyReportService
@@ -46,14 +44,13 @@ public class OperationalEfficiencyReportService
 
         // Dùng cùng phạm vi khu/lô và cùng cohort-sự kiện với KPI Dashboard.
         var areaIds = await _areas.AreasAsync(filter.FarmingAreaId, cancellationToken);
-        var periodStartUtc = filter.FromDate?.Date;
-        var periodEndUtc = filter.ToDate?.Date.AddDays(1);
+        var (periodStartUtc, periodEndUtc) = new ReportCalendar(filter.FarmCalendar).Bounds(filter.FromDate, filter.ToDate);
         var kpi = await _kpi.CalculateAsync(
             areaIds,
             periodStartUtc,
             periodEndUtc,
             filter.CrabLotId,
-            cancellationToken);
+            cancellationToken, farmCalendar: filter.FarmCalendar, summaryOnly: true);
         var aliveRate = kpi.TotalCrabs == 0
             ? (decimal?)null
             : decimal.Round(kpi.AliveCrabs * 100m / kpi.TotalCrabs, 2);
@@ -81,6 +78,8 @@ public class OperationalEfficiencyReportService
             CohortBasis: "dashboard-kpi-event-cohort-v1",
             SurvivalCrabs: kpi.SurvivalCrabs,
             TotalHarvestWeightKg: kpi.Summary.TotalHarvestWeightKg,
-            MoltingAmongHarvestedRate: kpi.Summary.MoltingAmongHarvestedRate);
+            MoltingAmongHarvestedRate: kpi.Summary.MoltingAmongHarvestedRate,
+            PendingReconciliationCount: kpi.PendingReconciliationCount,
+            MissingWeightCount: kpi.MissingWeightCount);
     }
 }

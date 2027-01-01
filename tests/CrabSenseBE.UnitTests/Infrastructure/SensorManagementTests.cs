@@ -4,6 +4,7 @@ using CrabSenseBE.Application.DTOs.IoT;
 using CrabSenseBE.Application.Interfaces;
 using CrabSenseBE.Application.Services;
 using CrabSenseBE.Domain.Entities;
+using CrabSenseBE.Domain.Enums;
 using CrabSenseBE.Domain.Interfaces;
 using CrabSenseBE.Infrastructure.Persistence;
 using CrabSenseBE.Infrastructure.Repositories;
@@ -76,7 +77,7 @@ public sealed class SensorManagementTests
     public async Task Disabled_or_missing_port_cannot_ingest_and_backfill_does_not_drive_automation()
     {
         await using var db=Db();
-        var d=new Device{DeviceCode="esp",CapabilityVersion=1};
+        var d=new Device{DeviceCode="CrabSense-SIM1",CapabilityVersion=1,Status=DeviceStatus.Offline,IpAddress="192.168.137.224"};
         var p=new ControllerPort{DeviceId=d.Id,PortCode="P1",PortType="ANALOG_INPUT",Gpio=34,ConfigVersion=1,IsPresent=true,SensorCode="ph"};
         var s=new Sensor{DeviceId=d.Id,ControllerPortId=p.Id,SensorCode="ph",SensorType="pH",Unit="pH",IsActive=false};
         db.Devices.Add(d);db.ControllerPorts.Add(p);db.Sensors.Add(s);await db.SaveChangesAsync();
@@ -88,10 +89,16 @@ public sealed class SensorManagementTests
         Assert.Equal(409,(await Assert.ThrowsAsync<AppException>(()=>service.IngestSensorDataAsync(req,d.Id,d.DeviceCode))).StatusCode);
         p.IsPresent=true;await db.SaveChangesAsync();
         Assert.Equal(400,(await Assert.ThrowsAsync<AppException>(()=>service.IngestSensorDataAsync(req with {Unit="mg/L"},d.Id,d.DeviceCode))).StatusCode);
-        await service.IngestSensorDataAsync(req with{MeasuredAt=DateTime.UtcNow.AddHours(-2)},d.Id,d.DeviceCode);
+        await service.IngestSensorDataAsync(req with{MeasuredAt=DateTime.UtcNow.AddHours(-2),IpAddress="192.168.137.225"},d.Id,d.DeviceCode);
         Assert.Equal("Backfill",(await db.WaterMeasurements.SingleAsync()).DataQuality);
         Assert.Null(s.LastSeenAt);
+        Assert.Null(d.LastSeenAt);
+        Assert.Equal(DeviceStatus.Offline,d.Status);
+        Assert.Equal("192.168.137.224",d.IpAddress);
         flow.Verify(x=>x.ApplyAutoRelaysAsync(It.IsAny<Guid>(),It.IsAny<CancellationToken>()),Times.Never);
+        await service.IngestSensorDataAsync(req with {MeasuredAt=DateTime.UtcNow},d.Id,d.DeviceCode);
+        Assert.NotNull(d.LastSeenAt);
+        Assert.Equal(DeviceStatus.Online,d.Status);
     }
     [Fact]
     public async Task Register_port_and_configuration_with_manual_calibration_are_persisted()

@@ -12,7 +12,16 @@ public record BoxWaterSnapshotDto(
 public record BoxDeviceSnapshotDto(
     bool IsOnline,
     int OnlineCount,
-    int TotalCount);
+    int TotalCount,
+    int OfflineCount = 0,
+    int UnknownCount = 0,
+    int MaintenanceCount = 0,
+    int ErrorCount = 0)
+{
+    public bool? IsOffline => TotalCount == 0 ? null : OnlineCount > 0 ? false :
+        OfflineCount == TotalCount ? true : null;
+    public double? OnlinePercentage => TotalCount == 0 ? null : Math.Round(OnlineCount * 100d / TotalCount, 1);
+}
 
 /// <summary>Assessment fields are null until verified provenance is available.</summary>
 public record BoxHealthScoreDto(

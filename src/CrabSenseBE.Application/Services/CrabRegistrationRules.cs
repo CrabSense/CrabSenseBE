@@ -7,6 +7,9 @@ namespace CrabSenseBE.Application.Services;
 
 internal static class CrabRegistrationRules
 {
+    // Row capacity counts boxes. Each individual box accommodates one crab.
+    internal const int BoxCapacity = 1;
+
     internal static void ValidateMeasurements(decimal? weight, decimal? width, decimal? length)
     {
         if (weight is null or <= 0)

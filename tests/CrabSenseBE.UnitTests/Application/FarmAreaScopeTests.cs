@@ -669,6 +669,7 @@ uow.SetupAuthorizationGraph(
         uow.Setup(x => x.Sensors).Returns(RepositoryWithAll(
             new Sensor { Id = sensorA, WaterSystemId = systemA, SensorType = "Temperature", Unit = "°C" },
             new Sensor { Id = sensorB, WaterSystemId = systemB, SensorType = "Temperature", Unit = "°C", MaxThreshold = 25 }).Object);
+        uow.Setup(x => x.DeviceMonitoringPolicies).Returns(RepositoryWithAll<DeviceMonitoringPolicy>().Object);
         uow.Setup(x => x.Devices).Returns(RepositoryWithAll(
             new Device { Id = Guid.NewGuid(), FarmingAreaId = b, Status = DeviceStatus.Online },
             new Device { Id = Guid.NewGuid(), Status = DeviceStatus.Online }).Object);

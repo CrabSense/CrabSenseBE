@@ -120,7 +120,10 @@ public sealed class AuthorizationCoordinationMiddleware
             new NpgsqlConnection(
                 connectionOptions.ConnectionString);
 
+        var openStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         await connection.OpenAsync(ct);
+        if (context.Features.Get<DashboardTiming>() is { } timing)
+            timing.OpenMs = System.Diagnostics.Stopwatch.GetElapsedTime(openStarted).TotalMilliseconds;
 
         await using var transaction =
             await connection.BeginTransactionAsync(ct);
@@ -259,34 +262,15 @@ private static bool IsSelfSessionRevocation(
         bool exclusive,
         CancellationToken ct)
     {
-        await using (
-            var timeoutCommand =
-                new NpgsqlCommand(
-                    "SET LOCAL lock_timeout = '5s'",
-                    connection,
-                    transaction))
-        {
-            await timeoutCommand.ExecuteNonQueryAsync(ct);
-        }
-
-        var sql = exclusive
+        // Execute in order on the same transaction, with one network round trip.
+        await using var batch = new NpgsqlBatch(connection, transaction);
+        batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL lock_timeout = '5s'"));
+        var acquire = new NpgsqlBatchCommand(exclusive
             ? "SELECT pg_advisory_xact_lock(@ns, @key)"
-            : "SELECT pg_advisory_xact_lock_shared(@ns, @key)";
-
-        await using var command =
-            new NpgsqlCommand(
-                sql,
-                connection,
-                transaction);
-
-        command.Parameters.AddWithValue(
-            "ns",
-            LockNamespace);
-
-        command.Parameters.AddWithValue(
-            "key",
-            AuthorizationLockKey);
-
-        await command.ExecuteNonQueryAsync(ct);
+            : "SELECT pg_advisory_xact_lock_shared(@ns, @key)");
+        acquire.Parameters.AddWithValue("ns", LockNamespace);
+        acquire.Parameters.AddWithValue("key", AuthorizationLockKey);
+        batch.BatchCommands.Add(acquire);
+        await batch.ExecuteNonQueryAsync(ct);
     }
 }

@@ -32,8 +32,8 @@ public class HarvestReportService : IHarvestReportService
 
         // Ngày của báo cáo lọc sự kiện thu hoạch; khu/lô được xác thực theo phạm vi quyền.
         var areaIds = await _areas.AreasAsync(filter.FarmingAreaId, cancellationToken);
-        var periodStartUtc = filter.FromDate?.Date;
-        var periodEndUtc = filter.ToDate?.Date.AddDays(1);
+        var calendar = new ReportCalendar(filter.FarmCalendar);
+        var (periodStartUtc, periodEndUtc) = calendar.Bounds(filter.FromDate, filter.ToDate);
 
         // 1. Lấy các phiếu thu hoạch đã hoàn thành
         var completedVouchers =
@@ -100,7 +100,7 @@ public class HarvestReportService : IHarvestReportService
         // 4. Thống kê theo ngày
         var voucherDateById = vouchers.ToDictionary(
         voucher => voucher.Id,
-        voucher => voucher.HarvestDate.Date);
+        voucher => calendar.Day(voucher.HarvestDate));
 
         List<HarvestByDateDto> byDate;
 
@@ -119,7 +119,7 @@ public class HarvestReportService : IHarvestReportService
         }
         else
         {
-            byDate = vouchers.GroupBy(voucher => voucher.HarvestDate.Date)
+            byDate = vouchers.GroupBy(voucher => calendar.Day(voucher.HarvestDate))
                     .OrderBy(group => group.Key)
                     .Select(group => new HarvestByDateDto
                     {
@@ -159,7 +159,7 @@ public class HarvestReportService : IHarvestReportService
             periodStartUtc,
             periodEndUtc,
             filter.CrabLotId,
-            cancellationToken);
+            cancellationToken, farmCalendar: filter.FarmCalendar);
         var kpiTrend = kpi.Trend
             .Where(item => item.HarvestedCrabs > 0 || item.HarvestWeightKg > 0m)
             .Select(item => new HarvestByDateDto
@@ -196,6 +196,7 @@ public class HarvestReportService : IHarvestReportService
             TotalQuantity = kpi.HarvestedCrabs,
 
             TotalWeightKg = kpi.Summary.TotalHarvestWeightKg,
+            MissingWeightCount = kpi.MissingWeightCount,
 
             ByDate = kpiTrend,
 
@@ -230,22 +231,18 @@ public class HarvestReportService : IHarvestReportService
         IEnumerable<Domain.Entities.HarvestVoucher> vouchers = await LimitVouchersAsync(
             completedVouchers.ToList(), filter.FarmingAreaId, cancellationToken);
 
-        // Lọc từ ngày bắt đầu.
-        if (filter.FromDate.HasValue)
+        var calendar = new ReportCalendar(filter.FarmCalendar);
+        var (from, until) = calendar.Bounds(filter.FromDate, filter.ToDate);
+        if (from is DateTime fromDate)
         {
-            var fromDate = filter.FromDate.Value.Date;
-
             vouchers = vouchers.Where(voucher =>
                 voucher.HarvestDate >= fromDate);
         }
 
         // Lọc đến ngày kết thúc.
         // Dùng mốc ngày kế tiếp để bao phủ toàn bộ ngày ToDate.
-        if (filter.ToDate.HasValue)
+        if (until is DateTime toDateExclusive)
         {
-            var toDateExclusive =
-                filter.ToDate.Value.Date.AddDays(1);
-
             vouchers = vouchers.Where(voucher =>
                 voucher.HarvestDate < toDateExclusive);
         }
@@ -290,7 +287,7 @@ public class HarvestReportService : IHarvestReportService
         // Gom sản lượng theo ngày, tuần hoặc tháng.
         var byPeriod = voucherList
             .GroupBy(voucher =>
-                GetPeriodStart(voucher.HarvestDate, filter.Period))
+                GetPeriodStart(calendar.Day(voucher.HarvestDate), filter.Period))
             .OrderBy(group => group.Key)
             .Select(group =>
             {
