@@ -99,6 +99,7 @@ public static class DependencyInjection
         services.AddHostedService<WaterAnalysisProgressHostedService>();
         services.AddScoped<AreaInspectionReminderService>();
         services.AddHostedService<AreaInspectionReminderWorker>();
+        services.AddHostedService<StockingStartReminderWorker>();
         services.AddHostedService<FrozenMonthReminderWorker>();
         services.AddHostedService<FrozenInboundReminderWorker>();
         services.AddHostedService<FrozenDispatchReminderWorker>();

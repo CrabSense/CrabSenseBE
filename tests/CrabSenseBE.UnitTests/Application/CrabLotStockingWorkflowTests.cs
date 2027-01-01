@@ -686,6 +686,11 @@ public async Task
                 task.AssignmentId ==
                 originalAssignmentId);
 
+    var matchingLotTasks = await fixture.Service.GetStockingTasksAsync(lotId: lot.Id);
+    matchingLotTasks.Data.Should().ContainSingle(task => task.AssignmentId == originalAssignmentId);
+    var otherLotTasks = await fixture.Service.GetStockingTasksAsync(lotId: Guid.NewGuid());
+    otherLotTasks.Data.Should().BeEmpty();
+
     // Replacement Staff must not have access
     // before the reassignment takes effect.
     fixture.UseActor(fixture.StaffB);
@@ -2492,7 +2497,8 @@ public async Task
     [Fact]
     public async Task StockingTeam_SharedTargetAndRevocation()
     {
-        var f = new Fixture();
+        var notifications = new Mock<INotificationService>();
+        var f = new Fixture(notifications.Object);
         f.MoveStaffBToAreaA();
         f.UseActor(f.ResponsibleManager);
         var request = f.CreateAssignRequest(f.StaffA, f.AreaA);
@@ -2503,9 +2509,30 @@ public async Task
         assignment.HasActiveStaff(f.StaffB.Id).Should().BeTrue();
         f.UseActor(f.StaffB);
         await f.Service.StartStockingAsync(f.Lot.Id, f.CreateStartRequest());
+        notifications.Verify(service => service.NotifyAsync(
+            NotificationTypeCodes.CrabLotStockingStarted,
+            It.IsAny<string>(),
+            null,
+            f.AreaA.Id,
+            null,
+            It.Is<IReadOnlyDictionary<string, string?>>(tokens =>
+                tokens["targetType"] == "crab_lot_stocking_assignment" &&
+                tokens["targetId"] == assignment.Id.ToString()),
+            CancellationToken.None,
+            It.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 1 && ids.Contains(f.StaffA.Id))),
+            Times.Once);
         var registration = f.CreateRegistrationRequest();
         f.SetLastImageOwner(f.StaffB.Id);
         await f.Service.RegisterCrabsAsync(f.Lot.Id, registration);
+        notifications.Verify(service => service.NotifyAsync(
+            NotificationTypeCodes.CrabLotStockingProgressUpdated,
+            It.IsAny<string>(), null, f.AreaA.Id, null,
+            It.Is<IReadOnlyDictionary<string, string?>>(tokens =>
+                tokens["targetType"] == "crab_lot_stocking_assignment" &&
+                tokens["targetId"] == assignment.Id.ToString()),
+            CancellationToken.None,
+            It.Is<IReadOnlyCollection<Guid>>(ids => ids.Count == 1 && ids.Contains(f.StaffA.Id))),
+            Times.Once);
         f.UseActor(f.ResponsibleManager);
         await f.Service.UpdateStockingTeamAsync(f.Lot.Id, new UpdateStockingTeamRequest
         {
@@ -2518,6 +2545,84 @@ public async Task
         var denied = await Assert.ThrowsAsync<AppException>(() =>
             f.Service.RegisterCrabsAsync(f.Lot.Id, f.CreateRegistrationRequest()));
         denied.StatusCode.Should().Be(403);
+    }
+
+    [Fact]
+    public async Task ManagerCanExecuteOnlyOwnAssignedAreaAndConfirmShortfall()
+    {
+        var f = new Fixture();
+        f.UseActor(f.ResponsibleManager);
+        f.SelectStockingArea(f.AreaA.Id);
+        await f.Service.AssignStockingAsync(f.Lot.Id,
+            f.CreateAssignRequest(f.ResponsibleManager, f.AreaA));
+
+        f.SelectStockingArea(f.AreaB.Id);
+        var denied = await Assert.ThrowsAsync<AppException>(() =>
+            f.Service.StartStockingAsync(f.Lot.Id, f.CreateStartRequest()));
+        denied.StatusCode.Should().Be(403);
+
+        f.SelectStockingArea(f.AreaA.Id);
+        var started = await f.Service.StartStockingAsync(f.Lot.Id, f.CreateStartRequest());
+        started.Success.Should().BeTrue();
+        var request = f.CreateRegistrationRequest();
+        f.SetLastImageOwner(f.ResponsibleManager.Id);
+        var registered = await f.Service.RegisterCrabsAsync(f.Lot.Id, request);
+        registered.Success.Should().BeTrue();
+        var assignment = f.StockingAssignments.Single();
+
+        await f.Service.ReportStockingShortfallAsync(f.Lot.Id, assignment.TargetQuantity - 1, "Cua chet", default,
+            f.Lot.ConcurrencyVersion, assignment.ConcurrencyVersion);
+        var pending = await f.Service.GetStockingShortfallsAsync(f.Lot.Id, f.AreaA.Id, default);
+        pending.Data.Should().BeEmpty();
+        var history = await f.Service.GetStockingShortfallHistoryAsync(f.Lot.Id, f.AreaA.Id, default);
+        history.Data.Should().ContainSingle().Which.TargetQuantity.Should().Be(1);
+
+        await f.Service.CompleteStockingAreaAsync(f.Lot.Id, f.Lot.ConcurrencyVersion,
+            assignment.ConcurrencyVersion);
+        assignment.Status.Should().Be(CrabLotStockingAssignmentStatus.Completed);
+        f.Lot.Status.Should().Be(CrabLotStatuses.Completed);
+    }
+
+    [Theory]
+    [InlineData(9, false, false)]
+    [InlineData(11, false, true)]
+    [InlineData(11, true, false)]
+    public async Task ManagerTakeoverRequiresTenMinutesAndUnstartedArea(
+        int elapsedMinutes, bool started, bool allowed)
+    {
+        var f = new Fixture();
+        await f.AssignToStaffAAsync();
+        var assignment = f.StockingAssignments.Single();
+        assignment.CreatedAt = DateTime.UtcNow.AddMinutes(-20);
+        typeof(CrabLotStockingAssignment).GetProperty(nameof(assignment.AssignedAt))!
+            .SetValue(assignment, DateTime.UtcNow.AddMinutes(-elapsedMinutes));
+        if (started)
+        {
+            f.UseActor(f.StaffA);
+            await f.Service.StartStockingAsync(f.Lot.Id, f.CreateStartRequest());
+        }
+
+        f.UseActor(f.ResponsibleManager);
+        var request = new UpdateStockingTeamRequest
+        {
+            FarmingAreaId = f.AreaA.Id,
+            StaffUserIds = [f.ResponsibleManager.Id],
+            ExpectedLotVersion = f.Lot.ConcurrencyVersion,
+            ExpectedAssignmentVersion = assignment.ConcurrencyVersion
+        };
+        if (allowed)
+        {
+            await f.Service.UpdateStockingTeamAsync(f.Lot.Id, request);
+            assignment.HasActiveStaff(f.ResponsibleManager.Id).Should().BeTrue();
+            assignment.HasActiveStaff(f.StaffA.Id).Should().BeFalse();
+        }
+        else
+        {
+            var denied = await Assert.ThrowsAsync<AppException>(() =>
+                f.Service.UpdateStockingTeamAsync(f.Lot.Id, request));
+            denied.StatusCode.Should().Be(409);
+            assignment.HasActiveStaff(f.StaffA.Id).Should().BeTrue();
+        }
     }
 
     private sealed class Fixture
@@ -2645,7 +2750,7 @@ public async Task
         public int TargetQuantity =>
             AcceptedReport.ActualLiveQuantity;
 
-        public Fixture()
+        public Fixture(INotificationService? notifications = null)
         {
             var inspectedAt =
                 DateTime.UtcNow.AddMinutes(-10);
@@ -2927,9 +3032,16 @@ public async Task
             UnitOfWork.SetupSerializableExecution<
                 ApiResponse<CrabLotRegistrationResultDto>>();
 
+            UnitOfWork.SetupSerializableExecution<ApiResponse<(CrabLotStockingService.ShortfallReport,
+                Guid, Guid, string, bool)>>();
+            UnitOfWork.SetupSerializableExecution<ApiResponse<(bool, Guid, Guid, string)>>();
+            UnitOfWork.SetupSerializableExecution<
+                ApiResponse<IReadOnlyList<CrabLotStockingService.ShortfallHistoryEntry>>>();
+
             Service = new CrabLotStockingService(
                 UnitOfWork.Object,
-                _currentUser.Object);
+                _currentUser.Object,
+                notifications);
         }
 
         private AppUser CreateStaff()
@@ -3024,6 +3136,9 @@ public async Task
                 });
             }
         }
+
+        public void SelectStockingArea(Guid areaId) =>
+            _currentUser.SetupGet(x => x.StockingAreaId).Returns(areaId);
 
         public void UseActor(AppUser actor)
         {

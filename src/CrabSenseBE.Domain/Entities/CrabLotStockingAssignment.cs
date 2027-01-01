@@ -71,7 +71,7 @@ public class CrabLotStockingAssignment : BaseEntity
         EnsureResponsibleManager(managerId);
         if (Status is not (CrabLotStockingAssignmentStatus.Assigned or CrabLotStockingAssignmentStatus.InProgress))
             throw new InvalidOperationException("Không thể đổi nhân viên khi đang duyệt hoặc đã hoàn tất.");
-        if (staffIds.Any(id => id == Guid.Empty || id == managerId) || staffIds.Distinct().Count() != staffIds.Length)
+        if (staffIds.Any(id => id == Guid.Empty) || staffIds.Distinct().Count() != staffIds.Length)
             throw new ArgumentException("Danh sách nhân viên không hợp lệ.");
         ValidateMutationTimestamp(at, nameof(at));
         if (changeLead && staffIds.Length > 0 && !staffIds.Contains(AssignedStaffUserId))
@@ -80,6 +80,8 @@ public class CrabLotStockingAssignment : BaseEntity
             AssignedStaffUserId = staffIds[0];
         }
         ActiveStaffUserIds = staffIds.ToArray();
+        if (Status == CrabLotStockingAssignmentStatus.Assigned)
+            AssignedAt = at;
         UpdatedAt = at;
         ConcurrencyVersion = GetNextConcurrencyVersion();
     }
@@ -89,7 +91,7 @@ public class CrabLotStockingAssignment : BaseEntity
         if (Status != CrabLotStockingAssignmentStatus.Assigned || ConcurrencyVersion != 0 ||
             ActiveStaffUserIds is not null || staffIds.Length == 0 ||
             staffIds[0] != AssignedStaffUserId ||
-            staffIds.Any(id => id == Guid.Empty || id == AssignedByUserId) ||
+            staffIds.Any(id => id == Guid.Empty) ||
             staffIds.Distinct().Count() != staffIds.Length)
             throw new ArgumentException("Danh sách nhân viên không hợp lệ.");
         ActiveStaffUserIds = staffIds.ToArray();
@@ -625,7 +627,6 @@ public void RecordRegistration(
             FarmingAreaId == Guid.Empty ||
             AssignedByUserId == Guid.Empty ||
             AssignedStaffUserId == Guid.Empty ||
-            AssignedByUserId == AssignedStaffUserId ||
             TargetQuantity <= 0 ||
             ConcurrencyVersion < 0L ||
             !IsValidUtcTimestamp(AssignedAt) ||
@@ -670,7 +671,6 @@ private void EnsureActiveRegistrationState(CrabLot lot)
         FarmingAreaId == Guid.Empty ||
         AssignedByUserId == Guid.Empty ||
         AssignedStaffUserId == Guid.Empty ||
-        AssignedByUserId == AssignedStaffUserId ||
         TargetQuantity <= 0 ||
         ConcurrencyVersion < 0L)
     {
@@ -791,13 +791,6 @@ private void EnsureActiveRegistrationState(CrabLot lot)
             staffUserId,
             nameof(staffUserId));
 
-        if (managerUserId == staffUserId)
-        {
-            throw new ArgumentException(
-                "The assigned Staff must differ " +
-                "from the responsible Manager.",
-                nameof(staffUserId));
-        }
     }
 
     private static void ValidateRequiredIdentifier(
@@ -954,7 +947,6 @@ private void EnsureActiveRegistrationState(CrabLot lot)
             FarmingAreaId == Guid.Empty ||
             AssignedByUserId == Guid.Empty ||
             AssignedStaffUserId == Guid.Empty ||
-            AssignedByUserId == AssignedStaffUserId ||
             TargetQuantity <= 0 ||
             ConcurrencyVersion < 0L)
         {

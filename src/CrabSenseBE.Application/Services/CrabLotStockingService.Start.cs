@@ -21,7 +21,7 @@ public sealed partial class CrabLotStockingService
     /// Starting stocking does not reserve physical boxes
     /// or register individual crabs.
     /// </summary>
-    public Task<ApiResponse<CrabLotStockingOperationDto>>
+    public async Task<ApiResponse<CrabLotStockingOperationDto>>
         StartStockingAsync(
             Guid crabLotId,
             StartCrabLotStockingRequest request,
@@ -45,13 +45,26 @@ public sealed partial class CrabLotStockingService
                 .RequireExpectedAssignmentVersion(
                     request.ExpectedAssignmentVersion);
 
-        return ExecuteStockingMutationAsync(
+        Guid? startedBy = null;
+        var response = await ExecuteStockingMutationAsync(
             transactionCt => StartStockingCoreAsync(
                 crabLotId,
                 expectedLotVersion,
                 expectedAssignmentVersion,
+                actorId => startedBy = actorId,
                 transactionCt),
             ct);
+
+        if (startedBy is Guid actorId && response.Data is { } operation)
+        {
+            await NotifyStockingTeammatesAsync(
+                NotificationTypeCodes.CrabLotStockingStarted,
+                $"Lô {operation.LotCode} đã bắt đầu thả cua.",
+                operation.Assignment.Id, operation.Assignment.FarmingAreaId,
+                operation.Assignment.ActiveStaffUserIds, actorId);
+        }
+
+        return response;
     }
 
     /// <summary>
@@ -67,6 +80,7 @@ public sealed partial class CrabLotStockingService
             Guid crabLotId,
             uint expectedLotVersion,
             long expectedAssignmentVersion,
+            Action<Guid> recordStartedBy,
             CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -332,6 +346,7 @@ public sealed partial class CrabLotStockingService
 
         // The enclosing UnitOfWork must successfully
         // commit before returning the operation response.
+        recordStartedBy(staffContext.Staff.Id);
         return CreateOperationResponse(
             lot: lot,
             assignment: assignment,

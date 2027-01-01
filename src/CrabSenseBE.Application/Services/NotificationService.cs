@@ -308,10 +308,13 @@ public partial class NotificationService : INotificationService
         if (critical) roles = [UserRole.FarmAdministrator, UserRole.FarmManager, UserRole.FarmStaff];
         if (code == NotificationTypeCodes.CrabMolting ||
             code == NotificationTypeCodes.CrabLotAreaInspectionOverdue ||
+            code == NotificationTypeCodes.CrabLotStockingOverdue ||
             code == NotificationTypeCodes.CrabLotInspectionReportSubmitted) roles = [UserRole.FarmManager];
         if (code is NotificationTypeCodes.CrabLotInspectionReportApproved or
             NotificationTypeCodes.CrabLotInspectionReportRejected or
-            NotificationTypeCodes.HarvestInboundRejected) roles = [UserRole.FarmStaff];
+            NotificationTypeCodes.HarvestInboundRejected or
+            NotificationTypeCodes.CrabLotStockingStarted or
+            NotificationTypeCodes.CrabLotStockingProgressUpdated) roles = [UserRole.FarmStaff];
         var equipmentDisconnect = NotificationTypeCodes.EquipmentDisconnectTypes.Contains(code);
         if (equipmentDisconnect) roles = [UserRole.FarmAdministrator];
         if (code is NotificationTypeCodes.RailCaptureFailed or NotificationTypeCodes.RailAiFailed)
@@ -337,7 +340,11 @@ public partial class NotificationService : INotificationService
         }
 
         var values = BuildTokens(code, message, severity, tokens);
-        var title = code == NotificationTypeCodes.CrabLotStockingCompleted
+        var title = code == NotificationTypeCodes.CrabLotStockingOverdue
+            ? "Nhắc bắt đầu thả cua"
+            : code == NotificationTypeCodes.CrabLotStockingStarted
+            ? "Khu đã bắt đầu thả cua"
+            : code == NotificationTypeCodes.CrabLotStockingCompleted
             ? (tokens?.GetValueOrDefault("lotCompleted") == "false"
                 ? $"{tokens.GetValueOrDefault("areaName") ?? "Khu được phân công"} đã hoàn thành thả cua"
                 : Render(defaults?.TitleTemplate ?? "Lô {lotCode} đã phân hộp xong", values))
@@ -366,6 +373,8 @@ public partial class NotificationService : INotificationService
             string.IsNullOrWhiteSpace(defaults?.BodyTemplate) ? "{message}" : defaults!.BodyTemplate!, values);
 
         var channelCodes = SplitCsv(defaults?.ChannelCodes ?? _fallback.FallbackChannels);
+        if (code == NotificationTypeCodes.CrabLotStockingProgressUpdated)
+            channelCodes = channelCodes.Where(channel => channel == "push").ToArray();
         var channels = (await _uow.NotificationChannels.FindAsync(
             c => c.IsEnabled && channelCodes.Contains(c.ChannelCode), ct)).ToList();
         var desktopOnly = code == NotificationTypeCodes.CrabMolting;
@@ -742,6 +751,13 @@ public partial class NotificationService : INotificationService
             ["targetId"] = notification?.TargetId?.ToString() ?? "",
             ["targetAreaId"] = notification?.TargetAreaId?.ToString() ?? ""
         };
+        if (notification?.TypeCode == NotificationTypeCodes.CrabLotStockingProgressUpdated)
+        {
+            data["syncOnly"] = "true";
+            if (token.DeviceId?.StartsWith(PushPrefix, StringComparison.Ordinal) == true)
+                data["binding"] = token.DeviceId;
+            return new { message = new { token = token.Token, data } };
+        }
         // Android automatically displays notification payloads before Dart can
         // reject stale deliveries. Bound installations verify data-only messages.
         if (token.Platform == "android" && token.DeviceId?.StartsWith(PushPrefix, StringComparison.Ordinal) == true)

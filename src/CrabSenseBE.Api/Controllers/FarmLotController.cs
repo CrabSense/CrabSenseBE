@@ -420,7 +420,7 @@ public async Task<IActionResult> GetInspectionTasks(
     /// individual crab registration records.
     /// </remarks>
     [HttpPost("{id:guid}/stocking/start")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     [Consumes("application/json")]
     [ProducesResponseType(
         typeof(ApiResponse<CrabLotStockingOperationDto>),
@@ -468,7 +468,7 @@ public async Task<IActionResult> GetInspectionTasks(
 /// the stocking assignment.
 /// </remarks>
 [HttpPost("{id:guid}/stocking/register")]
-[Authorize(Roles = AppRoles.FarmStaff)]
+[Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
 [Consumes("application/json")]
 [ProducesResponseType(
     typeof(ApiResponse<CrabLotRegistrationResultDto>),
@@ -495,20 +495,20 @@ public async Task<IActionResult> RegisterStockingCrabs(
 
 
     [HttpPost("{id:guid}/stocking/box-hold")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     public async Task<IActionResult> HoldStockingBoxes(Guid id,
         [FromBody] HoldStockingBoxesRequest request,
         [FromServices] ICrabLotStockingService service, CancellationToken ct) =>
         Ok(await service.HoldBoxesAsync(id, request, ct));
 
     [HttpDelete("stocking/box-hold/{holdId:guid}")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     public async Task<IActionResult> ReleaseStockingBoxes(Guid holdId,
         [FromServices] ICrabLotStockingService service, CancellationToken ct) =>
         Ok(await service.ReleaseBoxHoldAsync(holdId, ct));
 
     [HttpPost("{id:guid}/stocking/complete-area")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     public async Task<IActionResult> CompleteStockingArea(Guid id,
         [FromBody] CompleteStockingAreaRequest request,
         [FromServices] ICrabLotStockingService stockingService, CancellationToken ct)
@@ -521,11 +521,12 @@ public async Task<IActionResult> RegisterStockingCrabs(
     }
 
     [HttpPost("{id:guid}/stocking/shortfall")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
+    [Authorize(Roles = AppRoles.FarmStaff + "," + AppRoles.FarmManager)]
     public async Task<IActionResult> ReportStockingShortfall(Guid id,
         [FromBody] StockingShortfallRequest request,
         [FromServices] ICrabLotStockingService stockingService, CancellationToken ct)
-        => Ok(await stockingService.ReportStockingShortfallAsync(id, request.MissingQuantity, request.Reason, ct));
+        => Ok(await stockingService.ReportStockingShortfallAsync(id, request.MissingQuantity, request.Reason, ct,
+            request.ExpectedLotVersion, request.ExpectedAssignmentVersion));
 
     [HttpGet("{id:guid}/stocking/shortfalls/{areaId:guid}")]
     [Authorize(Roles = AppRoles.FarmManager)]
@@ -552,7 +553,8 @@ public async Task<IActionResult> RegisterStockingCrabs(
             id, areaId, reportId, lotVersion, assignmentVersion, ct));
     }
 
-    public sealed record StockingShortfallRequest(int MissingQuantity, string? Reason);
+    public sealed record StockingShortfallRequest(int MissingQuantity, string? Reason,
+        uint? ExpectedLotVersion = null, long? ExpectedAssignmentVersion = null);
 
     public sealed record CompleteStockingAreaRequest(uint? ExpectedLotVersion, long? ExpectedAssignmentVersion);
 
@@ -915,10 +917,11 @@ public async Task<IActionResult> RegisterStockingCrabs(
     public async Task<IActionResult> GetStockingTasks(
         [FromServices]
         ICrabLotStockingService stockingService,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromQuery] Guid? lotId = null)
     {
         var response =
-            await stockingService.GetStockingTasksAsync(ct);
+            await stockingService.GetStockingTasksAsync(ct, lotId);
 
         return Ok(response);
     }

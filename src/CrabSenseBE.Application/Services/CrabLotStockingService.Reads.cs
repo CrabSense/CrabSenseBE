@@ -118,12 +118,12 @@ var response =
     public Task<
         ApiResponse<IReadOnlyList<CrabLotStockingTaskDto>>>
         GetStockingTasksAsync(
-            CancellationToken ct = default)
+            CancellationToken ct = default, Guid? lotId = null)
     {
         ct.ThrowIfCancellationRequested();
 
         return ExecuteStockingReadAsync(
-            GetStockingTasksCoreAsync,
+            token => GetStockingTasksCoreAsync(lotId, token),
             ct);
     }
 
@@ -140,7 +140,7 @@ var response =
     private async Task<
         ApiResponse<IReadOnlyList<CrabLotStockingTaskDto>>>
         GetStockingTasksCoreAsync(
-            CancellationToken ct)
+            Guid? lotId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -183,6 +183,9 @@ var response =
                     "The current account cannot access " +
                     "stocking tasks.")
             };
+
+        if (lotId is Guid requestedLotId)
+            scopedAssignments = scopedAssignments.Where(assignment => assignment.CrabLotId == requestedLotId);
 
         // 3. Load only candidate identity information.
         //

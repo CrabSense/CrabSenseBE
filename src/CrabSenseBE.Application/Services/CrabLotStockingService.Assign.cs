@@ -190,6 +190,8 @@ public sealed partial class CrabLotStockingService
         if (staffIds.Length == 0 || staffIds[0] != staffUserId ||
             staffIds.Distinct().Count() != staffIds.Length)
             throw AppException.BadRequest("Danh sách nhân viên không hợp lệ.");
+        if (staffIds.Contains(managerContext.Manager.Id) && staffIds.Length != 1)
+            throw AppException.BadRequest("Hãy chọn tự thả cua hoặc phân công nhân viên.");
         foreach (var id in staffIds.Skip(1))
             await _authorizationGuard.RequireEligibleStaffAsync(managerContext, id, farmingAreaId, ct);
 

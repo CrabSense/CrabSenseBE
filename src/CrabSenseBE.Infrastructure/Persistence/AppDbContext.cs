@@ -1481,14 +1481,6 @@ public class AppDbContext : DbContext
                 "be",
                 table =>
                 {
-                    // The responsible Manager and assigned Staff
-                    // must represent different users.
-                    table.HasCheckConstraint(
-                        "CK_CrabLotStockingAssignments_ManagerStaff",
-                        """
-                        "AssignedByUserId" <> "AssignedStaffUserId"
-                        """.ReplaceLineEndings("\n"));
-
                     // Stocking cannot start before assignment.
                     table.HasCheckConstraint(
                         "CK_CrabLotStockingAssignments_StartTime",

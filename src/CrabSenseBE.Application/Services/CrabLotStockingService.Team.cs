@@ -34,6 +34,12 @@ public sealed partial class CrabLotStockingService
             foreach (var id in request.StaffUserIds)
                 await _authorizationGuard.RequireEligibleStaffAsync(context, id, request.FarmingAreaId, token);
             var old = assignment.ActiveStaffUserIds ?? [assignment.AssignedStaffUserId];
+            if (request.StaffUserIds.Contains(context.Manager.Id) && !old.Contains(context.Manager.Id))
+            {
+                if (request.StaffUserIds.Length != 1)
+                    throw AppException.BadRequest("Hãy chọn tự thả cua hoặc phân công nhân viên.");
+                EnsureManagerTakeoverAllowed(assignment, DateTime.UtcNow);
+            }
             added = request.StaffUserIds.Except(old).ToArray();
             removed = old.Except(request.StaffUserIds).ToArray();
             if (added.Length > 0 || removed.Length > 0)
@@ -67,5 +73,40 @@ public sealed partial class CrabLotStockingService
             }
         }
         return response;
+    }
+
+    private static void EnsureManagerTakeoverAllowed(
+        CrabSenseBE.Domain.Entities.CrabLotStockingAssignment assignment, DateTime now)
+    {
+        if (assignment.Status != CrabLotStockingAssignmentStatus.Assigned ||
+            assignment.StartedAt.HasValue)
+            throw AppException.Conflict("Khu đã bắt đầu thả cua.");
+        if (now - assignment.AssignedAt < TimeSpan.FromMinutes(10))
+            throw AppException.Conflict("Chỉ có thể tự thả cua sau 10 phút phân công.");
+    }
+
+    private async Task NotifyStockingTeammatesAsync(
+        string type, string message, Guid assignmentId, Guid areaId,
+        IReadOnlyCollection<Guid> staffIds, Guid actorId)
+    {
+        if (_notifications is null) return;
+        var teammates = staffIds.Where(id => id != actorId).ToArray();
+        if (teammates.Length == 0) return;
+
+        try
+        {
+            await _notifications.NotifyAsync(type, message, areaId: areaId,
+                tokens: new Dictionary<string, string?>
+                {
+                    ["targetType"] = "crab_lot_stocking_assignment",
+                    ["targetId"] = assignmentId.ToString()
+                },
+                ct: CancellationToken.None, recipientUserIds: teammates);
+        }
+        catch (Exception error)
+        {
+            _logger?.LogError(error, "Failed to notify stocking teammates of {EventType} for {AssignmentId}",
+                type, assignmentId);
+        }
     }
 }

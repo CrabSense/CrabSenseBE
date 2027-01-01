@@ -457,11 +457,23 @@ END $$;
     $historyResults = Join-Path $data "history-test-results"
     try {
         $env:CRABSENSE_SCOPED_HISTORY_TEST_DB = "Host=127.0.0.1;Port=$Port;Database=scoped_history_test;Username=postgres"
-        & dotnet test tests/CrabSenseBE.UnitTests/CrabSenseBE.UnitTests.csproj -c Release --filter "FullyQualifiedName~ScopedSensorHistoryPostgresTests" --logger "trx;LogFileName=scoped-history.trx" --results-directory $historyResults
+        & dotnet test tests/CrabSenseBE.UnitTests/CrabSenseBE.UnitTests.csproj -c Release `
+            --filter "FullyQualifiedName~ScopedSensorHistoryPostgresTests" `
+            --environment "CRABSENSE_SCOPED_HISTORY_TEST_DB=$env:CRABSENSE_SCOPED_HISTORY_TEST_DB" `
+            --logger "trx;LogFileName=scoped-history.trx" --results-directory $historyResults
         Assert-Exit "Scoped sensor history HTTP/PostgreSQL test failed"
         [xml]$report = Get-Content (Join-Path $historyResults "scoped-history.trx") -Raw
-        $results = @($report.TestRun.Results.UnitTestResult)
-        if ($results.Count -ne 1 -or $results[0].outcome -ne "Passed") { throw "Expected one executed and passed scoped history test, not a skip." }
+        $results = @($report.SelectNodes("//*[local-name()='UnitTestResult']"))
+        $passed = @($results | Where-Object {
+            $_.GetAttribute("testName") -eq "CrabSenseBE.UnitTests.Api.ScopedSensorHistoryPostgresTests.AuthenticatedIngestAndScopedHistoryUseMigratedPostgres" -and
+            $_.GetAttribute("outcome") -eq "Passed"
+        })
+        if ($results.Count -ne 1 -or $passed.Count -ne 1) {
+            $reported = @($results | ForEach-Object {
+                "$($_.GetAttribute('testName'))=$($_.GetAttribute('outcome'))"
+            }) -join ", "
+            throw "Expected one passed scoped history test. TRX outcomes: [$reported]."
+        }
         Write-Output "SCOPED_SENSOR_HISTORY_HTTP_POSTGRES_PASSED=1"
     }
     finally {
