@@ -775,6 +775,8 @@ public sealed partial class RailDesk
         => ChangeAsync(railId, manage: true,
             (rig, _) => rig.FinishHome(), ct, StampHomed, rackStep: RackStep.StandaloneOnly);
 
+    private const string ScheduledHomeReason = "Về gốc sau vòng chụp theo lịch.";
+
     private static void StampHomed(CameraRail rail)
     {
         rail.LastHomedAt = DateTime.UtcNow;
@@ -1497,7 +1499,9 @@ public sealed partial class RailDesk
             throw AppException.BadRequest(decision.Code);
         if (decision.Code == "homed")
         {
-            StampHomed(rail);
+            // The end-of-round home must not make boxes in that round eligible again.
+            if ((await OpenRunAsync(rail.Id, ct))?.Reason != ScheduledHomeReason)
+                StampHomed(rail);
             if (report.LimitsEnabled == true && report.MeasuredMaxX is >= 20 and <= 10000
                 && report.MeasuredMaxZ is >= 20 and <= 10000)
             {
@@ -1931,7 +1935,8 @@ public sealed partial class RailDesk
                     Kind = rig.Current.Kind,
                     Phase = rig.Current.Phase,
                     Attempts = rig.Current.Attempts,
-                    StartedAt = stamp
+                    StartedAt = stamp,
+                    Reason = code == RailRig.ReturnHomeCode ? ScheduledHomeReason : null
                 }, ct);
                 return;
             }
@@ -1940,7 +1945,8 @@ public sealed partial class RailDesk
             if (open.Phase != "limit_continue" || rig.Current.Phase != "received")
                 open.Phase = rig.Current.Phase;
             open.Attempts = rig.Current.Attempts;
-            open.Reason = note ?? open.Reason;
+            if (open.Reason != ScheduledHomeReason)
+                open.Reason = note ?? open.Reason;
             _uow.RailCaptureRuns.Update(open);
             return;
         }
@@ -2134,8 +2140,7 @@ public sealed partial class RailDesk
                 occupied = await OccupiedRailBoxesAsync(rig.Slots.Select(slot => slot.BoxId).ToArray(), ct);
         }
         var decision = rig.StartNext(now, cluster != null && !rig.SchedulePaused, visited, occupied);
-        // 2026-12-03 17:50 (+07): hết hộp để chụp và việc gần nhất là một lượt chụp theo lịch đã xong: đưa camera về (0, 0).
-        // Việc gần nhất chuyển thành "goto" nên không lặp lại; kéo tay hay chụp theo yêu cầu thì không bị kéo về.
+        // Chỉ dò gốc một lần sau khi hết hộp chụp theo lịch hoặc chụp bù.
         if (!decision.Ok && decision.Code == "BR-90" && !queuedMakeup
             && await FinishedScheduledLastAsync(rail.Id, ct)
             && !await _uow.RailCaptureRequests.AnyAsync(x => x.CameraRailId == rail.Id
@@ -2143,11 +2148,7 @@ public sealed partial class RailDesk
         {
             var home = rig.StartReturnToOrigin();
             if (home.Ok)
-            {
-                rail.TargetXmm = 0;
-                rail.TargetZmm = 0;
                 return (home, true);
-            }
         }
         return (decision, dirty || decision.Ok);
     }

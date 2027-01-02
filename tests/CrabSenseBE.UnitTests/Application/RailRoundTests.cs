@@ -217,8 +217,8 @@ public class RailRoundTests
         await desk.AcceptImageAsync(rig.RailId, rig.Boxes[1]);
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 10, 3));
         // 2026-12-03 17:50 (+07): xong vòng thì camera về (0, 0) rồi mới rảnh.
-        (await rig.Db.CameraRails.SingleAsync()).CurrentKind.Should().Be("goto");
-        await desk.ReportFromDeviceAsync(rig.DeviceCode, "moved", null);
+        (await rig.Db.CameraRails.SingleAsync()).CurrentKind.Should().Be("home");
+        await desk.ReportFromDeviceAsync(rig.DeviceCode, "homed", null);
         await desk.RunRailAsync(rig.RailId, At(2026, 11, 28, 10, 4));
         (await rig.Db.CameraRails.SingleAsync()).CurrentKind.Should().BeNull();
 
@@ -331,7 +331,7 @@ public class RailRoundTests
         await Desk(rig, rig.AdminId).RunRailAsync(rig.RailId);
         rail = await rig.Db.CameraRails.SingleAsync();
         // 2026-12-03 17:50 (+07): lượt lỗi cũng kết thúc vòng, camera được đưa về (0, 0).
-        rail.CurrentKind.Should().Be("goto");
+        rail.CurrentKind.Should().Be("home");
         rail.IsHomed.Should().BeTrue();
         (await rig.Db.RailCaptureRuns.SingleAsync(x => x.Kind == "scheduled")).Phase.Should().Be("gap");
         (await rig.Db.Alerts.CountAsync(a => a.Message.Contains("sau khi dừng"))).Should().Be(1);

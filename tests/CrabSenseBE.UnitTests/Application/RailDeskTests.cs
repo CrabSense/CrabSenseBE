@@ -298,16 +298,20 @@ public class RailDeskTests
         await Desk(db, farmAdmin.Id).AcceptImageAsync(railId, box.Id, null);
 
         var back = await Desk(db, farmAdmin.Id).StartNextAsync(railId);
-        back.CurrentKind.Should().Be("goto");
+        back.CurrentKind.Should().Be("home");
         var rail = await db.CameraRails.SingleAsync();
-        rail.TargetXmm.Should().Be(0);
-        rail.TargetZmm.Should().Be(0);
+        var roundOrigin = rail.LastHomedAt;
+        var job = await Desk(db, admin.Id).JobForDeviceAsync(device.DeviceCode);
+        job!.Kind.Should().Be("home");
+        job.X.Should().BeNull();
+        job.Z.Should().BeNull();
 
-        await Desk(db, farmAdmin.Id).ReportAsync(new RailReport(device.DeviceCode, "moved", X: 0, Z: 0));
+        await Desk(db, farmAdmin.Id).ReportAsync(new RailReport(device.DeviceCode, "homed", RunId: job.RunId, X: 0, Z: 0));
+        rail.LastHomedAt.Should().Be(roundOrigin);
         var idle = await Desk(db, farmAdmin.Id).StartNextAsync(railId);
         idle.CurrentKind.Should().BeNull();
         (await db.RailCaptureRuns.CountAsync(x => x.Kind == "scheduled")).Should().Be(1);
-        (await db.RailCaptureRuns.CountAsync(x => x.Kind == "goto")).Should().Be(1);
+        (await db.RailCaptureRuns.CountAsync(x => x.Kind == "home" && x.Phase == "done")).Should().Be(1);
     }
 
     // 2026-11-29 20:15 (+07): đặt thẳng trạng thái đã về gốc, không sinh lượt chạy.
