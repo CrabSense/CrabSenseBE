@@ -42,6 +42,15 @@ public class FrozenStorageController : ControllerBase
         SaveFrozenBin request, CancellationToken ct)
         => Ok(await _service.SaveBinAsync(farmingAreaId, cabinetId, id, request, ct));
 
+    [HttpDelete("~/api/frozen-cabinets/{cabinetId:guid}")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> DeleteCabinet([FromQuery] Guid farmingAreaId, Guid cabinetId, CancellationToken ct)
+        => Ok(await _service.DeleteCabinetAsync(farmingAreaId, cabinetId, ct));
+
+    [HttpDelete("~/api/frozen-cabinets/{cabinetId:guid}/bins/{binId:guid}")]
+    [Authorize(Roles = AppRoles.FarmAdministrator)]
+    public async Task<IActionResult> DeleteBin([FromQuery] Guid farmingAreaId, Guid cabinetId, Guid binId, CancellationToken ct)
+        => Ok(await _service.DeleteBinAsync(farmingAreaId, cabinetId, binId, ct));
     [HttpPost("~/api/frozen-storage-transactions/release-placement")]
     [Authorize(Roles = AppRoles.FarmStaff)]
     public async Task<IActionResult> ReleasePlacement(ReleaseFrozenPlacementRequest request, CancellationToken ct)
