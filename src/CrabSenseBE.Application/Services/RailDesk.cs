@@ -1400,7 +1400,7 @@ public sealed partial class RailDesk
                 || rail.CurrentPhase is not ("received" or "limit_wait"))
                 throw AppException.Conflict("Lượt điều khiển không còn hiệu lực.");
             rail.CurrentPhase = evt == "limit_wait" ? "limit_wait" : "received";
-            run.Phase = rail.CurrentPhase;
+            run.Phase = evt;
             run.UpdatedAt = DateTime.UtcNow;
             StampPosition(rail, report);
             _uow.CameraRails.Update(rail);
@@ -1937,7 +1937,8 @@ public sealed partial class RailDesk
             }
             open.BoxId = rig.Current.BoxId;
             open.Kind = rig.Current.Kind;
-            open.Phase = rig.Current.Phase;
+            if (open.Phase != "limit_continue" || rig.Current.Phase != "received")
+                open.Phase = rig.Current.Phase;
             open.Attempts = rig.Current.Attempts;
             open.Reason = note ?? open.Reason;
             _uow.RailCaptureRuns.Update(open);
@@ -2103,7 +2104,7 @@ public sealed partial class RailDesk
             else if (ToLocal(now) >= endLocal)
             {
                 // Let the current box finish before deciding which boxes require makeup.
-                if (rig.Current?.Kind == "scheduled")
+                if (rig.Current?.Kind == "scheduled" && openRun?.Phase is ("limit_wait" or "limit_continue"))
                     return (new RailDecision(false, "BR-78"), dirty);
                 // Lịch đang tạm dừng thì không ghi hụt.
                 if (!rig.SchedulePaused)
@@ -2184,7 +2185,7 @@ public sealed partial class RailDesk
             FinishRun(open, "unknown", false, now, "Kiosk không nhận lệnh kịp, đã bỏ lệnh nhả động cơ.");
             return true;
         }
-        var lastProgress = open?.Kind is "goto" or "scheduled" or "makeup" or "immediate"
+        var lastProgress = open?.Phase is "limit_wait" or "limit_continue"
             ? open.UpdatedAt ?? open.StartedAt : open?.StartedAt;
         if (open == null || now <= lastProgress + MoveAllowance(rail))
             return false;
