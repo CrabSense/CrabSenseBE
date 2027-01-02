@@ -422,19 +422,6 @@ public async Task CT08_02_Authorization_EnforcesRoleOwnershipAndAssignmentScope(
             continue;
         }
 
-        using var post = await api.SendAsync(
-            actor.Role,
-            actor.Id,
-            HttpMethod.Post,
-            path,
-            JsonContent.Create(
-                Request(
-                    await ReadReviewAsync(scenario, ct))));
-
-        Assert.Equal(
-            actor.Role == "FarmStaff" ? 410 : actor.Write,
-            (int)post.StatusCode);
-
         using var patch = await api.SendAsync(
             actor.Role,
             actor.Id,
@@ -488,22 +475,6 @@ public async Task CT08_02_Authorization_EnforcesRoleOwnershipAndAssignmentScope(
     Assert.Equal(
         before,
         await CaptureSummaryStateAsync(scenario, ct));
-
-    // Retired writes leave the saved draft and its history intact.
-    using var regenerate = await api.SendAsync(
-        "FarmStaff", scenario.StaffAId, HttpMethod.Post, path,
-        JsonContent.Create(Request(await ReadReviewAsync(scenario, ct))));
-    Assert.Equal(410, (int)regenerate.StatusCode);
-
-    using var submit = await api.SendAsync(
-        "FarmStaff", scenario.StaffAId, HttpMethod.Post, $"{path}/{generated.Id}/submit",
-        JsonContent.Create(new
-        {
-            ExpectedLotVersion = generated.LotConcurrencyVersion,
-            ExpectedAssignmentVersion = generated.AssignmentConcurrencyVersion,
-            ExpectedSummaryVersion = generated.SummaryConcurrencyVersion
-        }));
-    Assert.Equal(410, (int)submit.StatusCode);
 
     using var history = await api.SendAsync(
         "FarmStaff", scenario.StaffAId, HttpMethod.Get, $"{path}/history");
@@ -2993,13 +2964,6 @@ private static async Task RegisterAllAsync(
         6,
         response.Data!.RegisteredQuantity);
 }
-
-private static object Request(CrabLotStockingSummaryReviewDto review) => new
-{
-    ExpectedLotVersion = review.LotConcurrencyVersion,
-    ExpectedAssignmentVersion = review.AssignmentConcurrencyVersion,
-    ExpectedSummaryVersion = review.Summary?.SummaryConcurrencyVersion
-};
 
 private static async Task<CrabLotStockingSummaryReviewDto>
     ReadReviewAsync(

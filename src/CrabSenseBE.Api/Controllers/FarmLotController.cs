@@ -558,16 +558,6 @@ public async Task<IActionResult> RegisterStockingCrabs(
 
     public sealed record CompleteStockingAreaRequest(uint? ExpectedLotVersion, long? ExpectedAssignmentVersion);
 
-    /// <summary>Thông báo API tổng kết thả cua đã ngừng.</summary>
-    [HttpPost("{id:guid}/stocking/summary")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status410Gone)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    public IActionResult GenerateStockingSummary() => StockingSummaryWriteRetired();
-
-
-
     /// <summary>
     /// [WF-01] Corrects the canonical initial registration
     /// information of an individual crab.
@@ -679,18 +669,6 @@ public async Task<IActionResult> RegisterStockingCrabs(
     }
 
 
-
-    /// <summary>Thông báo API tổng kết thả cua đã ngừng.</summary>
-    [HttpPost("{id:guid}/stocking/summary/{summaryId:guid}/submit")]
-    [Authorize(Roles = AppRoles.FarmStaff)]
-    [ProducesResponseType(typeof(ApiResponse), StatusCodes.Status410Gone)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(StatusCodes.Status403Forbidden)]
-    public IActionResult SubmitStockingSummary() => StockingSummaryWriteRetired();
-
-    private IActionResult StockingSummaryWriteRetired() =>
-        StatusCode(StatusCodes.Status410Gone, ApiResponse.Fail(
-            "Đã ngừng tạo và gửi tổng kết thả cua. Hãy dùng Xác nhận hoàn thành khu."));
 
     /// <summary>
     /// [WF-01] Approves the exact pending stocking
