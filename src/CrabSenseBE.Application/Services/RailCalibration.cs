@@ -52,12 +52,14 @@ public sealed partial class RailDesk
 {
     private enum RackStep { None, Home, MotorMode, Jog, Move, BoxMove, Teach, Grid, Settings, Cancel, StandaloneOnly }
 
-    internal static bool LeavesOpenLimits(CameraRail rail)
+    internal static bool LeavesOpenLimits(CameraRail rail) => LeavesOpenLimits(rail, rail.TargetXmm, rail.TargetZmm);
+
+    private static bool LeavesOpenLimits(CameraRail rail, decimal? destinationX, decimal? destinationZ)
     {
         return rail.FarmingRowId.HasValue && rail.IsHomed
             && rail.LimitOpen is > 0 and <= 15 && rail.LimitOpen is int mask
             && rail.PositionXmm is decimal x && rail.PositionZmm is decimal z
-            && rail.TargetXmm is decimal targetX && rail.TargetZmm is decimal targetZ
+            && destinationX is decimal targetX && destinationZ is decimal targetZ
             && ((mask & 1) == 0 || targetX > x) && ((mask & 2) == 0 || targetX < x)
             && ((mask & 4) == 0 || targetZ > z) && ((mask & 8) == 0 || targetZ < z);
     }
@@ -114,7 +116,8 @@ public sealed partial class RailDesk
         }
         if (step == RackStep.StandaloneOnly)
             throw AppException.Conflict("Ray theo dãy cần lệnh về gốc và tọa độ được controller xác nhận.");
-        if (rig.Current != null) throw AppException.Conflict("BR-78");
+        if (rig.Current != null && !(step == RackStep.Home && rig.Current.Phase == "limit_wait"))
+            throw AppException.Conflict("BR-78");
         if (step == RackStep.Settings) return;
         HardwareControlGuard.RequireRailEnabled(_configuration,
                 rail.OperationMode == CameraRail.Hardware && rail.ControllerDeviceId.HasValue);

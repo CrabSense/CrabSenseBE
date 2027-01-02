@@ -1268,14 +1268,21 @@ public sealed partial class RailDesk
             return null;
         }
         if (pendingRackMove && !(await MapStatusAsync(rail, 0, ct)).Online) return null;
+        var boxSlot = rail.CurrentBoxId is Guid currentBox && rail.CurrentKind != "home"
+            ? await _uow.RailBoxSlots.FirstOrDefaultAsync(s => s.CameraRailId == rail.Id && s.BoxId == currentBox, ct)
+            : null;
         // Không giao bất kỳ việc có chuyển động nào khi ESP chưa xác nhận bảo vệ NC.
         // Giữ việc để tiếp tục sau khi sửa dây và bật bảo vệ; lệnh Dừng vẫn được giao.
         var ncOffBlocked = rail.LimitsEnabled == false
             && !(rail.CurrentKind is "manual" or "goto" || rail.CurrentKind == "home" && rail.IsHomed);
-        if (rail.CurrentKind is "home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup"
+        // Once leased, Kiosk monitors the ESP and needs the same job to handle a limit stop.
+        var handlingLimits = rail.CurrentPhase is ("received" or "limit_wait")
+            && rail.CurrentKind is ("goto" or "scheduled" or "makeup" or "immediate");
+        if (!handlingLimits && rail.CurrentKind is ("home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup")
             && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
                 && (rail.LimitOpen is null || (rail.CurrentKind is not ("manual" or "home") && rail.LimitOpen != 0
-                    && !(rail.CurrentKind == "goto" && LeavesOpenLimits(rail))))) || ncOffBlocked))
+                    && !(rail.CurrentKind == "goto" && LeavesOpenLimits(rail))
+                    && !(rail.CurrentKind == "scheduled" && LeavesOpenLimits(rail, boxSlot?.StopXmm, boxSlot?.StopZmm))))) || ncOffBlocked))
         {
             if (heartbeat)
                 await _uow.SaveChangesAsync(ct);
@@ -1299,12 +1306,10 @@ public sealed partial class RailDesk
             x = rail.TargetXmm;
             z = rail.TargetZmm;
         }
-        if (rail.CurrentBoxId is Guid boxId)
+        if (rail.CurrentBoxId is Guid boxId && rail.CurrentKind != "home")
         {
-            var slot = await _uow.RailBoxSlots.FirstOrDefaultAsync(
-                s => s.CameraRailId == rail.Id && s.BoxId == boxId, ct);
-            x = slot?.StopXmm;
-            z = slot?.StopZmm;
+            x = boxSlot?.StopXmm;
+            z = boxSlot?.StopZmm;
             boxCode = (await _uow.Boxes.GetByIdAsync(boxId, ct))?.Code;
         }
         var run = await OpenRunAsync(rail.Id, ct);
@@ -1386,6 +1391,23 @@ public sealed partial class RailDesk
         }
         if (report.LimitsEnabled is bool limitsEnabled) rail.LimitsEnabled = limitsEnabled;
         if (report.LimitOpen is int open && open is >= 0 and <= 15) rail.LimitOpen = open;
+        if (evt is "limit_wait" or "limit_continue")
+        {
+            var run = await OpenRunAsync(rail.Id, ct);
+            if (run is null || report.RunId != run.Id || run.Kind != rail.CurrentKind
+                || !rail.IsEnabled || rail.MotorsReleased
+                || rail.CurrentKind is not ("goto" or "scheduled" or "makeup" or "immediate")
+                || rail.CurrentPhase is not ("received" or "limit_wait"))
+                throw AppException.Conflict("Lượt điều khiển không còn hiệu lực.");
+            rail.CurrentPhase = evt == "limit_wait" ? "limit_wait" : "received";
+            run.Phase = rail.CurrentPhase;
+            run.UpdatedAt = DateTime.UtcNow;
+            StampPosition(rail, report);
+            _uow.CameraRails.Update(rail);
+            _uow.RailCaptureRuns.Update(run);
+            await _uow.SaveChangesAsync(ct);
+            return;
+        }
         if (evt == "limits")
         {
             if (rail.LimitOpen == 0 && rail.FaultReason?.Contains("công tắc", StringComparison.OrdinalIgnoreCase) == true)
@@ -2080,6 +2102,9 @@ public sealed partial class RailDesk
             }
             else if (ToLocal(now) >= endLocal)
             {
+                // Let the current box finish before deciding which boxes require makeup.
+                if (rig.Current?.Kind == "scheduled")
+                    return (new RailDecision(false, "BR-78"), dirty);
                 // Lịch đang tạm dừng thì không ghi hụt.
                 if (!rig.SchedulePaused)
                     queuedMakeup = await WriteMissesAsync(rail, openLocal, gaps, ct);
@@ -2098,9 +2123,16 @@ public sealed partial class RailDesk
             rig.RememberWindow(cluster.Key, MinutesOf(cluster));
             dirty = true;
         }
-        var visited = cluster is not null && !rig.SchedulePaused && rig.Current is null && rig.IsHomed && !rig.InError
-            ? await VisitedAsync(rail, cluster, ct) : null;
-        var decision = rig.StartNext(now, cluster != null && !rig.SchedulePaused, visited);
+        HashSet<Guid>? visited = null;
+        HashSet<Guid>? occupied = null;
+        if (!rig.SchedulePaused && rig.Current is null && rig.IsHomed && !rig.InError)
+        {
+            if (cluster is not null)
+                visited = await VisitedAsync(rail, cluster, ct);
+            if (rail.FarmingRowId.HasValue && (cluster is not null || rig.Waiting.Any(x => x.Status == "makeup-waiting")))
+                occupied = await OccupiedRailBoxesAsync(rig.Slots.Select(slot => slot.BoxId).ToArray(), ct);
+        }
+        var decision = rig.StartNext(now, cluster != null && !rig.SchedulePaused, visited, occupied);
         // 2026-12-03 17:50 (+07): hết hộp để chụp và việc gần nhất là một lượt chụp theo lịch đã xong: đưa camera về (0, 0).
         // Việc gần nhất chuyển thành "goto" nên không lặp lại; kéo tay hay chụp theo yêu cầu thì không bị kéo về.
         if (!decision.Ok && decision.Code == "BR-90" && !queuedMakeup
@@ -2152,7 +2184,9 @@ public sealed partial class RailDesk
             FinishRun(open, "unknown", false, now, "Kiosk không nhận lệnh kịp, đã bỏ lệnh nhả động cơ.");
             return true;
         }
-        if (open == null || now <= open.StartedAt + MoveAllowance(rail))
+        var lastProgress = open?.Kind is "goto" or "scheduled" or "makeup" or "immediate"
+            ? open.UpdatedAt ?? open.StartedAt : open?.StartedAt;
+        if (open == null || now <= lastProgress + MoveAllowance(rail))
             return false;
         rig.DropUnfinishedJob();
         FinishRun(open, "unknown", false, now, "Quá thời gian cho phép mà chưa có kết quả từ trại.");
@@ -2197,13 +2231,16 @@ public sealed partial class RailDesk
         var seen = runs.Where(x => Counts(x, openUtc, null, x.Phase is "done" or "gap" ? null : rail.LastHomedAt))
             .Select(x => x.BoxId!.Value).ToHashSet();
         var slots = await _uow.RailBoxSlots.FindAsync(x => x.CameraRailId == rail.Id, ct);
-        var missed = slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid" && !seen.Contains(s.BoxId))
+        var occupied = rail.FarmingRowId.HasValue
+            ? await OccupiedRailBoxesAsync(slots.Select(slot => slot.BoxId).ToArray(), ct) : null;
+        var missed = slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid" && !seen.Contains(s.BoxId)
+                && occupied?.Contains(s.BoxId) != false)
             .OrderBy(s => s.Tier).ThenBy(s => s.Column).ToList();
         var requests = await _uow.RailCaptureRequests.FindAsync(x => x.CameraRailId == rail.Id
             && x.RequestedAt >= openUtc && x.Status.StartsWith("makeup-"), ct);
         var queued = false;
         foreach (var slot in slots.Where(s => s.Enabled && !s.Paused && s.StopStatus == "valid"
-            && !completed.Contains(s.BoxId) && !awaitingImage.Contains(s.BoxId)))
+            && occupied?.Contains(s.BoxId) != false && !completed.Contains(s.BoxId) && !awaitingImage.Contains(s.BoxId)))
         {
             if (requests.Any(x => x.BoxId == slot.BoxId && x.RequestedAt >= openUtc
                 && x.Status.StartsWith("makeup-"))) continue;
@@ -2232,13 +2269,29 @@ public sealed partial class RailDesk
         return queued;
     }
 
+    private async Task<HashSet<Guid>> OccupiedRailBoxesAsync(Guid[] boxIds, CancellationToken ct)
+    {
+        if (boxIds.Length == 0) return [];
+        var allocated = await _uow.CrabBoxAllocations.Query().AsNoTracking()
+            .Where(a => boxIds.Contains(a.BoxId) && a.EndTime == null)
+            .Select(a => a.BoxId).Distinct().ToListAsync(ct);
+        var current = await _uow.Crabs.Query().AsNoTracking()
+            .Where(c => c.BoxId.HasValue && boxIds.Contains(c.BoxId.Value)
+                && (c.Status == CrabStatus.Alive || c.Status == CrabStatus.Molting
+                    || c.Status == CrabStatus.Quarantined || c.Status == CrabStatus.PendingDeath))
+            .Select(c => c.BoxId!.Value).Distinct().ToListAsync(ct);
+        return allocated.Concat(current).ToHashSet();
+    }
+
     private async Task<HashSet<Guid>> VisitedAsync(CameraRail rail, ScheduleCluster cluster, CancellationToken ct)
     {
         var openUtc = ToUtc(cluster.OpenLocal);
         var endUtc = ToUtc(cluster.EndLocal);
         var query = _uow.RailCaptureRuns.Query().Where(x => x.CameraRailId == rail.Id
             && x.Kind == "scheduled" && x.BoxId != null && x.StartedAt >= openUtc && x.StartedAt < endUtc);
-        if (rail.LastHomedAt is DateTime homed) query = query.Where(x => x.StartedAt > homed);
+        if (rail.LastHomedAt is DateTime homed)
+            query = query.Where(x => x.StartedAt > homed
+                || (rail.FarmingRowId.HasValue && x.Phase == "done" && x.MediaAssetId != null));
         return (await query.Select(x => x.BoxId!.Value).Distinct().ToListAsync(ct)).ToHashSet();
     }
 

@@ -12,6 +12,52 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public class RailRoundTests
 {
+    [Fact]
+    public async Task A_rack_round_skips_empty_boxes_and_keeps_completed_boxes_after_homing()
+    {
+        var rig = await Ready("recovery", boxes: 3);
+        await using var db = rig.Db;
+        var rail = await db.CameraRails.SingleAsync();
+        rail.FarmingRowId = await db.FarmingRows.Select(x => x.Id).SingleAsync();
+        var now = DateTime.UtcNow;
+        rail.LastHomedAt = now.AddSeconds(-30);
+        var localOpen = now.AddMinutes(-2).AddHours(7);
+        rail.ScheduleRound = RailRig.ManualRound + localOpen.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        db.AddRange(new[] { 0, 2 }.Select(i => new Crab { BoxId = rig.Boxes[i], Status = CrabStatus.Alive }));
+        db.Add(new RailCaptureRun
+        {
+            CameraRailId = rail.Id, Kind = "scheduled", Phase = "done", BoxId = rig.Boxes[0],
+            StartedAt = now.AddMinutes(-1), FinishedAt = now.AddSeconds(-45), MediaAssetId = Guid.NewGuid()
+        });
+        await db.SaveChangesAsync();
+        var desk = Desk(rig, rig.AdminId);
+        await desk.RunRailAsync(rail.Id, now);
+        rail.CurrentKind.Should().Be("scheduled");
+        rail.CurrentBoxId.Should().Be(rig.Boxes[2]);
+        (await db.RailCaptureRuns.CountAsync(x => x.Kind == "scheduled" && x.BoxId == rig.Boxes[0])).Should().Be(1);
+        (await db.RailCaptureRuns.CountAsync(x => x.BoxId == rig.Boxes[1])).Should().Be(0);
+
+        var current = await db.RailCaptureRuns.SingleAsync(x => x.FinishedAt == null);
+        current.StartedAt = now.AddMinutes(-6);
+        rail.CurrentPhase = "received";
+        rail.ScheduleRound = RailRig.ManualRound + now.AddHours(7).AddMinutes(-16)
+            .ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        await db.SaveChangesAsync();
+
+        await desk.ReportAsync(new RailReport(rig.DeviceCode, "limit_wait", rig.Boxes[2], RunId: current.Id,
+            X: 80, Z: 75, LimitsEnabled: true, LimitOpen: 8));
+        await desk.RunRailAsync(rail.Id, DateTime.UtcNow.AddSeconds(1));
+
+        rail.CurrentPhase.Should().Be("limit_wait");
+        rail.IsHomed.Should().BeTrue();
+        current.FinishedAt.Should().BeNull();
+        (await db.RailCaptureRequests.CountAsync()).Should().Be(0);
+        await desk.ReportAsync(new RailReport(rig.DeviceCode, "limit_continue", rig.Boxes[2], RunId: current.Id,
+            X: 80, Z: 75, LimitsEnabled: true, LimitOpen: 0));
+        rail.CurrentPhase.Should().Be("received");
+        (await db.RailCaptureRuns.SingleAsync(x => x.FinishedAt == null)).Id.Should().Be(current.Id);
+    }
+
     [Theory]
     [InlineData(false, 0)]
     [InlineData(true, 1)]
@@ -606,7 +652,7 @@ public class RailRoundTests
         var desk = new RailDesk(new UnitOfWork(db), new FixedUser(farmAdmin.Id));
         await desk.SetLimitsAsync(railId, 800, 600);
         for (var i = 0; i < boxRows.Count; i++)
-            await new RailDesk(new UnitOfWork(db), new FixedUser(farmAdmin.Id)).AssignSlotAsync(railId, boxRows[i].Id, 0, i);
+            await desk.AssignSlotAsync(railId, boxRows[i].Id, i / rail.ColumnCount, i % rail.ColumnCount);
         for (var i = 0; i < boxRows.Count; i++)
             await desk.ConfirmStopAsync(railId, boxRows[i].Id, 100 + i * 40, 100);
         if (home)

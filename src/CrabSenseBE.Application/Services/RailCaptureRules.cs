@@ -586,6 +586,10 @@ public sealed class RailRig
     }
 
     public RailDecision StartNext(DateTime now, bool scheduleOpen = true, IReadOnlyCollection<Guid>? visited = null)
+        => StartNext(now, scheduleOpen, visited, null);
+
+    internal RailDecision StartNext(DateTime now, bool scheduleOpen, IReadOnlyCollection<Guid>? visited,
+        IReadOnlySet<Guid>? occupied)
     {
         // 2026-11-30 00:55 (+07): quá 5 phút thì hết hạn kể cả khi khung đang bận hoặc chưa về gốc (BR-82).
         ExpireWaiting(now);
@@ -594,7 +598,8 @@ public sealed class RailRig
         if (!IsHomed || InError)
             return new RailDecision(false, "BR-74");
 
-        var validMakeupBoxes = ScheduledBoxes().Select(s => s.BoxId).ToHashSet();
+        var scheduled = ScheduledBoxes().Where(s => occupied?.Contains(s.BoxId) != false).ToList();
+        var validMakeupBoxes = scheduled.Select(s => s.BoxId).ToHashSet();
         foreach (var stale in Waiting.Where(w => w.Status == "makeup-waiting"
             && !SchedulePaused && !validMakeupBoxes.Contains(w.BoxId)))
             stale.Status = "makeup-cancelled";
@@ -612,7 +617,7 @@ public sealed class RailRig
         if (!scheduleOpen)
             return new RailDecision(false, "BR-90");
         var seen = visited as IReadOnlySet<Guid> ?? (visited == null ? null : new HashSet<Guid>(visited));
-        var box = ScheduledBoxes().FirstOrDefault(s => seen?.Contains(s.BoxId) != true);
+        var box = scheduled.FirstOrDefault(s => seen?.Contains(s.BoxId) != true);
         if (box == null)
             return new RailDecision(false, "BR-90");
         RoundLast = box.BoxId;
