@@ -469,6 +469,9 @@ public sealed partial class RailDesk
         var rail = actor.Role == UserRole.SystemAdministrator
             ? await LoadRailAsync(railId, ct)
             : (await RequireSetupAsync(railId, ct)).Rail;
+        RowFrame? frame = null;
+        var boxes = new Dictionary<Guid, Box>();
+        var layoutChanged = false;
         if (rowId is Guid row)
         {
             var farmingRow = await _uow.FarmingRows.GetByIdAsync(row, ct)
@@ -477,17 +480,33 @@ public sealed partial class RailDesk
                 throw AppException.BadRequest("Dãy không thuộc khu này.");
             if (await _uow.CameraRails.AnyAsync(x => x.FarmingRowId == row && x.Id != railId, ct))
                 throw AppException.Conflict("Dãy đã có khung ray khác.");
+            frame = RowFrame.FromCounts(farmingRow.TierCount, farmingRow.ColumnCount);
+            if (frame is not null)
+            {
+                boxes = (await _uow.Boxes.FindAsync(box => box.FarmingRowId == row
+                    && box.TierNumber.HasValue && box.ColumnNumber.HasValue, ct)).ToDictionary(box => box.Id);
+                var slots = (await _uow.RailBoxSlots.FindAsync(slot => slot.CameraRailId == railId, ct)).ToList();
+                layoutChanged = rail.TierCount != frame.Tiers || rail.ColumnCount != frame.Columns
+                    || slots.Count != boxes.Count || slots.Any(slot => !boxes.TryGetValue(slot.BoxId, out var box)
+                        || slot.Tier + 1 != box.TierNumber || slot.Column + 1 != box.ColumnNumber);
+            }
         }
         var before = Links(rail);
-        if (rail.FarmingRowId != rowId)
+        if (rail.FarmingRowId != rowId || layoutChanged)
         {
             if (rail.CurrentKind != null) throw AppException.Conflict("BR-78");
             await InvalidateRackAsync(rail, ct);
             rail.IsHomed = false;
             rail.LastHomedAt = null;
             rail.PositionXmm = rail.PositionZmm = null;
+            rail.FarmingRowId = rowId;
+            if (frame is not null)
+            {
+                rail.CalibrationStatus = "Unverified";
+                rail.SchedulePaused = true;
+                await SimulationSlots.ReconcileAsync(_uow, rail, frame, boxes.Values, ct);
+            }
         }
-        rail.FarmingRowId = rowId;
         _uow.CameraRails.Update(rail);
         await AuditAsync(actor.Id, rail.Id, "BR-73", before + " => " + Links(rail), ct);
         await _uow.SaveChangesAsync(ct);

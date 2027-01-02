@@ -415,6 +415,52 @@ public partial class RailReadApiTests
         await Desk(db, a.FarmAdminId).SetRowAsync(second, row.Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Saving_the_rail_row_syncs_its_slots_and_leaves_farm_inventory_in_place(bool alreadyAssigned)
+    {
+        await using var db = NewDb();
+        var farm = await Farm.AddAsync(db, "A", boxes: 2);
+        var oldRow = await db.FarmingRows.SingleAsync();
+        var newRow = new FarmingRow { FarmingAreaId = farm.AreaId, Code = "DAY-B", Name = "B", TierCount = 3, ColumnCount = 2 };
+        var newBoxes = Enumerable.Range(0, 6).Select(i => new Box
+        {
+            FarmingRowId = newRow.Id, Code = $"NEW-{i}", TierNumber = i / 2 + 1, ColumnNumber = i % 2 + 1
+        }).ToArray();
+        var oldBoxes = Enumerable.Range(0, 6).Select(i => new Box { FarmingRowId = oldRow.Id, Code = $"OLD-{i}" }).ToArray();
+        var crab = new Crab { Status = CrabStatus.Alive, BoxId = farm.Boxes[0] };
+        db.AddRange(newBoxes);
+        db.AddRange(oldBoxes);
+        db.AddRange(oldBoxes.Select((box, i) => new RailBoxSlot
+        {
+            CameraRailId = farm.RailId, BoxId = box.Id, Tier = i / 2 + 1, Column = i % 2
+        }));
+        db.AddRange(newRow, crab, new CrabBoxAllocation { CrabId = crab.Id, BoxId = farm.Boxes[0] });
+        var rail = await db.CameraRails.SingleAsync();
+        rail.FarmingRowId = alreadyAssigned ? newRow.Id : oldRow.Id;
+        rail.TierCount = 4;
+        rail.ColumnCount = 2;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var desk = Desk(db, farm.FarmAdminId);
+        await desk.SetRowAsync(rail.Id, newRow.Id);
+        var saved = await db.CameraRails.SingleAsync();
+        saved.FarmingRowId.Should().Be(newRow.Id);
+        (saved.TierCount, saved.ColumnCount).Should().Be((3, 2));
+        saved.IsHomed.Should().BeFalse();
+        saved.SchedulePaused.Should().BeTrue();
+        (await desk.SlotsAsync(rail.Id)).Select(slot => slot.BoxId).Should().Equal(newBoxes.Select(box => box.Id));
+        (await db.Boxes.CountAsync(box => box.FarmingRowId == oldRow.Id)).Should().Be(8);
+        (await db.Crabs.SingleAsync()).BoxId.Should().Be(farm.Boxes[0]);
+        (await db.CrabBoxAllocations.SingleAsync()).BoxId.Should().Be(farm.Boxes[0]);
+        var ids = await db.RailBoxSlots.Select(slot => slot.Id).ToListAsync();
+
+        await desk.SetRowAsync(rail.Id, newRow.Id);
+        (await db.RailBoxSlots.Select(slot => slot.Id).ToListAsync()).Should().BeEquivalentTo(ids);
+    }
+
     // 2026-11-30 23:47 (+07): hai trại đặt trùng mã khung được; trong một khu thì không.
     [Fact]
     public async Task Rail_codes_are_unique_inside_one_area_only()
