@@ -52,6 +52,16 @@ public sealed partial class RailDesk
 {
     private enum RackStep { None, Home, MotorMode, Jog, Move, BoxMove, Teach, Grid, Settings, Cancel, StandaloneOnly }
 
+    internal static bool LeavesOpenLimits(CameraRail rail)
+    {
+        return rail.FarmingRowId.HasValue && rail.IsHomed
+            && rail.LimitOpen is > 0 and <= 15 && rail.LimitOpen is int mask
+            && rail.PositionXmm is decimal x && rail.PositionZmm is decimal z
+            && rail.TargetXmm is decimal targetX && rail.TargetZmm is decimal targetZ
+            && ((mask & 1) == 0 || targetX > x) && ((mask & 2) == 0 || targetX < x)
+            && ((mask & 4) == 0 || targetZ > z) && ((mask & 8) == 0 || targetZ < z);
+    }
+
     // Same tolerance used by the Kiosk before taking a photo.
     private static bool ArrivedAtTarget(CameraRail rail, RailReport report)
     {

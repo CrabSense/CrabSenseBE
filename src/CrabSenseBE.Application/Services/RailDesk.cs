@@ -1274,7 +1274,8 @@ public sealed partial class RailDesk
             && !(rail.CurrentKind is "manual" or "goto" || rail.CurrentKind == "home" && rail.IsHomed);
         if (rail.CurrentKind is "home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup"
             && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
-                && (rail.LimitOpen is null || (rail.CurrentKind is not ("manual" or "home") && rail.LimitOpen != 0))) || ncOffBlocked))
+                && (rail.LimitOpen is null || (rail.CurrentKind is not ("manual" or "home") && rail.LimitOpen != 0
+                    && !(rail.CurrentKind == "goto" && LeavesOpenLimits(rail))))) || ncOffBlocked))
         {
             if (heartbeat)
                 await _uow.SaveChangesAsync(ct);
@@ -1669,14 +1670,18 @@ public sealed partial class RailDesk
         var decision = act(rig, role);
         if (!decision.Ok && decision.Code != saveCodes)
             throw AppException.BadRequest(decision.Code);
+        var isRackGoto = rail.FarmingRowId.HasValue && rig.Current?.Kind == "goto"
+            && rackStep is RackStep.Move or RackStep.BoxMove;
+        if (isRackGoto) stamp?.Invoke(rail);
         var ncOffBlocked = rail.LimitsEnabled == false
             && !(rig.Current?.Kind is "manual" or "goto" || rig.Current?.Kind == "home" && rail.IsHomed);
         if (rail.OperationMode == CameraRail.Hardware
             && rig.Current?.Kind is ("home" or "manual" or "goto" or "immediate" or "scheduled" or "makeup")
             && (rail.LimitsEnabled is null || (rail.LimitsEnabled == true
-                && (rail.LimitOpen is null || (rig.Current?.Kind is not ("manual" or "home") && rail.LimitOpen != 0))) || ncOffBlocked))
+                && (rail.LimitOpen is null || (rig.Current?.Kind is not ("manual" or "home") && rail.LimitOpen != 0
+                    && !(isRackGoto && LeavesOpenLimits(rail))))) || ncOffBlocked))
             throw AppException.Conflict("Chưa thể chạy khung: chưa nhận trạng thái NC từ ESP, hoặc bảo vệ đang bật và có biên hở.");
-        stamp?.Invoke(rail);
+        if (!isRackGoto) stamp?.Invoke(rail);
         if (rackStep == RackStep.Teach && rail.FarmingRowId != null
             && rig.Slots.Where(s => s.StopStatus == "valid").GroupBy(s => (s.StopX, s.StopZ)).Any(g => g.Count() > 1))
             throw AppException.BadRequest("Điểm này đã thuộc hộp khác. Chỉnh lại camera trước khi ghi.");

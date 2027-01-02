@@ -15,6 +15,22 @@ namespace CrabSenseBE.UnitTests.Application;
 
 public class RailCalibrationTests : IDisposable
 {
+    [Theory]
+    [InlineData(5, 119, 124, true)]
+    [InlineData(5, 119, 0, false)]
+    [InlineData(7, 119, 124, false)]
+    [InlineData(2, 119, 124, false)]
+    public void Point_move_can_leave_home_switches_but_cannot_move_into_an_open_edge(
+        int mask, int targetX, int targetZ, bool allowed)
+    {
+        var home = new CameraRail
+        {
+            FarmingRowId = Guid.NewGuid(), IsHomed = true, LimitOpen = mask,
+            PositionXmm = 0, PositionZmm = 0, TargetXmm = targetX, TargetZmm = targetZ
+        };
+        Assert.Equal(allowed, RailDesk.LeavesOpenLimits(home));
+    }
+
     private readonly AppDbContext db = new(new DbContextOptionsBuilder<AppDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
     private readonly FarmKiosk kiosk = new() { Code = "K1", Status = "Online", LastSeenAt = DateTime.UtcNow };
