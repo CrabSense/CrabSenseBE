@@ -21,9 +21,73 @@ public sealed partial class FrozenStoragePermissionTests
             .ReturnsAsync((Expression<Func<T, bool>> predicate, CancellationToken _) => rows.Any(predicate.Compile()));
         repo.Setup(r => r.AddAsync(It.IsAny<T>(), It.IsAny<CancellationToken>()))
             .Callback<T, CancellationToken>((row, _) => rows.Add(row)).Returns(Task.CompletedTask);
+        repo.Setup(r => r.Remove(It.IsAny<T>())).Callback<T>(row => rows.Remove(row));
         return repo;
     }
 
+    [Fact]
+    public async Task Admin_can_delete_unused_bins_and_cabinet_in_own_area()
+    {
+        var cabinet = new FrozenCabinet { FarmingAreaId = AreaA, Name = "Tủ A" };
+        var bin = new FrozenBin { CabinetId = cabinet.Id, Name = "A1" };
+        _cabinets.Add(cabinet);
+        _bins.AddRange([bin, new FrozenBin { CabinetId = cabinet.Id, Name = "A2" }]);
+        var path = $"/api/frozen-cabinets/{cabinet.Id}";
+        using var denied = await _api.SendAsync(AppRoles.FarmManager, ManagerA, HttpMethod.Delete,
+            $"{path}/bins/{bin.Id}?farmingAreaId={AreaA}");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var wrongArea = await _api.SendAsync(AppRoles.FarmAdministrator, AdminA, HttpMethod.Delete,
+            $"{path}?farmingAreaId={AreaB}");
+        Assert.Equal(HttpStatusCode.Forbidden, wrongArea.StatusCode);
+        using var deletedBin = await _api.SendAsync(AppRoles.FarmAdministrator, AdminA, HttpMethod.Delete,
+            $"{path}/bins/{bin.Id}?farmingAreaId={AreaA}");
+        Assert.Equal(HttpStatusCode.OK, deletedBin.StatusCode);
+        Assert.DoesNotContain(bin, _bins);
+        using var deletedCabinet = await _api.SendAsync(AppRoles.FarmAdministrator, AdminA, HttpMethod.Delete,
+            $"{path}?farmingAreaId={AreaA}");
+        Assert.Equal(HttpStatusCode.OK, deletedCabinet.StatusCode);
+        Assert.Empty(_bins);
+        Assert.Empty(_cabinets);
+    }
+
+    [Theory]
+    [InlineData("Available")]
+    [InlineData("PendingInbound")]
+    [InlineData("Dispatched")]
+    [InlineData("Outbound")]
+    [InlineData("Inbound")]
+    public async Task Deletion_preserves_occupied_bins_and_bin_history(string state)
+    {
+        var cabinet = new FrozenCabinet { FarmingAreaId = AreaA, Name = "Tủ A" };
+        var bin = new FrozenBin { CabinetId = cabinet.Id, Name = "A1" };
+        _cabinets.Add(cabinet);
+        _bins.AddRange([new FrozenBin { CabinetId = cabinet.Id, Name = "A2" }, bin]);
+        if (state == "Outbound")
+            _transactions.Add(new FrozenStorageTransaction { FarmingAreaId = AreaA, DispatchBinId = bin.Id });
+        else if (state == "Inbound")
+            _transactions.Add(new FrozenStorageTransaction
+            {
+                FarmingAreaId = AreaA,
+                StorageLocation = "Tủ B · B1; Tủ A · A1",
+                Status = FrozenStorageTransactionStatus.Rejected
+            });
+        else
+        {
+            var item = AddCrab(_lotA, true, "Tủ A · A1");
+            item.FrozenBinId = bin.Id;
+            item.StockState = state;
+        }
+
+        var path = $"/api/frozen-cabinets/{cabinet.Id}";
+        foreach (var target in new[] { path, $"{path}/bins/{bin.Id}" })
+        {
+            using var result = await _api.SendAsync(AppRoles.FarmAdministrator, AdminA, HttpMethod.Delete,
+                $"{target}?farmingAreaId={AreaA}");
+            Assert.Equal(HttpStatusCode.Conflict, result.StatusCode);
+        }
+        Assert.Equal(2, _bins.Count);
+        Assert.Single(_cabinets);
+    }
     [Theory]
     [InlineData("Available", true)]
     [InlineData("PendingInbound", true)]

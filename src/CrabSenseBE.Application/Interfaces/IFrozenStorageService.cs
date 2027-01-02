@@ -7,6 +7,8 @@ public interface IFrozenStorageService
 {
     Task<ApiResponse> DisposeExpiredLotAsync(Guid id, DisposeExpiredFrozenLotRequest request, CancellationToken ct);
     Task<ApiResponse<FrozenCabinetOverview>> GetCabinetsAsync(Guid area, CancellationToken ct);
+    Task<ApiResponse> DeleteCabinetAsync(Guid area, Guid cabinetId, CancellationToken ct);
+    Task<ApiResponse> DeleteBinAsync(Guid area, Guid cabinetId, Guid binId, CancellationToken ct);
     Task<ApiResponse<Guid>> SaveCabinetAsync(Guid area, Guid? id, SaveFrozenCabinet request, CancellationToken ct);
     Task<ApiResponse<Guid>> SaveBinAsync(Guid area, Guid cabinetId, Guid? id, SaveFrozenBin request, CancellationToken ct);
     Task<ApiResponse> ReleasePlacementAsync(ReleaseFrozenPlacementRequest request, CancellationToken ct);

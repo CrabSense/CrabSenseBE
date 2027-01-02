@@ -167,6 +167,62 @@ public partial class FrozenStorageService
             return ApiResponse<Guid>.Ok(bin.Id);
         }, ct);
 
+    public Task<ApiResponse> DeleteCabinetAsync(Guid area, Guid cabinetId, CancellationToken ct) =>
+        DeleteCabinetConfigurationAsync(area, cabinetId, null, ct);
+
+    public Task<ApiResponse> DeleteBinAsync(Guid area, Guid cabinetId, Guid binId, CancellationToken ct) =>
+        DeleteCabinetConfigurationAsync(area, cabinetId, binId, ct);
+
+    private Task<ApiResponse> DeleteCabinetConfigurationAsync(Guid area, Guid cabinetId, Guid? binId, CancellationToken ct) =>
+        _uow.ExecuteSerializableAsync(async token =>
+        {
+            await _areas.EnsureAsync(area, manage: true, token);
+            var cabinet = await _uow.FrozenCabinets.GetByIdAsync(cabinetId, token);
+            if (cabinet?.FarmingAreaId != area) throw AppException.NotFound("Tủ đông");
+
+            var bins = (await LoadBinsAsync([cabinet], token)).ToArray();
+            if (binId is Guid selected)
+                bins = [bins.SingleOrDefault(bin => bin.Id == selected) ?? throw AppException.NotFound("Ngăn đông")];
+
+            if (bins.Length > 0)
+                await EnsureBinsCanBeDeletedAsync(cabinet, bins, token);
+
+            foreach (var bin in bins)
+                _uow.FrozenBins.Remove(bin);
+            if (binId == null)
+                _uow.FrozenCabinets.Remove(cabinet);
+
+            await SaveInventoryChangesAsync(token);
+            return ApiResponse.Ok(binId.HasValue ? "Đã xóa ngăn đông." : "Đã xóa tủ đông.");
+        }, ct);
+
+    private async Task EnsureBinsCanBeDeletedAsync(FrozenCabinet cabinet, FrozenBin[] bins, CancellationToken ct)
+    {
+        var ids = bins.Select(bin => bin.Id).ToArray();
+        var items = await _uow.FrozenCrabItems.FindAsync(item =>
+            item.FrozenBinId.HasValue && ids.Contains(item.FrozenBinId.Value), ct);
+        if (items.Any(item => item.StockState is "Available" or "PendingInbound"))
+            throw AppException.Conflict("Còn cua hoặc chỗ đã giữ trong ngăn. Không thể xóa.");
+
+        if (items.Any() || await _uow.FrozenStorageTransactions.AnyAsync(transaction =>
+            transaction.DispatchBinId.HasValue && ids.Contains(transaction.DispatchBinId.Value), ct))
+            throw AppException.Conflict("Ngăn đã có lịch sử nhập/xuất. Không thể xóa.");
+
+        // Phiếu nhập có thể chỉ còn tên vị trí sau khi Staff trả chỗ hoặc phân lại ngăn.
+        var labels = bins.Select(bin => BinLabel(cabinet.Name, bin.Name)).ToArray();
+        var receipts = await _uow.FrozenStorageTransactions.FindAsync(transaction =>
+            transaction.FarmingAreaId == cabinet.FarmingAreaId &&
+            (transaction.StorageLocation != null || transaction.SoftshellStorageLocation != null ||
+             transaction.HardshellStorageLocation != null), ct);
+        if (receipts.Any(receipt => labels.Any(label =>
+            ContainsBinLocation(receipt.StorageLocation, label) ||
+            ContainsBinLocation(receipt.SoftshellStorageLocation, label) ||
+            ContainsBinLocation(receipt.HardshellStorageLocation, label))))
+            throw AppException.Conflict("Ngăn đã có lịch sử nhập/xuất. Không thể xóa.");
+    }
+
+    private static bool ContainsBinLocation(string? locations, string label) =>
+        locations != null && $"; {locations.Trim()}; ".Contains($"; {label}; ", StringComparison.OrdinalIgnoreCase);
     private Task<IEnumerable<FrozenBin>> LoadBinsAsync(IEnumerable<FrozenCabinet> cabinets, CancellationToken ct)
     {
         var ids = cabinets.Select(x => x.Id).ToArray();
